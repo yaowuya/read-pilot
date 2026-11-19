@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:read_pilot/domain/book.dart';
+import 'package:read_pilot/domain/reader_mark.dart';
 import 'package:read_pilot/ui/components/reader_toc_sheet.dart';
 import 'package:read_pilot/ui/design_icons.dart';
 
@@ -244,6 +245,43 @@ void main() {
     expect(selected?.bookId, book.id);
     expect(selected?.chapterIndex, 0);
     expect(selected?.paragraphIndex, 2);
+  });
+
+  testWidgets('bookmark rows verify chapter identity and raw text', (
+    tester,
+  ) async {
+    final book = _book();
+    Bookmark mark(String id, String? fingerprint) => Bookmark(
+      id: id,
+      bookId: book.id,
+      chapterIndex: 0, // The chapter has moved to index 2.
+      chapterId: 'third',
+      paragraphIndex: 0,
+      quote: '丙',
+      paragraphFingerprint: fingerprint,
+      note: id,
+      createdAt: DateTime.utc(2026),
+    );
+    Bookmark? selected;
+    await _open(
+      tester,
+      book: book,
+      bookmarks: [
+        mark('changed', ReaderMark.fingerprint('丙的旧原文')),
+        mark('incomplete', null),
+        mark('valid', ReaderMark.fingerprint('丙')),
+      ],
+      onBookmarkSelected: (value) => selected = value,
+    );
+    await tester.tap(find.byKey(const Key('toc-tab-bookmarks')));
+    await tester.pumpAndSettle();
+    for (final id in ['changed', 'incomplete']) {
+      await tester.tap(find.text(id));
+      expect(selected, isNull, reason: id);
+    }
+    await tester.tap(find.text('valid'));
+    expect(selected?.chapterIndex, 2);
+    expect(selected?.paragraphIndex, 0);
   });
 
   testWidgets('opens near the current chapter and searches all titles', (

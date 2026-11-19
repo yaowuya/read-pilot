@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 
 import '../../application/app_controller.dart';
@@ -46,7 +47,7 @@ const _searchFill = Color(0xFFF4F5F7);
 
 /// 搜索：按设计稿整页呈现条件、结果与历史。
 ///
-/// 检索本身沿用 `controller.searchSources`：并发查询所有启用的书源、边出结果边
+/// 检索本身沿用 `controller.searchSources`：仅查询本次范围内启用的书源、边出结果边
 /// 合并同名书。本页只负责把结果按稿排版，并在提交时把关键词写入本机历史。
 class SearchScreen extends StatefulWidget {
   const SearchScreen({
@@ -75,12 +76,13 @@ class SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<SearchScreen> {
   final _query = TextEditingController();
   String _submitted = '';
-  List<SourceSearchGroup> _remote = [];
+  final _remote = <String, SourceSearchGroup>{};
+  Set<String> _targets = {};
   bool _searching = false;
   bool _paused = false;
   int _generation = 0;
-  int _processed = 0;
-  int _total = 0;
+  int get _processed => _remote.length;
+  int get _total => _targets.length;
   Completer<void>? _abort;
   List<String> _history = const [];
   bool _exact = false;
@@ -90,20 +92,22 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   void initState() {
     super.initState();
+    widget.controller.addListener(_onSourcesChanged);
     _query.text = widget.initialQuery;
     final anchor = widget.source;
     if (anchor != null) _scopeSources.add(anchor.id);
     unawaited(_loadHistory());
     if (widget.initialQuery.trim().isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(_search());
+        if (mounted) _search();
       });
     }
   }
 
   @override
   void dispose() {
-    if (!(_abort?.isCompleted ?? true)) _abort!.complete();
+    widget.controller.removeListener(_onSourcesChanged);
+    _cancelDispatch();
     _query.dispose();
     super.dispose();
   }
@@ -183,61 +187,86 @@ class _SearchScreenState extends State<SearchScreen> {
 
   // ------------------------------------------------------------------ 检索
 
-  Future<void> _search() async {
+  Set<String> get _scopedIds => {
+    for (final source in _scopedSources) source.id,
+  };
+
+  void _search() {
     final keyword = _query.text.trim();
     if (keyword.isEmpty) return;
-    if (!(_abort?.isCompleted ?? true)) _abort!.complete();
-    final generation = ++_generation;
-    final abort = Completer<void>();
-    setState(() {
-      _submitted = keyword;
-      _searching = true;
-      _paused = false;
-      _remote = [];
-      _processed = 0;
-      _total = _searchableSources.length;
-      _abort = abort;
-    });
     unawaited(_remember(keyword));
-    final groups = await widget.controller.searchSources(
-      keyword,
+    _startSearch(keyword);
+  }
+
+  void _startSearch(String keyword) {
+    _submitted = keyword;
+    _remote.clear();
+    _targets = _scopedIds;
+    unawaited(_dispatchRemaining());
+  }
+
+  void _cancelDispatch() {
+    ++_generation;
+    _abort?.complete();
+    _abort = null;
+  }
+
+  /// Resume from completed source IDs, including sources that returned no books.
+  /// Aborted in-flight calls are unfinished; only those and the unstarted queue
+  /// may be dispatched again. A stale completion must not touch either set.
+  Future<void> _dispatchRemaining() async {
+    _cancelDispatch();
+    final generation = _generation;
+    final remaining = _targets.difference(_remote.keys.toSet());
+    setState(() {
+      _paused = false;
+      _searching = remaining.isNotEmpty;
+    });
+    if (remaining.isEmpty) return;
+    final abort = _abort = Completer<void>();
+    await widget.controller.searchSources(
+      _submitted,
+      sourceIds: remaining,
       abortTrigger: abort.future,
-      onResult: (group, processed, total) {
+      onResult: (group, _, _) {
         if (!mounted || generation != _generation) return;
-        setState(() {
-          _remote = [..._remote, group];
-          _processed = processed;
-          _total = total;
-        });
+        setState(() => _remote[group.source.id] = group);
       },
     );
     if (!mounted || generation != _generation) return;
     setState(() {
       _searching = false;
-      _remote = groups;
-      _processed = groups.length;
       _abort = null;
     });
   }
 
-  /// 停止：保留已出的结果，按稿进入 paused 态。
+  /// Disabling/removing a source cuts it out immediately, including queued
+  /// work. Newly enabled sources wait for the user's next submitted search.
+  void _onSourcesChanged() {
+    final removed = _targets.difference(_scopedIds);
+    if (removed.isNotEmpty) {
+      _targets.removeAll(removed);
+      _remote.removeWhere((id, _) => removed.contains(id));
+      if (_searching) {
+        unawaited(_dispatchRemaining());
+        return;
+      }
+      if (_processed == _total) _paused = false;
+    }
+    setState(() {});
+  }
+
   void _stop() {
-    if (!(_abort?.isCompleted ?? true)) _abort!.complete();
-    _generation++;
+    _cancelDispatch();
     setState(() {
       _searching = false;
-      _paused = true;
-      _abort = null;
+      _paused = _processed < _total;
     });
   }
 
-  void _resume() {
-    if (_submitted.isEmpty) return;
-    _query.text = _submitted;
-    unawaited(_search());
-  }
+  void _resume() => unawaited(_dispatchRemaining());
 
-  bool get _hasRun => _submitted.isNotEmpty || _paused;
+  bool get _hasRun => _submitted.isNotEmpty && _query.text.trim() == _submitted;
 
   // ------------------------------------------------------------------ 结果
 
@@ -246,17 +275,14 @@ class _SearchScreenState extends State<SearchScreen> {
 
   List<MergedBookResult> get _results {
     final merged = mergeSearchResults([
-      for (final group in _remote) (source: group.source, books: group.books),
+      for (final id in _targets)
+        if (_remote[id] case final group?)
+          (source: group.source, books: group.books),
     ], keyword: _submitted);
-    final allowed = {for (final source in _scopedSources) source.id};
-    final narrowed = [
-      for (final result in merged)
-        if (result.sources.any((source) => allowed.contains(source.id))) result,
-    ];
-    if (!_exact) return narrowed;
+    if (!_exact) return merged;
     final keyword = _submitted.trim().toLowerCase();
     return [
-      for (final result in narrowed)
+      for (final result in merged)
         if (_matchesExact(result.primary.title, keyword) ||
             _matchesExact(result.primary.author, keyword))
           result,
@@ -264,8 +290,8 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   /// 没有可搜索书源时，退回到本机书架做同样的匹配。
-  List<Book> get _localMatches {
-    final keyword = _submitted.trim().toLowerCase();
+  List<Book> _localMatches(String query) {
+    final keyword = query.trim().toLowerCase();
     if (keyword.isEmpty) return const [];
     return [
       for (final book in widget.controller.books)
@@ -320,12 +346,13 @@ class _SearchScreenState extends State<SearchScreen> {
                 const SizedBox(width: 14),
                 TextButton(
                   key: const Key('search-submit'),
-                  onPressed: _searching ? _stop : _search,
+                  onPressed: _query.text.trim().isEmpty ? null : _search,
                   style: TextButton.styleFrom(
                     minimumSize: const Size(31, 44),
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     foregroundColor: const Color(0xFF3279DC),
                     textStyle: const TextStyle(
+                      fontFamily: 'NotoSansSC',
                       fontSize: 14,
                       fontWeight: FontWeight.w500,
                     ),
@@ -452,9 +479,9 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _resultsView() {
     final results = _results;
-    final searchingSources = _scopedSources.length;
+    final searchingSources = _total;
     final showLocal = searchingSources == 0;
-    final local = showLocal ? _localMatches : const <Book>[];
+    final local = showLocal ? _localMatches(_submitted) : const <Book>[];
     final count = showLocal ? local.length : results.length;
     return ListView(
       padding: const EdgeInsets.fromLTRB(
@@ -496,7 +523,7 @@ class _SearchScreenState extends State<SearchScreen> {
               inShelf: widget.controller.book(result.primary.id) != null,
               onDetails: () => widget.onDetails(result.primary),
             ),
-        if (showLocal)
+        if (local.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 22),
             child: Center(
@@ -554,10 +581,8 @@ class _SearchScreenState extends State<SearchScreen> {
     final String status;
     if (searchingSources == 0) {
       status = ' · 书架与本地';
-    } else if (_searching) {
-      status = ' · 已搜索 $_processed/$_total 个源';
     } else {
-      status = ' · 已搜索 ${_total == 0 ? searchingSources : _total} 个源';
+      status = ' · 已搜索 $_processed/$_total 个源';
     }
     final Widget trailing;
     if (_searching) {
@@ -568,7 +593,7 @@ class _SearchScreenState extends State<SearchScreen> {
           minimumSize: const Size(0, 32),
           padding: const EdgeInsets.only(left: 12),
           foregroundColor: const Color(0xFF979EAA),
-          textStyle: const TextStyle(fontSize: 11),
+          textStyle: const TextStyle(fontFamily: 'NotoSansSC', fontSize: 11),
         ),
         child: const Text('停止'),
       );
@@ -580,7 +605,7 @@ class _SearchScreenState extends State<SearchScreen> {
           minimumSize: const Size(0, 32),
           padding: const EdgeInsets.only(left: 12),
           foregroundColor: const Color(0xFF979EAA),
-          textStyle: const TextStyle(fontSize: 11),
+          textStyle: const TextStyle(fontFamily: 'NotoSansSC', fontSize: 11),
         ),
         child: const Text('继续'),
       );
@@ -708,6 +733,9 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _idleView() {
     final sources = _scopedSources;
+    final draft = _query.text.trim().toLowerCase();
+    final local = _localMatches(draft);
+    final history = _history.where((q) => q.toLowerCase().contains(draft));
     return ListView(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.page,
@@ -716,6 +744,15 @@ class _SearchScreenState extends State<SearchScreen> {
         22,
       ),
       children: [
+        if (local.isNotEmpty) ...[
+          SectionLabel('书架与本地'),
+          for (final book in local)
+            _LocalRow(
+              book: book,
+              controller: widget.controller,
+              onDetails: () => widget.onDetails(book),
+            ),
+        ],
         const SizedBox(height: 23),
         Row(
           children: [
@@ -737,23 +774,26 @@ class _SearchScreenState extends State<SearchScreen> {
                   minimumSize: const Size(0, 32),
                   padding: const EdgeInsets.only(left: 12),
                   foregroundColor: const Color(0xFF979EAA),
-                  textStyle: const TextStyle(fontSize: 11),
+                  textStyle: const TextStyle(
+                    fontFamily: 'NotoSansSC',
+                    fontSize: 11,
+                  ),
                 ),
                 child: const Text('清空'),
               ),
           ],
         ),
         const SizedBox(height: 10),
-        if (_history.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 15),
+        if (history.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 15),
             child: Text(
-              '暂无搜索记录',
-              style: TextStyle(fontSize: 12, color: _historyMutedInk),
+              draft.isEmpty ? '暂无搜索记录' : '没有匹配的历史记录',
+              style: const TextStyle(fontSize: 12, color: _historyMutedInk),
             ),
           )
         else
-          for (final keyword in _history) _historyRow(keyword),
+          for (final keyword in history) _historyRow(keyword),
         const SizedBox(height: 20),
         Column(
           children: [
@@ -805,7 +845,7 @@ class _SearchScreenState extends State<SearchScreen> {
             key: ValueKey('search-history-$keyword'),
             onTap: () {
               _query.text = keyword;
-              unawaited(_search());
+              _search();
             },
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 14),
@@ -845,14 +885,22 @@ class _SearchScreenState extends State<SearchScreen> {
   // -------------------------------------------------------------- 范围面板
 
   Future<void> _showScope() async {
-    final groups = widget.controller.sourceGroups;
     final sources = _searchableSources;
+    final groupCounts = <String, int>{};
+    for (final source in sources) {
+      for (final group in source.groups) {
+        groupCounts.update(group, (n) => n + 1, ifAbsent: () => 1);
+      }
+    }
+    final groups = widget.controller.sourceGroups.where(
+      groupCounts.containsKey,
+    );
     final chosenGroups = {..._scopeGroups};
     final chosenSources = {..._scopeSources};
     var tab = chosenSources.isNotEmpty ? 'sources' : 'groups';
-    final filter = TextEditingController();
+    var keyword = '';
 
-    await showModalBottomSheet<void>(
+    final choice = await showModalBottomSheet<_ScopeAction>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
@@ -863,7 +911,6 @@ class _SearchScreenState extends State<SearchScreen> {
       ),
       builder: (sheetContext) => StatefulBuilder(
         builder: (sheetContext, setSheetState) {
-          final keyword = filter.text.trim().toLowerCase();
           final all = chosenGroups.isEmpty && chosenSources.isEmpty;
           final rows = <Widget>[];
           if (tab == 'sources') {
@@ -895,9 +942,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   !group.toLowerCase().contains(keyword)) {
                 continue;
               }
-              final members = sources
-                  .where((source) => source.groups.contains(group))
-                  .length;
+              final members = groupCounts[group];
               rows.add(
                 _ScopeOption(
                   key: ValueKey('search-scope-group-$group'),
@@ -947,13 +992,14 @@ class _SearchScreenState extends State<SearchScreen> {
                         ),
                         TextButton(
                           key: const Key('search-scope-done'),
-                          onPressed: () {
-                            Navigator.of(sheetContext).pop();
-                          },
+                          onPressed: () => Navigator.of(
+                            sheetContext,
+                          ).pop(_ScopeAction.apply),
                           style: TextButton.styleFrom(
                             minimumSize: const Size(44, 44),
                             foregroundColor: AppColors.blue,
                             textStyle: const TextStyle(
+                              fontFamily: 'NotoSansSC',
                               fontSize: 14,
                               fontWeight: FontWeight.w500,
                             ),
@@ -990,8 +1036,10 @@ class _SearchScreenState extends State<SearchScreen> {
                                 Expanded(
                                   child: TextField(
                                     key: const Key('search-scope-field'),
-                                    controller: filter,
-                                    onChanged: (_) => setSheetState(() {}),
+                                    onChanged: (value) => setSheetState(
+                                      () =>
+                                          keyword = value.trim().toLowerCase(),
+                                    ),
                                     style: const TextStyle(fontSize: 13),
                                     decoration: const InputDecoration(
                                       isDense: true,
@@ -1046,7 +1094,10 @@ class _SearchScreenState extends State<SearchScreen> {
                                       foregroundColor: tab == entry.$1
                                           ? AppColors.blue
                                           : AppColors.muted,
-                                      textStyle: const TextStyle(fontSize: 12),
+                                      textStyle: const TextStyle(
+                                        fontFamily: 'NotoSansSC',
+                                        fontSize: 12,
+                                      ),
                                     ),
                                     child: Text(entry.$2),
                                   ),
@@ -1088,10 +1139,15 @@ class _SearchScreenState extends State<SearchScreen> {
                                 if (widget.onManageSources != null)
                                   TextButton(
                                     key: const Key('search-scope-manage'),
-                                    onPressed: widget.onManageSources,
+                                    onPressed: () => Navigator.of(
+                                      sheetContext,
+                                    ).pop(_ScopeAction.manage),
                                     style: TextButton.styleFrom(
                                       foregroundColor: const Color(0xFF7C9DCA),
-                                      textStyle: const TextStyle(fontSize: 12),
+                                      textStyle: const TextStyle(
+                                        fontFamily: 'NotoSansSC',
+                                        fontSize: 12,
+                                      ),
                                     ),
                                     child: const Text('管理书源'),
                                   ),
@@ -1110,8 +1166,15 @@ class _SearchScreenState extends State<SearchScreen> {
       ),
     );
 
-    filter.dispose();
-    if (!mounted) return;
+    if (!mounted || choice == null) return;
+    if (choice == _ScopeAction.manage) {
+      widget.onManageSources?.call();
+      return;
+    }
+    if (setEquals(chosenGroups, _scopeGroups) &&
+        setEquals(chosenSources, _scopeSources)) {
+      return;
+    }
     setState(() {
       _scopeGroups
         ..clear()
@@ -1120,9 +1183,21 @@ class _SearchScreenState extends State<SearchScreen> {
         ..clear()
         ..addAll(chosenSources);
     });
-    if (_submitted.isNotEmpty && !_searching) unawaited(_search());
+    if (_hasRun) {
+      _startSearch(_submitted);
+    } else {
+      // The user edited the query. Do not dispatch its draft (or keep the old
+      // request running outside the freshly confirmed scope).
+      _cancelDispatch();
+      _submitted = '';
+      _remote.clear();
+      _targets.clear();
+      _paused = _searching = false;
+    }
   }
 }
+
+enum _ScopeAction { apply, manage }
 
 class _ScopeOption extends StatelessWidget {
   const _ScopeOption({

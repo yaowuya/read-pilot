@@ -18,6 +18,9 @@ Future<void> main() async {
     yield LicenseEntryWithLineBreaks([
       'Noto Sans SC',
     ], await rootBundle.loadString('assets/fonts/OFL.txt'));
+    yield LicenseEntryWithLineBreaks([
+      'Noto Serif SC',
+    ], await rootBundle.loadString('assets/fonts/OFL-NotoSerifSC.txt'));
   });
   await _launch(initialRoute);
 }
@@ -26,7 +29,7 @@ Future<AppController> _createController() async {
   final database = await openAppDatabase();
   final controller = AppController(AppRepository(database), SourceEngine());
   try {
-    await controller.initialize();
+    await controller.initialize(deferLibraryChoice: true);
     return controller;
   } catch (_) {
     controller.dispose();

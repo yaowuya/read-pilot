@@ -110,6 +110,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('检查书源'), findsNothing);
+    await tester.tap(find.text('待检查书源'));
+    await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
       find.text('检查书源'),
       180,

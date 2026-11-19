@@ -26,10 +26,15 @@ import '../components/reader_preferences.dart';
 import '../components/reader_search_sheet.dart';
 import '../components/reader_toc_sheet.dart';
 import '../components/reading_assistant_sheet.dart';
+import '../components/selected_note_sheet.dart';
+import '../reader/selectable_page_surface.dart';
+import '../../application/local_reading_notes.dart';
 import '../components/source_switch_sheet.dart';
+import '../reader/chapter_load_error.dart';
 import '../reader/reader_paginator.dart';
 import '../reader/reader_palette.dart';
 import '../reader/reader_paragraph.dart';
+import '../reader/reader_typography.dart';
 import '../theme.dart';
 import 'audio_screen.dart';
 import 'finish_screen.dart';
@@ -41,11 +46,12 @@ const double _immersiveHeadHeight = 36;
 /// Reading line inside the scroll viewport, below the immersive heading.
 const double _scrollReadingLine = 20;
 
-/// Extra margin inside the viewport between the running head and footer.
-const double _pageMargin = 12;
-
-/// Space between the chapter title and the first line of body text.
-const double _titleBodyGap = 16;
+// `.reader-paper` and its h1 have separate insets: continuation pages don't
+// inherit the title's extra 7 px. Pagination measures these same boxes.
+const double _paperTop = 25;
+const double _paperBottom = 20;
+const double _titleTop = 7;
+const double _titleBodyGap = 29;
 
 /// Keeps visible text and saved anchors tied to the current source binding.
 class ReaderScreen extends StatefulWidget {
@@ -75,6 +81,9 @@ class _ReaderScreenState extends State<ReaderScreen>
   int _chapterIndex = 0;
   int _paragraphIndex = 0;
   int _requestedParagraphIndex = 0;
+  bool _requestedLastPage = false;
+  bool _savingJump = false;
+  ({int index, int paragraph, bool atEnd})? _pendingTurn;
   int _generation = 0;
   String? _bindingSourceId;
   String? _bindingChapterId;
@@ -83,11 +92,12 @@ class _ReaderScreenState extends State<ReaderScreen>
   bool _leaving = false;
   bool _routePopped = false;
   bool? _pendingFinished;
-  String? _error;
+  Object? _error;
   String? _saveError;
   Timer? _saveTimer;
   Timer? _prefetchTimer;
   Future<void>? _prefetchInFlight;
+  int _prefetchEpoch = 0;
   Timer? _autoReadTimer;
   int? _autoReadSeconds;
   double _lastWidth = 0;
@@ -96,12 +106,15 @@ class _ReaderScreenState extends State<ReaderScreen>
   PageController? _pageController;
   ReaderPageLayout? _pageLayout;
   String? _pageLayoutKey;
+  // Only the two adjacent edge pages are needed while dragging between chapters.
+  final _boundaryPages = <Chapter, ReaderPage?>{};
   int _visiblePage = 0;
   bool _pagedFallback = false;
   // 进入阅读页默认沉浸式：只留紧凑标题与进度，点击正文中部再唤出工具栏。
   bool _chromeVisible = false;
   ReaderTheme? _dayTheme;
-  ({int paragraphIndex, String text})? _selectedText;
+  LocalReadingAnchor? _selectedText;
+  bool _writingSelectionNote = false;
   int? _scrollTapPointer;
   Offset? _scrollTapOrigin;
   Duration? _scrollTapStarted;
@@ -121,7 +134,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
     _displayRaw = raw;
     _displayRulesRevision = revision;
-    final rules = controller.textRules(widget.bookId);
+    final rules = controller.effectiveTextRules(widget.bookId);
     final paragraphs = BookTextRules.applyChapter(raw.paragraphs, rules);
     _displayChapter = identical(paragraphs, raw.paragraphs)
         ? raw
@@ -150,41 +163,40 @@ class _ReaderScreenState extends State<ReaderScreen>
   };
 
   bool get _hasActiveDisplayRules =>
-      controller.textRules(widget.bookId).any((rule) => rule.enabled);
+      controller.effectiveTextRules(widget.bookId).any((rule) => rule.enabled);
 
-  /// 选中文字时可以直接请求本机回顾：它只读已缓存正文与已有笔记，
-  /// 所以不需要联网，也不受显示替换规则影响。
-  bool get _canExplainSelection => _selectedText != null && _chapter != null;
-
+  // Display rules may change offsets; only an exact raw quotation is actionable.
   bool get _canMarkSelectedText =>
-      _selectedText != null &&
-      _chapter != null &&
-      controller.settings.flow == ReaderFlow.scrolling &&
-      !_hasActiveDisplayRules;
+      _selectedText != null && _chapter != null && !_hasActiveDisplayRules;
+  bool get _canExplainSelection =>
+      controller.settings.assistantEnabled && _canMarkSelectedText;
 
   void _onParagraphSelection(int paragraphIndex, String? text) {
-    if (text == null || text.isEmpty) {
+    final chapter = _chapter;
+    final anchor = text == null || text.isEmpty || _hasActiveDisplayRules
+        ? null
+        : LocalReadingAnchor.capture(
+            book,
+            _chapterIndex,
+            paragraphIndex,
+            selectedText: text,
+          );
+    if (anchor == null ||
+        chapter == null ||
+        anchor.chapterId != chapter.id ||
+        paragraphIndex >= chapter.paragraphs.length ||
+        anchor.fingerprint !=
+            ReaderMark.fingerprint(chapter.paragraphs[paragraphIndex])) {
       if (_selectedText != null) setState(() => _selectedText = null);
       return;
     }
-    if (_chapter == null ||
-        controller.settings.flow != ReaderFlow.scrolling ||
-        _hasActiveDisplayRules ||
-        paragraphIndex < 0 ||
-        paragraphIndex >= _chapter!.paragraphs.length) {
-      return;
-    }
-    final raw = _chapter!.paragraphs[paragraphIndex];
-    if (!ReaderMark.hasUniqueOccurrence(raw, text)) return;
     final selected = _selectedText;
-    if (selected != null &&
-        selected.paragraphIndex == paragraphIndex &&
-        selected.text == text) {
+    if (selected?.paragraphIndex == paragraphIndex &&
+        selected?.fingerprint == anchor.fingerprint &&
+        selected?.quote == text) {
       return;
     }
-    setState(
-      () => _selectedText = (paragraphIndex: paragraphIndex, text: text),
-    );
+    setState(() => _selectedText = anchor);
   }
 
   List<ReaderTextHighlight> _rangeHighlights(
@@ -206,11 +218,12 @@ class _ReaderScreenState extends State<ReaderScreen>
   Widget _markedParagraph(
     int paragraphIndex,
     String rawParagraph,
-    Widget child,
-  ) {
+    Widget child, {
+    int? chapterIndex,
+  }) {
     final mark = controller.readerMarkAt(
       widget.bookId,
-      _chapterIndex,
+      chapterIndex ?? _chapterIndex,
       paragraphIndex,
       rawParagraph,
     );
@@ -275,7 +288,6 @@ class _ReaderScreenState extends State<ReaderScreen>
     final rawChapter = _chapter;
     if (selected == null ||
         rawChapter == null ||
-        controller.settings.flow != ReaderFlow.scrolling ||
         _hasActiveDisplayRules ||
         selected.paragraphIndex < 0 ||
         selected.paragraphIndex >= rawChapter.paragraphs.length) {
@@ -283,7 +295,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       return;
     }
     final raw = rawChapter.paragraphs[selected.paragraphIndex];
-    if (!ReaderMark.hasUniqueOccurrence(raw, selected.text)) {
+    if (!ReaderMark.hasUniqueOccurrence(raw, selected.quote)) {
       showMessage(context, '选中文字已变化或在段落中不唯一。');
       return;
     }
@@ -294,7 +306,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       selected.paragraphIndex,
       raw,
     )) {
-      if (mark.selectedText == selected.text) {
+      if (mark.selectedText == selected.quote) {
         existing = mark;
         break;
       }
@@ -308,17 +320,19 @@ class _ReaderScreenState extends State<ReaderScreen>
       builder: (_) => Theme(
         data: _readerSheetTheme(),
         child: ReaderMarkSheet(
-          paragraph: selected.text,
+          paragraph: selected.quote,
           isSelectedText: true,
           mark: existing,
           onSave: (color, note) async {
+            final index = selected.resolve(controller.book(widget.bookId));
+            if (index == null) throw StateError('无法核对选中文字的原文。');
             final mark = await controller.addReaderMark(
               widget.bookId,
-              _chapterIndex,
+              index,
               selected.paragraphIndex,
               color: color,
               note: note,
-              selectedText: selected.text,
+              selectedText: selected.quote,
             );
             if (mounted) setState(() => _selectedText = null);
             return mark;
@@ -444,43 +458,58 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   void _scheduleChapterPrefetch(int generation) {
-    if (!book.isRemote || _chapterIndex + 1 >= book.chapters.length) return;
-    // Give the current page and rapid chapter jumps priority. An in-flight
-    // request can finish (or be used by a foreground read); never queue a range.
-    _prefetchTimer = Timer(const Duration(milliseconds: 600), () async {
-      await _prefetchInFlight;
+    _prefetchTimer?.cancel();
+    final epoch = ++_prefetchEpoch;
+    if (!_canUseLoad(generation) || !book.isRemote || _chapter == null) return;
+    final index = _chapterIndex;
+    bool active() {
       final lifecycle = WidgetsBinding.instance.lifecycleState;
-      if (!_canUseLoad(generation) ||
-          _leaving ||
-          (lifecycle != null && lifecycle != AppLifecycleState.resumed)) {
-        return;
-      }
-      final pending = controller.prefetchNextChapter(
+      return epoch == _prefetchEpoch &&
+          _canUseLoad(generation) &&
+          !_leaving &&
+          !_routePopped &&
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+    }
+
+    // Let the first page paint. Only background windows wait for the last
+    // transfer; a foreground turn can join that transfer or fetch immediately.
+    _prefetchTimer = Timer(const Duration(milliseconds: 120), () async {
+      await _prefetchInFlight;
+      if (!active()) return;
+      final pending = controller.prefetchReadingWindow(
         widget.bookId,
-        _chapterIndex,
+        index,
+        isActive: active,
+        onNetworkBlocked: (reason) {
+          if (active() && ModalRoute.of(context)?.isCurrent == true) {
+            showMessage(context, reason);
+          }
+        },
       );
       _prefetchInFlight = pending;
-      await pending;
-      if (identical(_prefetchInFlight, pending)) _prefetchInFlight = null;
+      try {
+        await pending;
+      } finally {
+        if (identical(_prefetchInFlight, pending)) _prefetchInFlight = null;
+      }
     });
   }
 
-  Future<void> _load(int index, int paragraph) async {
-    // 较早发起的请求可能较晚完成，不能覆盖用户后来选择的章节。
+  Future<void> _load(int index, int paragraph, {bool atEnd = false}) async {
     final generation = ++_generation;
     final current = book;
+    final target = current.chapters[index];
+    final keepReading = _chapter != null && _matchesBinding(current);
     _saveTimer?.cancel();
     _prefetchTimer?.cancel();
-    setState(() {
+
+    void bindTarget() {
       _bindingSourceId = current.sourceId;
-      _bindingChapterId = index >= 0 && index < current.chapters.length
-          ? current.chapters[index].id
-          : null;
-      _loading = true;
-      _restoring = true;
-      _error = null;
+      _bindingChapterId = target.id;
       _chapterIndex = index;
       _requestedParagraphIndex = paragraph;
+      _requestedLastPage = atEnd;
+      _restoring = true;
       _chapter = null;
       _displayRaw = null;
       _displayChapter = null;
@@ -488,14 +517,39 @@ class _ReaderScreenState extends State<ReaderScreen>
       _pageLayout = null;
       _pageLayoutKey = null;
       _selectedText = null;
+      _pendingTurn = null;
+    }
+
+    bool stillRequested() {
+      if (!_canUseLoad(generation) || _routePopped) return false;
+      final latest = book;
+      return latest.sourceId == current.sourceId &&
+          latest.url == current.url &&
+          index < latest.chapters.length &&
+          latest.chapters[index].id == target.id;
+    }
+
+    setState(() {
+      _error = null;
+      if (keepReading) {
+        // Keep title, text and progress bound to the readable chapter until the
+        // new one is ready. A slow edge turn must not make the whole screen busy.
+        _pendingTurn = (index: index, paragraph: paragraph, atEnd: atEnd);
+      } else {
+        bindTarget();
+        _loading = true;
+      }
     });
     try {
       final chapter = await controller.chapter(widget.bookId, index);
-      if (!_canUseLoad(generation)) return;
+      if (!stillRequested()) return;
       setState(() {
+        bindTarget();
         _chapter = chapter;
         _loading = false;
-        _paragraphIndex = paragraph.clamp(0, chapter.paragraphs.length - 1);
+        _paragraphIndex = atEnd
+            ? chapter.paragraphs.length - 1
+            : paragraph.clamp(0, chapter.paragraphs.length - 1);
         _paragraphKeys = List.generate(
           chapter.paragraphs.length,
           (_) => GlobalKey(),
@@ -506,11 +560,14 @@ class _ReaderScreenState extends State<ReaderScreen>
       // 段落偏移依赖本轮布局；字号或视口变化后也要重新定位。
       _scheduleRestore(_paragraphIndex);
     } catch (error) {
-      if (_canUseLoad(generation)) {
+      if (stillRequested()) {
         _stopAutoRead();
         setState(() {
+          // Remember the failed destination for retry, but do not discard the
+          // last readable chapter or save a position in a failed download.
+          if (keepReading) _pageLayoutKey = null;
           _loading = false;
-          _error = errorMessage(error);
+          _error = error;
           _chromeVisible = true;
         });
       }
@@ -520,7 +577,10 @@ class _ReaderScreenState extends State<ReaderScreen>
   void _restore(int index) {
     if (!mounted || _chapter == null) return;
     if (controller.settings.flow == ReaderFlow.paged && !_pagedFallback) {
-      _paragraphIndex = index;
+      _paragraphIndex = _requestedLastPage && _pageLayout != null
+          ? _pageLayout!.pages[_visiblePage].anchorParagraphIndex
+          : index;
+      _requestedLastPage = false;
       _restoring = false;
       unawaited(_persist());
       return;
@@ -543,6 +603,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       );
     }
     _paragraphIndex = index;
+    _requestedLastPage = false;
     _restoring = false;
     unawaited(_persist());
   }
@@ -638,16 +699,21 @@ class _ReaderScreenState extends State<ReaderScreen>
       }
       if (!mounted) return;
       final finishedBook = book;
+      final readerRoute = ModalRoute.of(context);
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => FinishScreen(
             controller: controller,
             book: finishedBook,
             onShelf: () {
-              Navigator.of(context).popUntil((route) => route.isFirst);
+              // A reader can also be opened from Discover or Profile. Simply
+              // popping to the first route would leave that tab selected.
+              Navigator.of(context).pushNamedAndRemoveUntil('/', (_) => false);
             },
             onOpenNote: (note) {
-              Navigator.of(context).pop();
+              Navigator.of(
+                context,
+              ).popUntil((route) => route == readerRoute || route.isFirst);
               unawaited(_jump(note.chapterIndex, note.paragraphIndex));
             },
           ),
@@ -656,32 +722,101 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
   }
 
-  void _openAudio() {
-    Navigator.of(context).push(
+  Future<void> _openAudio() async {
+    if (_chapter == null || _loading || _savingJump || _pendingTurn != null) {
+      return;
+    }
+    _stopAutoRead();
+    final generation = _generation;
+    final entry = book;
+    final index = _chapterIndex;
+    final paragraph = _visibleParagraph();
+    ReadingPosition? chosen;
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => AudioScreen(
           controller: controller,
-          book: book,
-          chapterIndex: _chapterIndex,
+          book: entry,
+          chapterIndex: index,
+          paragraphIndex: paragraph,
           readAloud: _readAloud,
-          onChapterChanged: (index) {
-            Navigator.of(context).pop();
-            unawaited(_jump(index));
-          },
-          onOpenToc: () {
-            Navigator.of(context).pop();
-            _showToc();
-          },
+          onChapterSelected: (position) => chosen = position,
         ),
       ),
     );
+    // Closing or seeking within the same chapter is not a reading-position write.
+    final target = chosen;
+    if (!mounted ||
+        target == null ||
+        _leaving ||
+        _routePopped ||
+        generation != _generation) {
+      return;
+    }
+    final latest = controller.book(widget.bookId);
+    final i = target.chapterIndex;
+    if (latest == null ||
+        latest.sourceId != entry.sourceId ||
+        latest.url != entry.url ||
+        i >= latest.chapters.length ||
+        latest.chapters[i].id != entry.chapters[i].id ||
+        latest.chapters[i].url != entry.chapters[i].url) {
+      return;
+    }
+    await _jump(i, target.paragraphIndex);
   }
 
-  Future<void> _jump(int chapterIndex, [int paragraph = 0]) async {
-    if (_loading) return;
-    unawaited(_readAloud.stop());
-    if (!await _persist()) return;
-    if (mounted) await _load(chapterIndex, paragraph);
+  Future<void> _jump(int chapterIndex, [int paragraph = 0]) =>
+      _navigate(chapterIndex, paragraph: paragraph);
+
+  void _returnToContentPage() {
+    final pages = _pageController;
+    if (pages == null || !pages.hasClients || _pageLayout == null) return;
+    pages.jumpToPage((_chapterIndex > 0 ? 1 : 0) + _visiblePage);
+  }
+
+  void _cancelPendingTurn() {
+    if (_pendingTurn == null) return;
+    // A new destination or close wins, even while its progress write is pending.
+    ++_generation;
+    setState(() => _pendingTurn = null);
+  }
+
+  Future<void> _navigate(
+    int index, {
+    int paragraph = 0,
+    bool boundary = false,
+  }) async {
+    if (_loading ||
+        _leaving ||
+        _routePopped ||
+        index < 0 ||
+        index >= book.chapters.length) {
+      return;
+    }
+    final atEnd = boundary && index < _chapterIndex;
+    if (boundary && !book.chapters[index].isCached) _returnToContentPage();
+    if (_savingJump ||
+        (_error == null &&
+            _pendingTurn ==
+                (index: index, paragraph: paragraph, atEnd: atEnd))) {
+      return;
+    }
+    _savingJump = true;
+    if (_error == null) _cancelPendingTurn();
+    final generation = _generation;
+    try {
+      unawaited(_readAloud.stop());
+      if (!await _persist()) {
+        if (boundary && _canUseLoad(generation)) _returnToContentPage();
+        return;
+      }
+    } finally {
+      _savingJump = false;
+    }
+    if (_canUseLoad(generation) && !_leaving && !_routePopped) {
+      await _load(index, paragraph, atEnd: atEnd);
+    }
   }
 
   Future<void> _leave() async {
@@ -689,6 +824,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     _stopAutoRead();
     unawaited(_readAloud.stop());
     _leaving = true;
+    if (_error == null) _cancelPendingTurn();
     if (await _persist()) {
       _popReader();
     } else {
@@ -698,7 +834,11 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed) {
+      _scheduleChapterPrefetch(_generation);
+    } else {
+      ++_prefetchEpoch;
+      _prefetchTimer?.cancel();
       _stopAutoRead();
       unawaited(_readAloud.stop());
       unawaited(_persist());
@@ -771,6 +911,10 @@ class _ReaderScreenState extends State<ReaderScreen>
     child: Builder(
       builder: (context) {
         final horizontal = _chapterSideMargin(width);
+        final first = chapter.paragraphs.indexWhere(
+          (text) => ReaderParagraph.withoutSourceIndent(text).isNotEmpty,
+        );
+        final bodyStyle = _bodyStyle(settings, ink);
         return SingleChildScrollView(
           key: const Key('reader-scrolling-view'),
           controller: _scroll,
@@ -781,29 +925,19 @@ class _ReaderScreenState extends State<ReaderScreen>
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
                   horizontal,
-                  _scrollReadingLine,
+                  _paperTop + _titleTop,
                   horizontal,
-                  56,
+                  _paperBottom,
                 ),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
                       chapter.title,
                       textScaler: TextScaler.noScaling,
-                      style: TextStyle(
-                        fontSize: 26,
-                        height: 1.6,
-                        fontWeight: FontWeight.w600,
-                        color: ink,
-                      ),
+                      style: _chapterTitleStyle(settings, ink),
                     ),
-                    const SizedBox(height: 12),
-                    Text(
-                      book.isExcerpt ? '公版原文节选 · 已保存在本机' : '本章已缓存 · 可离线阅读',
-                      style: TextStyle(fontSize: 12, color: muted),
-                    ),
-                    const SizedBox(height: 36),
+                    const SizedBox(height: _titleBodyGap),
                     for (
                       var index = 0;
                       index < chapter.paragraphs.length;
@@ -829,16 +963,8 @@ class _ReaderScreenState extends State<ReaderScreen>
                             onSelectionChanged: _hasActiveDisplayRules
                                 ? null
                                 : (text) => _onParagraphSelection(index, text),
-                            style: TextStyle(
-                              inherit: false,
-                              fontWeight: settings.boldText
-                                  ? FontWeight.bold
-                                  : FontWeight.w400,
-                              fontFamily: 'NotoSansSC',
-                              fontSize: settings.fontSize,
-                              height: settings.lineHeight,
-                              color: ink,
-                            ),
+                            indent: index != first,
+                            style: bodyStyle,
                           ),
                         ),
                       ),
@@ -1031,7 +1157,31 @@ class _ReaderScreenState extends State<ReaderScreen>
     return ((_chapterIndex + inChapter.clamp(0, 1)) / chapters).clamp(0, 1);
   }
 
-  double _chapterSideMargin(double width) => width < 650 ? 29 : 48;
+  double _chapterSideMargin(double width) => width <= 370
+      ? 24
+      : width < 650
+      ? 29
+      : 48;
+
+  TextStyle _bodyStyle(ReaderSettings settings, Color ink) => TextStyle(
+    inherit: false,
+    fontFamily: ReaderTypography.family(settings.serif),
+    fontSize: settings.fontSize,
+    fontWeight: settings.boldText ? FontWeight.bold : FontWeight.w400,
+    height: settings.lineHeight,
+    letterSpacing: .7,
+    color: ink,
+  );
+
+  TextStyle _chapterTitleStyle(ReaderSettings settings, Color ink) => TextStyle(
+    inherit: false,
+    fontFamily: ReaderTypography.family(settings.serif),
+    fontSize: 26,
+    fontWeight: const FontWeight(550),
+    height: 1.5,
+    letterSpacing: 1,
+    color: ink,
+  );
 
   String _immersiveFooterLabel(ReaderSettings settings) {
     final percent = (_liveReadingProgress(settings) * 100).round();
@@ -1136,8 +1286,6 @@ class _ReaderScreenState extends State<ReaderScreen>
       subtitle: Text(
         _hasActiveDisplayRules
             ? '正文显示替换启用时不可使用'
-            : controller.settings.flow != ReaderFlow.scrolling
-            ? '切换到上下滚动后可选择文字'
             : _canMarkSelectedText
             ? '已选择唯一文字片段'
             : '长按并拖动选择当前段落文字',
@@ -1160,8 +1308,8 @@ class _ReaderScreenState extends State<ReaderScreen>
       subtitle: Text(
         _canExplainSelection
             ? '用本机已读内容回顾这一段，不连接模型'
-            : controller.settings.flow != ReaderFlow.scrolling
-            ? '切换到上下滚动后可选择文字'
+            : !controller.settings.assistantEnabled
+            ? '阅读助手已在设置中关闭'
             : '长按并拖动选择当前段落文字',
       ),
       trailing: const Icon(DesignIcons.sparkles),
@@ -1378,24 +1526,10 @@ class _ReaderScreenState extends State<ReaderScreen>
 
       final contentHeight = math.max(
         1.0,
-        constraints.maxHeight - 2 * _pageMargin,
+        constraints.maxHeight - _paperTop - _paperBottom,
       );
-      final bodyStyle = TextStyle(
-        inherit: false,
-        fontFamily: 'NotoSansSC',
-        fontSize: settings.fontSize,
-        fontWeight: settings.boldText ? FontWeight.bold : FontWeight.w400,
-        height: settings.lineHeight,
-        color: ink,
-      );
-      final titleStyle = TextStyle(
-        inherit: false,
-        fontFamily: 'NotoSansSC',
-        fontSize: 26,
-        height: 1.6,
-        fontWeight: FontWeight.w600,
-        color: ink,
-      );
+      final bodyStyle = _bodyStyle(settings, ink);
+      final titleStyle = _chapterTitleStyle(settings, ink);
       final titleMeasurement = TextPainter(
         text: TextSpan(text: chapter.title, style: titleStyle),
         textDirection: TextDirection.ltr,
@@ -1404,6 +1538,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       // a one-line first page is better presented as a continuous scroll.
       final minimumHeight =
           titleMeasurement.height +
+          _titleTop +
           _titleBodyGap +
           3 * settings.fontSize * settings.lineHeight;
       titleMeasurement.dispose();
@@ -1427,22 +1562,30 @@ class _ReaderScreenState extends State<ReaderScreen>
           '${chapter.id}|$_displayRulesRevision|'
           '${contentWidth.toStringAsFixed(1)}|${contentHeight.toStringAsFixed(1)}|'
           '${settings.fontSize}|${settings.lineHeight}|'
-          '${settings.paragraphSpacing}|${settings.boldText}';
+          '${settings.paragraphSpacing}|${settings.boldText}|${bodyStyle.fontFamily}';
+      ReaderPageLayout paginate(Chapter target, List<String> paragraphs) =>
+          ReaderPaginator.paginate(
+            title: target.title,
+            paragraphs: paragraphs,
+            maxWidth: contentWidth,
+            maxHeight: contentHeight,
+            bodyStyle: bodyStyle,
+            titleStyle: titleStyle,
+            firstPageChromeHeight: _titleTop + _titleBodyGap,
+            paragraphSpacing: settings.paragraphSpacing,
+          );
       if (_pageLayoutKey != layoutKey || _pageLayout == null) {
-        final layout = ReaderPaginator.paginate(
-          title: chapter.title,
-          paragraphs: chapter.paragraphs,
-          maxWidth: contentWidth,
-          maxHeight: contentHeight,
-          bodyStyle: bodyStyle,
-          titleStyle: titleStyle,
-          firstPageChromeHeight: _titleBodyGap,
-          paragraphSpacing: settings.paragraphSpacing,
-        );
+        _boundaryPages.clear();
+        final layout = paginate(chapter, chapter.paragraphs);
         final leading = _chapterIndex > 0 ? 1 : 0;
-        final contentPage = layout.pageForParagraph(_paragraphIndex);
+        final contentPage = _requestedLastPage
+            ? layout.pages.length - 1
+            : layout.pageForParagraph(_paragraphIndex);
         final oldController = _pageController;
-        _pageController = PageController(initialPage: leading + contentPage);
+        _pageController = PageController(
+          initialPage: leading + contentPage,
+          keepPage: false,
+        );
         _pageLayout = layout;
         _pageLayoutKey = layoutKey;
         _visiblePage = contentPage;
@@ -1455,25 +1598,35 @@ class _ReaderScreenState extends State<ReaderScreen>
 
       final layout = _pageLayout!;
       final pageController = _pageController!;
-      final hasPrevious = _chapterIndex > 0;
-      final hasNext = _chapterIndex + 1 < book.chapters.length;
+      final chapters = book.chapters;
+      final currentRaw = _chapter!;
+      final currentIndex = _chapterIndex;
+      final hasPrevious = currentIndex > 0;
+      final hasNext = currentIndex + 1 < chapters.length;
       final leading = hasPrevious ? 1 : 0;
       final itemCount = layout.pages.length + leading + (hasNext ? 1 : 0);
       return Stack(
+        // A controller's initialPage only applies to a fresh ScrollPosition.
+        // Reusing the outgoing PageView leaves its sentinel under the new header.
+        key: ObjectKey(pageController),
         children: [
           PageView.builder(
             key: const Key('reader-paged-view'),
             controller: pageController,
             itemCount: itemCount,
             onPageChanged: (index) {
-              if (_loading || _restoring) return;
+              if (_loading ||
+                  _restoring ||
+                  !identical(pageController, _pageController)) {
+                return;
+              }
               if (hasPrevious && index == 0) {
-                unawaited(_jump(_chapterIndex - 1));
+                unawaited(_navigate(currentIndex - 1, boundary: true));
                 return;
               }
               final contentIndex = index - leading;
               if (hasNext && contentIndex == layout.pages.length) {
-                unawaited(_jump(_chapterIndex + 1));
+                unawaited(_navigate(currentIndex + 1, boundary: true));
                 return;
               }
               if (contentIndex < 0 || contentIndex >= layout.pages.length) {
@@ -1482,6 +1635,7 @@ class _ReaderScreenState extends State<ReaderScreen>
               final anchor = layout.pages[contentIndex].anchorParagraphIndex;
               if (_visiblePage != contentIndex || _paragraphIndex != anchor) {
                 setState(() {
+                  _selectedText = null;
                   _visiblePage = contentIndex;
                   _paragraphIndex = anchor;
                 });
@@ -1490,90 +1644,128 @@ class _ReaderScreenState extends State<ReaderScreen>
               _saveTimer = Timer(const Duration(milliseconds: 500), _persist);
             },
             itemBuilder: (context, index) {
-              if (hasPrevious && index == 0) {
-                return const Center(child: Text('正在打开上一章…'));
-              }
               final contentIndex = index - leading;
-              if (hasNext && contentIndex == layout.pages.length) {
-                return const Center(child: Text('正在打开下一章…'));
+              final previous = contentIndex < 0;
+              final next = contentIndex >= layout.pages.length;
+              final pageChapterIndex =
+                  currentIndex +
+                  (previous
+                      ? -1
+                      : next
+                      ? 1
+                      : 0);
+              final pageRaw = previous || next
+                  ? chapters[pageChapterIndex]
+                  : currentRaw;
+              final ReaderPage page;
+              if (previous || next) {
+                if (!pageRaw.isCached) {
+                  return Center(
+                    child: Text(previous ? '正在打开上一章…' : '正在打开下一章…'),
+                  );
+                }
+                final preview = _boundaryPages.putIfAbsent(pageRaw, () {
+                  final text = BookTextRules.applyChapter(
+                    pageRaw.paragraphs,
+                    controller.effectiveTextRules(widget.bookId),
+                  );
+                  try {
+                    final pages = paginate(pageRaw, text).pages;
+                    return previous ? pages.last : pages.first;
+                  } on ArgumentError {
+                    // A very long title may require scrolling in the target chapter.
+                    return null;
+                  }
+                });
+                if (preview == null) return Center(child: Text(pageRaw.title));
+                page = preview;
+              } else {
+                page = layout.pages[contentIndex];
               }
-              final page = layout.pages[contentIndex];
-              return Stack(
-                children: [
-                  Align(
-                    alignment: Alignment.topCenter,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 760),
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: horizontalPadding,
-                          vertical: _pageMargin,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (page.showsChapterHeader) ...[
-                              Text(
-                                chapter.title,
-                                style: titleStyle,
-                                textScaler: TextScaler.noScaling,
-                              ),
-                              const SizedBox(height: _titleBodyGap),
-                            ],
-                            for (final fragment in page.fragments)
-                              Padding(
-                                padding: EdgeInsets.only(
-                                  bottom: fragment.trailingSpacing,
-                                ),
-                                child: _markedParagraph(
-                                  fragment.paragraphIndex,
-                                  _chapter!.paragraphs[fragment.paragraphIndex],
-                                  ReaderParagraph(
-                                    text: fragment.text,
-                                    isContinuation: fragment.isContinuation,
-                                    indent: fragment.indent,
-                                    style: bodyStyle,
-                                  ),
-                                ),
-                              ),
+              return SelectablePageSurface(
+                chromeVisible: _chromeVisible,
+                onTapZone: (direction) {
+                  if (direction == 0) {
+                    _toggleChrome();
+                  } else {
+                    unawaited(_turnPage(direction, itemCount));
+                  }
+                },
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 760),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        horizontalPadding,
+                        _paperTop,
+                        horizontalPadding,
+                        _paperBottom,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (page.showsChapterHeader) ...[
+                            const SizedBox(height: _titleTop),
+                            Text(
+                              pageRaw.title,
+                              style: titleStyle,
+                              textScaler: TextScaler.noScaling,
+                            ),
+                            const SizedBox(height: _titleBodyGap),
                           ],
-                        ),
+                          for (final fragment in page.fragments)
+                            Padding(
+                              padding: EdgeInsets.only(
+                                bottom: fragment.trailingSpacing,
+                              ),
+                              child: _markedParagraph(
+                                fragment.paragraphIndex,
+                                pageRaw.paragraphs[fragment.paragraphIndex],
+                                ReaderParagraph(
+                                  text: fragment.text,
+                                  selectOnHold:
+                                      !previous &&
+                                      !next &&
+                                      !_hasActiveDisplayRules,
+                                  highlights:
+                                      previous || next || _hasActiveDisplayRules
+                                      ? const []
+                                      : [
+                                          if (_selectedText case final selected?
+                                              when selected.paragraphIndex ==
+                                                  fragment.paragraphIndex)
+                                            ReaderTextHighlight(
+                                              text: selected.quote,
+                                              color: const Color(0xffd6bd65),
+                                            ),
+                                          ..._rangeHighlights(
+                                            fragment.paragraphIndex,
+                                            pageRaw.paragraphs[fragment
+                                                .paragraphIndex],
+                                          ),
+                                        ],
+                                  onSelectionChanged: (value) {
+                                    if (_visiblePage == contentIndex &&
+                                        identical(_chapter, currentRaw)) {
+                                      _onParagraphSelection(
+                                        fragment.paragraphIndex,
+                                        value,
+                                      );
+                                    }
+                                  },
+                                  isContinuation: fragment.isContinuation,
+                                  indent: fragment.indent,
+                                  style: bodyStyle,
+                                ),
+                                chapterIndex: pageChapterIndex,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
-                  Positioned.fill(
-                    child: Row(
-                      children: [
-                        for (final direction in [-1, 0, 1])
-                          Expanded(
-                            child: direction == 0
-                                ? Semantics(
-                                    label: _chromeVisible
-                                        ? '收起阅读工具栏'
-                                        : '显示阅读工具栏',
-                                    button: true,
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: _toggleChrome,
-                                      child: const SizedBox.expand(),
-                                    ),
-                                  )
-                                : Semantics(
-                                    label: direction < 0 ? '上一页' : '下一页',
-                                    button: true,
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () => unawaited(
-                                        _turnPage(direction, itemCount),
-                                      ),
-                                      child: const SizedBox.expand(),
-                                    ),
-                                  ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
+                ),
               );
             },
           ),
@@ -1602,7 +1794,9 @@ class _ReaderScreenState extends State<ReaderScreen>
       final nextDisabled =
           _loading ||
           bindingChanged ||
-          (_chapter == null && _chapterIndex + 1 == book.chapters.length);
+          ((_chapter == null || _pendingTurn != null) &&
+              _chapterIndex + 1 == book.chapters.length) ||
+          (_error != null && _pendingTurn?.index == book.chapters.length - 1);
       final palette = ReaderPalette.of(settings.theme);
       final dark = palette.isDark;
       final background = palette.background;
@@ -1617,206 +1811,249 @@ class _ReaderScreenState extends State<ReaderScreen>
           data: Theme.of(context).copyWith(
             brightness: dark ? Brightness.dark : Brightness.light,
             iconTheme: IconThemeData(color: ink),
+            extensions: [
+              ...Theme.of(
+                context,
+              ).extensions.values.where((e) => e is! ChromeColors),
+              ChromeColors(ink: ink, muted: muted, surface: background),
+            ],
           ),
-          child: Scaffold(
-            backgroundColor: background,
-            body: LayoutBuilder(
-              builder: (context, constraints) {
-                final rulesChanged =
-                    _displayRulesRevision >= 0 &&
-                    _displayRulesRevision !=
-                        controller.textRulesRevision(widget.bookId);
-                final changed =
-                    _lastWidth != constraints.maxWidth ||
-                    _lastFont != settings.fontSize ||
-                    _lastHeight != settings.lineHeight ||
-                    rulesChanged;
-                if (changed &&
-                    !_loading &&
-                    _chapter != null &&
-                    _lastWidth != 0) {
-                  final anchor = _visibleParagraph();
-                  _restoring = true;
-                  _scheduleRestore(anchor);
-                }
-                _lastWidth = constraints.maxWidth;
-                _lastFont = settings.fontSize;
-                _lastHeight = settings.lineHeight;
-                if (_loading || bindingChanged) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final top = _chromeVisible
-                    ? _readerToolTop(
-                        background: background,
-                        ink: ink,
-                        bindingChanged: bindingChanged,
-                      )
-                    : _readerImmersiveHead(book: book, muted: muted);
-                final tools = _chromeVisible
-                    ? _readerToolChrome(
-                        book: book,
-                        settings: settings,
-                        background: background,
-                        ink: ink,
-                        muted: muted,
-                        nextDisabled: nextDisabled,
-                      )
-                    : null;
-                if (_error != null) {
-                  // Keep navigation and recovery actions reachable even when the
-                  // landscape viewport cannot fit both toolbars and the error.
-                  return SingleChildScrollView(
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minHeight: constraints.maxHeight,
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          top,
-                          _chapterLoadError(_error!, ink: ink, muted: muted),
-                          ?tools,
-                        ],
-                      ),
-                    ),
-                  );
-                }
-                final chapter = _forDisplay(_chapter!);
-                // 工具栏用叠层浮在正文之上：高度变化不会改分页可用高度。
-                return Stack(
-                  children: [
-                    Column(
-                      children: [
-                        const SafeArea(
-                          bottom: false,
-                          child: SizedBox(height: _immersiveHeadHeight),
-                        ),
-                        Expanded(
-                          child: settings.flow == ReaderFlow.scrolling
-                              ? _buildScrollingChapter(
-                                  width: constraints.maxWidth,
-                                  chapter: chapter,
-                                  settings: settings,
-                                  ink: ink,
-                                  muted: muted,
-                                )
-                              : _buildPagedChapter(
-                                  chapter: chapter,
-                                  settings: settings,
+          // A cold failure has no readable chapter to operate on. Keep the
+          // reader chrome for an in-place failure only when text already exists.
+          child: _chapter == null && _error != null && !bindingChanged
+              ? _chapterLoadError(
+                  _error!,
+                  ink: dark ? ink : AppColors.ink,
+                  muted: dark ? const Color(0xFFABAFB7) : AppColors.muted,
+                  standalone: true,
+                )
+              : Scaffold(
+                  backgroundColor: background,
+                  body: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final rulesChanged =
+                          _displayRulesRevision >= 0 &&
+                          _displayRulesRevision !=
+                              controller.textRulesRevision(widget.bookId);
+                      final changed =
+                          _lastWidth != constraints.maxWidth ||
+                          _lastFont != settings.fontSize ||
+                          _lastHeight != settings.lineHeight ||
+                          rulesChanged;
+                      if (changed &&
+                          !_loading &&
+                          _chapter != null &&
+                          _lastWidth != 0) {
+                        final anchor = _visibleParagraph();
+                        _restoring = true;
+                        _scheduleRestore(anchor);
+                      }
+                      _lastWidth = constraints.maxWidth;
+                      _lastFont = settings.fontSize;
+                      _lastHeight = settings.lineHeight;
+                      if (_loading || bindingChanged) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      final top = _chromeVisible
+                          ? _readerToolTop(
+                              background: background,
+                              ink: ink,
+                              bindingChanged: bindingChanged,
+                            )
+                          : _readerImmersiveHead(book: book, muted: muted);
+                      final tools = _chromeVisible
+                          ? _readerToolChrome(
+                              book: book,
+                              settings: settings,
+                              background: background,
+                              ink: ink,
+                              muted: muted,
+                              nextDisabled: nextDisabled,
+                            )
+                          : null;
+                      if (_error != null) {
+                        // Keep navigation and recovery actions reachable even when the
+                        // landscape viewport cannot fit both toolbars and the error.
+                        return SingleChildScrollView(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: constraints.maxHeight,
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                top,
+                                _chapterLoadError(
+                                  _error!,
                                   ink: ink,
                                   muted: muted,
                                 ),
-                        ),
-                        // Keep the real footer's size even under the tool overlay.
-                        Visibility(
-                          visible: !_chromeVisible,
-                          maintainSize: true,
-                          maintainState: true,
-                          maintainAnimation: true,
-                          child: SafeArea(
-                            top: false,
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(29, 0, 29, 29),
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: KeyedSubtree(
-                                  key: const Key('reader-footer-progress'),
-                                  child: Text(
-                                    _immersiveFooterLabel(settings),
-                                    key: const Key('reader-reading-progress'),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    textAlign: TextAlign.right,
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      color: muted,
+                                ?tools,
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+                      final chapter = _forDisplay(_chapter!);
+                      // 工具栏用叠层浮在正文之上：高度变化不会改分页可用高度。
+                      return Stack(
+                        children: [
+                          Column(
+                            children: [
+                              const SafeArea(
+                                bottom: false,
+                                child: SizedBox(height: _immersiveHeadHeight),
+                              ),
+                              Expanded(
+                                child: settings.flow == ReaderFlow.scrolling
+                                    ? _buildScrollingChapter(
+                                        width: constraints.maxWidth,
+                                        chapter: chapter,
+                                        settings: settings,
+                                        ink: ink,
+                                        muted: muted,
+                                      )
+                                    : _buildPagedChapter(
+                                        chapter: chapter,
+                                        settings: settings,
+                                        ink: ink,
+                                        muted: muted,
+                                      ),
+                              ),
+                              // Keep the real footer's size even under the tool overlay.
+                              Visibility(
+                                visible: !_chromeVisible,
+                                maintainSize: true,
+                                maintainState: true,
+                                maintainAnimation: true,
+                                child: _readerFooter(
+                                  chapter.title,
+                                  settings,
+                                  muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (tools != null)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: tools,
+                            ),
+                          if (_selectedText != null)
+                            Positioned(
+                              left: 22,
+                              right: 22,
+                              top: _writingSelectionNote
+                                  ? constraints.maxHeight * .27
+                                  : null,
+                              bottom: _writingSelectionNote
+                                  ? null
+                                  : (_chromeVisible ? 148 : 56),
+                              child: _selectionActionBar(),
+                            ),
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            child: Column(
+                              children: [
+                                top,
+                                if (_pendingTurn case final pending?)
+                                  if (pending.index <
+                                          current!.chapters.length &&
+                                      !current.chapters[pending.index].isCached)
+                                    const IgnorePointer(
+                                      child: LinearProgressIndicator(
+                                        minHeight: 2,
+                                        semanticsLabel: '正在加载章节',
+                                      ),
                                     ),
+                                if (_saveError != null)
+                                  _saveFailureBanner(_saveError!, palette),
+                              ],
+                            ),
+                          ),
+                          if (settings.brightness < 100)
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: ColoredBox(
+                                  key: const Key('reader-page-dimmer'),
+                                  color: Colors.black.withValues(
+                                    alpha: 1 - settings.brightness / 100,
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (tools != null)
-                      Positioned(left: 0, right: 0, bottom: 0, child: tools),
-                    if (_selectedText != null)
-                      Positioned(
-                        left: 16,
-                        right: 16,
-                        bottom: _chromeVisible ? 148 : 56,
-                        child: _selectionActionBar(
-                          ink: ink,
-                          muted: muted,
-                          background: background,
-                        ),
-                      ),
-                    Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: Column(
-                        children: [
-                          top,
-                          if (_saveError != null)
-                            _saveFailureBanner(_saveError!, palette),
                         ],
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
+                      );
+                    },
+                  ),
+                ),
         ),
       );
     },
   );
 
   Widget _chapterLoadError(
-    String error, {
+    Object error, {
     required Color ink,
     required Color muted,
-  }) => Padding(
-    padding: const EdgeInsets.all(24),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(DesignIcons.cloudOff, size: 36, color: muted),
-        const SizedBox(height: 16),
-        Text(
-          '这一章，暂时没有加载出来',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w600,
-            color: ink,
-          ),
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 10),
-        Text(
-          error,
-          style: TextStyle(color: muted, height: 1.6),
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 8),
-        Text('阅读进度已为你保留。', style: TextStyle(fontSize: 12, color: muted)),
-        const SizedBox(height: 22),
-        FilledButton(
-          key: const Key('reader-error-retry'),
-          onPressed: () => _load(_chapterIndex, _requestedParagraphIndex),
-          child: const Text('重新加载'),
-        ),
-        if (book.isRemote)
-          TextButton(
-            key: const Key('reader-error-change-source'),
-            onPressed: _changeSource,
-            child: const Text('换个来源试试'),
-          ),
-      ],
-    ),
-  );
+    bool standalone = false,
+  }) {
+    final current = book;
+    final retry = _pendingTurn;
+    final index = retry?.index ?? _chapterIndex;
+    final saved = current.position;
+    final savedIndex = saved.chapterIndex.clamp(0, current.chapters.length - 1);
+    final cachedIndex = current.chapters[savedIndex].isCached
+        ? savedIndex
+        : current.chapters.indexWhere((chapter) => chapter.isCached);
+    Future<void> readCache() async {
+      final latest = controller.book(widget.bookId);
+      if (latest == null ||
+          !_matchesBinding(latest) ||
+          latest.url != current.url ||
+          cachedIndex < 0 ||
+          cachedIndex >= latest.chapters.length ||
+          latest.chapters[cachedIndex].id != current.chapters[cachedIndex].id ||
+          latest.chapters[cachedIndex].url !=
+              current.chapters[cachedIndex].url ||
+          !latest.chapters[cachedIndex].isCached) {
+        return;
+      }
+      // Cache-only recovery restores the last saved paragraph without warming
+      // the unavailable chapter that caused this error.
+      final restored = _load(
+        cachedIndex,
+        cachedIndex == savedIndex ? saved.paragraphIndex : 0,
+      );
+      final generation = _generation;
+      await restored;
+      if (mounted && _generation == generation) _prefetchTimer?.cancel();
+    }
+
+    return ChapterLoadError(
+      error: error,
+      onReturn: standalone
+          ? (cachedIndex == savedIndex ? readCache : _leave)
+          : null,
+      ink: ink,
+      muted: muted,
+      sourceLabel: current.sourceLabel,
+      chapterTitle: current.chapters[index].title,
+      cached: current.cachedChapters,
+      total: current.chapters.length,
+      onRetry: () => _load(
+        index,
+        retry?.paragraph ?? _requestedParagraphIndex,
+        atEnd: retry?.atEnd ?? _requestedLastPage,
+      ),
+      onReadCache: cachedIndex < 0 ? null : readCache,
+      onChangeSource: current.isRemote ? _changeSource : null,
+    );
+  }
 
   Widget _saveFailureBanner(String error, ReaderPalette palette) => Container(
     width: double.infinity,
@@ -1850,9 +2087,10 @@ class _ReaderScreenState extends State<ReaderScreen>
     required Color ink,
     required bool bindingChanged,
   }) {
-    final border = ink.withValues(alpha: .12);
+    final border = ink.withValues(alpha: .05);
     return Material(
-      color: background.withValues(alpha: .97),
+      key: const Key('reader-tool-top'),
+      color: background,
       child: DecoratedBox(
         decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: border)),
@@ -1860,7 +2098,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         child: SafeArea(
           bottom: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(4, 4, 8, 4),
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 5),
             child: Row(
               children: [
                 CircleIconButton(
@@ -1878,7 +2116,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                       ? null
                       : _addNote,
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: 8),
                 CircleIconButton(
                   key: const Key('reader-more'),
                   icon: DesignIcons.readerMore,
@@ -1893,7 +2131,57 @@ class _ReaderScreenState extends State<ReaderScreen>
     );
   }
 
-  /// 设计稿 `.reader-head`：章名在左，章序在右（10px，不重复底栏信息）。
+  /// Running furniture stays outside the text measure. The system inset may
+  /// exceed the reference's 29 px; don't add that inset twice.
+  Widget _readerFooter(String title, ReaderSettings settings, Color muted) {
+    final style = TextStyle(fontSize: 10, height: 1.3, color: muted);
+    Widget action(String label, Key key, VoidCallback onTap, TextAlign align) =>
+        Semantics(
+          button: true,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                label,
+                key: key,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: align,
+                style: style,
+              ),
+            ),
+          ),
+        );
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(29, 0, 29, 29),
+      child: Row(
+        children: [
+          Expanded(
+            child: action(
+              title,
+              const Key('reader-footer-chapter'),
+              _showToc,
+              TextAlign.left,
+            ),
+          ),
+          const SizedBox(width: 12),
+          KeyedSubtree(
+            key: const Key('reader-footer-progress'),
+            child: action(
+              _immersiveFooterLabel(settings),
+              const Key('reader-reading-progress'),
+              _toggleChrome,
+              TextAlign.right,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// `.reader-head`: the actual book and source, not the chapter already in the footer.
   Widget _readerImmersiveHead({required Book book, required Color muted}) =>
       Material(
         color: Colors.transparent,
@@ -1905,22 +2193,30 @@ class _ReaderScreenState extends State<ReaderScreen>
               padding: const EdgeInsets.symmetric(horizontal: 29),
               child: Row(
                 children: [
-                  Offstage(
+                  Expanded(
                     child: KeyedSubtree(
                       key: const Key('reader-head-title'),
-                      child: Text(book.title),
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      _chapter?.title ?? book.title,
-                      key: const Key('reader-compact-heading'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: muted,
-                        letterSpacing: .2,
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(text: book.title),
+                            if (book.sourceLabel.isNotEmpty)
+                              TextSpan(
+                                text: ' · ${book.sourceLabel}',
+                                style: TextStyle(
+                                  color: muted.withValues(alpha: .6),
+                                ),
+                              ),
+                          ],
+                        ),
+                        key: const Key('reader-compact-heading'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: muted,
+                          letterSpacing: .2,
+                        ),
                       ),
                     ),
                   ),
@@ -1961,6 +2257,22 @@ class _ReaderScreenState extends State<ReaderScreen>
     final progressValue = usePages
         ? (_visiblePage + 1).clamp(1, pageTotal).toDouble()
         : (_chapterIndex + 1).clamp(1, chapterTotal).toDouble();
+    final night = ReaderPalette.of(settings.theme).isDark;
+    final toolInk = night ? ink : const Color(0xFF727783);
+    final progressInk = night ? ink : const Color(0xFF797A7E);
+    final navStyle = TextButton.styleFrom(
+      foregroundColor: progressInk,
+      disabledForegroundColor: progressInk.withValues(alpha: .55),
+      minimumSize: const Size(0, 22),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: EdgeInsets.zero,
+      textStyle: const TextStyle(
+        fontFamily: 'NotoSansSC',
+        fontSize: 11,
+        letterSpacing: 0,
+        height: 1.3,
+      ),
+    );
     // Design draft `.reader-tools`: 4 equal columns, icon above 10px label.
     Widget tool({
       required Key key,
@@ -1971,24 +2283,29 @@ class _ReaderScreenState extends State<ReaderScreen>
       child: InkWell(
         key: key,
         onTap: onPressed,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(
                 icon,
                 size: 21,
-                color: onPressed == null ? muted.withValues(alpha: .45) : ink,
+                color: onPressed == null
+                    ? toolInk.withValues(alpha: .45)
+                    : toolInk,
               ),
               const SizedBox(height: 9),
               Text(
                 label,
                 style: TextStyle(
                   fontSize: 10,
+                  height: 1.3,
+                  letterSpacing: 0,
                   color: onPressed == null
-                      ? muted.withValues(alpha: .45)
-                      : muted,
+                      ? toolInk.withValues(alpha: .45)
+                      : toolInk,
                 ),
               ),
             ],
@@ -1996,17 +2313,19 @@ class _ReaderScreenState extends State<ReaderScreen>
         ),
       ),
     );
-    final toolBorder = ink.withValues(alpha: .14);
+    final toolBorder = ink.withValues(alpha: .10);
     return Material(
-      color: background.withValues(alpha: .97),
+      key: const Key('reader-tool-bottom'),
+      color: background,
       child: DecoratedBox(
         decoration: BoxDecoration(
           border: Border(top: BorderSide(color: toolBorder)),
         ),
         child: SafeArea(
           top: false,
+          minimum: const EdgeInsets.fromLTRB(24, 0, 24, 34),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 34),
+            padding: const EdgeInsets.only(top: 17),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 760),
               child: Column(
@@ -2015,42 +2334,57 @@ class _ReaderScreenState extends State<ReaderScreen>
                   Row(
                     children: [
                       TextButton(
+                        style: navStyle,
                         onPressed: _loading || _chapterIndex == 0
                             ? null
                             : () => _jump(_chapterIndex - 1),
-                        child: Text(
-                          '上一章',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: _loading || _chapterIndex == 0
-                                ? muted.withValues(alpha: .5)
-                                : ink,
+                        child: const Text('上一章'),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 3,
+                            activeTrackColor: const Color(0xFF6E86A5),
+                            inactiveTrackColor: progressInk.withValues(
+                              alpha: .25,
+                            ),
+                            thumbColor: const Color(0xFF6E86A5),
+                            thumbShape: const RoundSliderThumbShape(
+                              enabledThumbRadius: 7,
+                            ),
+                            overlayShape: SliderComponentShape.noOverlay,
+                            tickMarkShape: SliderTickMarkShape.noTickMark,
+                          ),
+                          child: SizedBox(
+                            height: 22,
+                            child: Slider(
+                              key: const Key('reader-progress-slider'),
+                              padding: EdgeInsets.zero,
+                              min: 1,
+                              max: progressMax,
+                              divisions: progressMax > 1
+                                  ? progressMax.round() - 1
+                                  : null,
+                              value: progressValue,
+                              onChanged: _loading
+                                  ? null
+                                  : (value) {
+                                      final next = value.round() - 1;
+                                      if (usePages) {
+                                        unawaited(_goToPage(next));
+                                      } else if (next != _chapterIndex) {
+                                        unawaited(_jump(next));
+                                      }
+                                    },
+                            ),
                           ),
                         ),
                       ),
-                      Expanded(
-                        child: Slider(
-                          key: const Key('reader-progress-slider'),
-                          min: 1,
-                          max: progressMax,
-                          divisions: progressMax > 1
-                              ? progressMax.round() - 1
-                              : null,
-                          value: progressValue,
-                          onChanged: _loading
-                              ? null
-                              : (value) {
-                                  final next = value.round() - 1;
-                                  if (usePages) {
-                                    unawaited(_goToPage(next));
-                                  } else if (next != _chapterIndex) {
-                                    unawaited(_jump(next));
-                                  }
-                                },
-                        ),
-                      ),
+                      const SizedBox(width: 16),
                       TextButton(
                         key: const Key('reader-next'),
+                        style: navStyle,
                         onPressed: nextDisabled
                             ? null
                             : () async {
@@ -2064,7 +2398,6 @@ class _ReaderScreenState extends State<ReaderScreen>
                           _chapterIndex + 1 < book.chapters.length
                               ? '下一章'
                               : (book.finished ? '已读完' : '标记读完'),
-                          style: TextStyle(fontSize: 11, color: ink),
                         ),
                       ),
                     ],
@@ -2078,6 +2411,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                         label: '目录',
                         onPressed: _showToc,
                       ),
+                      const SizedBox(width: 5),
                       KeyedSubtree(
                         key: const Key('reader-change-source'),
                         child: tool(
@@ -2089,12 +2423,14 @@ class _ReaderScreenState extends State<ReaderScreen>
                               : _changeSource,
                         ),
                       ),
+                      const SizedBox(width: 5),
                       tool(
                         key: const Key('reader-tool-notes'),
                         icon: DesignIcons.toolNotes,
                         label: '笔记',
                         onPressed: () => _openNotes(book),
                       ),
+                      const SizedBox(width: 5),
                       KeyedSubtree(
                         key: const Key('reader-settings'),
                         child: tool(
@@ -2115,13 +2451,77 @@ class _ReaderScreenState extends State<ReaderScreen>
     );
   }
 
-  Widget _selectionActionBar({
-    required Color ink,
-    required Color muted,
-    required Color background,
-  }) {
+  Future<void> _saveSelection({required bool writeNote}) async {
+    final anchor = _selectedText;
+    final index = anchor?.resolve(controller.book(widget.bookId));
+    if (anchor == null || index == null || _hasActiveDisplayRules) {
+      showMessage(context, '无法核对选中文字的原文。');
+      return;
+    }
+    final matches = controller.readerRangeMarksAt(
+      widget.bookId,
+      index,
+      anchor.paragraphIndex,
+      book.chapters[index].paragraphs[anchor.paragraphIndex],
+    );
+    final match = matches
+        .where((m) => m.selectedText == anchor.quote)
+        .firstOrNull;
+    Future<void> save(String note) async {
+      final resolved = anchor.resolve(controller.book(widget.bookId));
+      if (resolved == null) throw StateError('原文或书源已变化，未保存。');
+      await controller.addReaderMark(
+        widget.bookId,
+        resolved,
+        anchor.paragraphIndex,
+        color: match?.color ?? ReaderMarkColor.amber,
+        note: note,
+        selectedText: anchor.quote,
+      );
+    }
+
+    try {
+      if (writeNote) {
+        setState(() => _writingSelectionNote = true);
+        final saved = await showModalBottomSheet<bool>(
+          context: context,
+          showDragHandle: false,
+          isScrollControlled: true,
+          barrierColor: Colors.transparent,
+          backgroundColor: Colors.white,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+          ),
+          constraints: const BoxConstraints(maxWidth: 600),
+          builder: (_) => Theme(
+            data: appTheme(),
+            child: SelectedNoteSheet(
+              quote: anchor.quote,
+              initialNote: match?.note ?? '',
+              onSave: save,
+            ),
+          ),
+        );
+        if (saved != true) return;
+      } else if (match == null) {
+        await save('');
+      }
+      if (mounted) {
+        setState(() => _selectedText = null);
+        showMessage(context, writeNote ? '笔记已保存' : '已划线');
+      }
+    } catch (e) {
+      if (mounted) showMessage(context, errorMessage(e));
+    } finally {
+      if (mounted && _writingSelectionNote) {
+        setState(() => _writingSelectionNote = false);
+      }
+    }
+  }
+
+  Widget _selectionActionBar() {
     Future<void> copy() async {
-      final text = _selectedText?.text;
+      final text = _selectedText?.quote;
       if (text == null) return;
       await Clipboard.setData(ClipboardData(text: text));
       if (mounted) showMessage(context, '已复制选中文字');
@@ -2134,6 +2534,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     Widget action({
       required Key key,
       required String label,
+      required IconData icon,
       required VoidCallback? onPressed,
     }) => Expanded(
       child: TextButton(
@@ -2143,7 +2544,19 @@ class _ReaderScreenState extends State<ReaderScreen>
           padding: const EdgeInsets.symmetric(vertical: 10),
         ),
         onPressed: onPressed,
-        child: Text(label, style: actionStyle(onPressed != null)),
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 4,
+          children: [
+            Icon(
+              icon,
+              size: 15,
+              color: onPressed == null ? menuMuted : menuInk,
+            ),
+            Text(label, style: actionStyle(onPressed != null)),
+          ],
+        ),
       ),
     );
     Widget divider() => Container(
@@ -2164,28 +2577,32 @@ class _ReaderScreenState extends State<ReaderScreen>
             action(
               key: const Key('reader-selected-mark'),
               label: '划线',
+              icon: DesignIcons.highlighter,
               onPressed: _canMarkSelectedText
-                  ? _showSelectedTextMarkSheet
+                  ? () => _saveSelection(writeNote: false)
                   : null,
             ),
             divider(),
             action(
               key: const Key('reader-selected-note'),
               label: '笔记',
+              icon: DesignIcons.notebookPen,
               onPressed: _canMarkSelectedText
-                  ? _showSelectedTextMarkSheet
+                  ? () => _saveSelection(writeNote: true)
                   : null,
             ),
             divider(),
             action(
               key: const Key('reader-selection-explain'),
               label: '解释',
+              icon: DesignIcons.sparkles,
               onPressed: _canExplainSelection ? _openSelectionAssistant : null,
             ),
             divider(),
             action(
               key: const Key('reader-selected-copy'),
               label: '复制',
+              icon: DesignIcons.copy,
               onPressed: copy,
             ),
           ],
@@ -2214,7 +2631,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     final start = controller.book(widget.bookId);
     if (start == null || !_matchesBinding(start)) return;
     final displayRulesActive = controller
-        .textRules(widget.bookId)
+        .effectiveTextRules(widget.bookId)
         .any((rule) => rule.enabled);
     final hit = await showModalBottomSheet<BookTextHit>(
       context: context,
@@ -2246,60 +2663,32 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   /// 阅读中直接换源：换完由 [_scheduleBindingReload] 按当前位置自动重载。
   Future<void> _changeSource() async {
-    final switched = await showModalBottomSheet<Book>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: _readerSheetColor,
-      constraints: const BoxConstraints(maxWidth: 600),
-      builder: (_) => Theme(
-        data: _readerSheetTheme(),
-        child: SourceSwitchSheet(controller: controller, book: book),
-      ),
+    final switched = await showSourceSwitcher(
+      context,
+      controller: controller,
+      book: book,
     );
     if (switched != null && mounted) {
-      showMessage(context, '已切换到 ${switched.sourceLabel}。');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已切换到 ${switched.sourceLabel}。'),
+          action: SnackBarAction(label: '从目录修正', onPressed: _showToc),
+        ),
+      );
     }
   }
 
-  void _showToc() => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: _readerSheetColor,
-    showDragHandle: true,
-    constraints: const BoxConstraints(maxWidth: 640),
-    builder: (sheetContext) => Theme(
-      data: _readerSheetTheme(),
-      child: ListenableBuilder(
-        listenable: controller,
-        builder: (context, _) {
-          final current = controller.book(widget.bookId);
-          if (current == null) return const SizedBox.shrink();
-          void select(int index, [int paragraph = 0]) {
-            Navigator.pop(sheetContext);
-            if (!mounted || index < 0 || index >= current.chapters.length) {
-              return;
-            }
-            unawaited(_jump(index, paragraph));
-          }
-
-          return ReaderTocSheet(
-            key: ValueKey((current.sourceId, current.url)),
-            book: current,
-            currentChapterIndex: _chapterIndex,
-            descending: controller.settings.tocDescending,
-            bookmarks: controller.bookmarks,
-            onOrderChanged: (descending) => controller.updateSettings(
-              controller.settings.copyWith(tocDescending: descending),
-            ),
-            onChapterSelected: select,
-            onBookmarkSelected: (bookmark) =>
-                select(bookmark.chapterIndex, bookmark.paragraphIndex),
-          );
-        },
-      ),
-    ),
-  );
+  Future<void> _showToc() async {
+    final selection = await openBookDirectory(
+      context,
+      controller: controller,
+      book: book,
+      currentChapterIndex: _chapterIndex,
+    );
+    if (mounted && selection != null) {
+      await _jump(selection.chapterIndex, selection.paragraphIndex);
+    }
+  }
 
   Future<void> _updateReaderSettings(ReaderSettings settings) async {
     final generation = _generation;
@@ -2312,7 +2701,8 @@ class _ReaderScreenState extends State<ReaderScreen>
         previous.fontSize != settings.fontSize ||
         previous.lineHeight != settings.lineHeight ||
         previous.paragraphSpacing != settings.paragraphSpacing ||
-        previous.boldText != settings.boldText;
+        previous.boldText != settings.boldText ||
+        previous.serif != settings.serif;
     if (selectedText != null && mounted) {
       setState(() => _selectedText = null);
     }
@@ -2334,81 +2724,49 @@ class _ReaderScreenState extends State<ReaderScreen>
     _scheduleRestore(anchor);
   }
 
-  void _showSettings() => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    backgroundColor: _readerSheetColor,
-    constraints: const BoxConstraints(maxWidth: 600),
-    builder: (sheetContext) => AnimatedBuilder(
-      animation: controller,
-      builder: (_, _) => Theme(
-        data: _readerSheetTheme(),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(0, 0, 0, 16),
-                child: Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        '阅读设置',
-                        style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    CircleIconButton(
-                      key: const Key('reader-settings-close'),
-                      icon: DesignIcons.close,
-                      tooltip: '关闭',
-                      onPressed: () => Navigator.pop(sheetContext),
-                    ),
-                  ],
-                ),
-              ),
-              ReaderPreferences(
-                showHeading: false,
-                settings: controller.settings,
-                onChanged: _updateReaderSettings,
-                stylePresets: controller.readerStylePresets,
-                onSaveStylePreset: (name, settings) async {
-                  await controller.saveReaderStylePreset(name, settings);
-                },
-                onDeleteStylePreset: controller.deleteReaderStylePreset,
-              ),
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
+  void _showSettings() =>
+      showReaderPreferences(context, controller, _updateReaderSettings);
 
   void _openSelectionAssistant() {
     final selected = _selectedText;
-    if (selected == null) {
-      showMessage(context, '先选中一段文字，再来回顾它。');
+    final sourceIndex = selected?.resolve(controller.book(widget.bookId));
+    if (!controller.settings.assistantEnabled ||
+        selected == null ||
+        sourceIndex == null) {
+      showMessage(context, '请先启用助手，并选择可核对的原文。');
       return;
     }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: _readerSheetColor,
+      showDragHandle: false,
+      barrierColor: const Color(0x3D141B26),
+      backgroundColor: Colors.transparent,
       constraints: const BoxConstraints(maxWidth: 620),
       builder: (_) => Theme(
-        data: _readerSheetTheme(),
-        child: ReadingAssistantSheet(
+        data: appTheme(),
+        child: ReadingAssistantSheet.forAnchor(
           book: book,
-          chapterTitle: _chapter?.title ?? book.title,
-          paragraph: selected.text,
-          readChapters: _chapterIndex,
-          notes: controller.bookmarks
-              .where((note) => note.bookId == widget.bookId)
-              .toList(),
+          controller: controller,
+          chapterIndex: sourceIndex,
+          paragraphIndex: selected.paragraphIndex,
+          selectedText: selected.quote,
+          onOpenReference: () {
+            // Keep a split paragraph on the precise page that supplied the quote.
+            final page = _pageLayout?.pages.elementAtOrNull(_visiblePage);
+            final samePage = page?.fragments.any(
+              (f) =>
+                  f.paragraphIndex == selected.paragraphIndex &&
+                  f.text.contains(selected.quote),
+            );
+            if (controller.settings.flow == ReaderFlow.paged &&
+                _chapterIndex == sourceIndex &&
+                samePage == true) {
+              if (mounted) setState(() => _selectedText = selected);
+            } else {
+              unawaited(_jump(sourceIndex, selected.paragraphIndex));
+            }
+          },
         ),
       ),
     );

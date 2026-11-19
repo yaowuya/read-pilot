@@ -58,33 +58,89 @@ void main() {
     expect(saved.paragraphSpacing, 40);
   });
 
-  testWidgets('preview uses two indented paragraphs with saved typography', (
+  testWidgets(
+    'preview uses the draft first-paragraph exception with saved typography',
+    (tester) async {
+      await _open(
+        tester,
+        settings: const ReaderSettings(paragraphSpacing: 40, boldText: true),
+        onChanged: (_) async {},
+      );
+      final preview = find.byKey(const Key('reader-preview'));
+      final paragraphs = find.descendant(
+        of: preview,
+        matching: find.byType(ReaderParagraph),
+      );
+      expect(paragraphs, findsNWidgets(2));
+      final widgets = tester.widgetList<ReaderParagraph>(paragraphs).toList();
+      expect(
+        widgets.every(
+          (paragraph) => paragraph.style.fontWeight == FontWeight.bold,
+        ),
+        isTrue,
+      );
+      expect(widgets.first.indent, isFalse);
+      expect(widgets.last.indent, isTrue);
+      final boxes = paragraphs
+          .evaluate()
+          .map((element) => tester.getRect(find.byWidget(element.widget)))
+          .toList();
+      expect(boxes[1].top - boxes[0].bottom, closeTo(40, .1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'brightness slider saves the reading surface preference on release',
+    (tester) async {
+      final writes = <double>[];
+      await _open(
+        tester,
+        onChanged: (value) async => writes.add(value.brightness),
+      );
+      final slider = find.byKey(const Key('reader-brightness'));
+      tester.widget<Slider>(slider).onChanged!(70);
+      await tester.pump();
+      expect(writes, isEmpty);
+      tester.widget<Slider>(slider).onChangeEnd!(70);
+      await tester.pumpAndSettle();
+      expect(writes, [70]);
+    },
+  );
+
+  testWidgets('font family is saved and restored in the preview', (
     tester,
   ) async {
+    var saved = const ReaderSettings();
+    await _open(tester, onChanged: (value) async => saved = value);
+    await tester.tap(find.byKey(const Key('reader-font-sans')));
+    await tester.pumpAndSettle();
+    expect(saved.serif, isFalse);
+    await tester.pumpWidget(const SizedBox());
     await _open(
       tester,
-      settings: const ReaderSettings(paragraphSpacing: 40, boldText: true),
-      onChanged: (_) async {},
+      settings: ReaderSettings.fromJson(saved.toJson()),
+      onChanged: (value) async => saved = value,
     );
-    final preview = find.byKey(const Key('reader-preview'));
-    final paragraphs = find.descendant(
-      of: preview,
-      matching: find.byType(ReaderParagraph),
-    );
-    expect(paragraphs, findsNWidgets(2));
-    final widgets = tester.widgetList<ReaderParagraph>(paragraphs).toList();
     expect(
-      widgets.every(
-        (paragraph) => paragraph.style.fontWeight == FontWeight.bold,
-      ),
-      isTrue,
+      tester
+          .widgetList<ReaderParagraph>(find.byType(ReaderParagraph))
+          .first
+          .style
+          .fontFamily,
+      'NotoSansSC',
     );
-    final boxes = paragraphs
-        .evaluate()
-        .map((element) => tester.getRect(find.byWidget(element.widget)))
-        .toList();
-    expect(boxes[1].top - boxes[0].bottom, closeTo(40, .1));
-    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const Key('reader-font-serif')));
+    await tester.pumpAndSettle();
+    expect(saved.serif, isTrue);
+    expect(
+      tester
+          .widgetList<ReaderParagraph>(find.byType(ReaderParagraph))
+          .first
+          .style
+          .fontFamily,
+      'NotoSerifSC',
+    );
   });
 
   testWidgets('saving disables the new controls until persistence completes', (

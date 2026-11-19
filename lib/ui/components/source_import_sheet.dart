@@ -27,6 +27,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
   SourceImportKind _mode = SourceImportKind.text;
   SourceImportPreview? _preview;
   Set<String> _selectedSourceIds = {};
+  Set<String> _duplicates = {};
   String? _fileLabel;
   String? _error;
   bool _busy = false;
@@ -113,9 +114,14 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
           '已取消导入书源。',
         );
       }
+      final installed = {
+        for (final source in widget.controller.sources) source.id,
+      };
+      final incoming = {for (final source in preview.sources) source.id};
       setState(() {
         _preview = preview;
-        _selectedSourceIds = {for (final source in preview.sources) source.id};
+        _duplicates = incoming.intersection(installed);
+        _selectedSourceIds = incoming.difference(installed);
         _busy = false;
         _abort = null;
       });
@@ -219,6 +225,11 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text('导入书源', style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 6),
+        const Text(
+          '选择自己的 JSON 来源，先预览，再决定是否导入。',
+          style: TextStyle(fontSize: 12, height: 1.6, color: AppColors.muted),
+        ),
         const SizedBox(height: 12),
         Wrap(
           spacing: 8,
@@ -347,54 +358,92 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              const Text(
-                '检查阶段不会保存书源。只会原子导入你明确选中的来源。',
-                style: TextStyle(color: AppColors.muted, height: 1.7),
-              ),
-              const SizedBox(height: 12),
-              if (preview.skipped.isNotEmpty) ...[
-                _skippedNotice(preview),
-                const SizedBox(height: 12),
-              ],
-              Wrap(
-                spacing: 8,
-                children: [
-                  TextButton(
-                    key: const Key('source-preview-select-all'),
-                    onPressed: _busy ? null : _selectAll,
-                    child: const Text('全选'),
-                  ),
-                  TextButton(
-                    key: const Key('source-preview-clear-all'),
-                    onPressed: _busy ? null : _clearSelection,
-                    child: const Text('清空'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
               Expanded(
-                child: ListView.builder(
-                  itemCount: preview.sources.length,
-                  itemBuilder: (context, index) {
-                    final source = preview.sources[index];
-                    return CheckboxListTile(
-                      key: Key('source-preview-select-${source.id}'),
-                      value: _selectedSourceIds.contains(source.id),
-                      onChanged: _busy
-                          ? null
-                          : (selected) =>
-                                _setSelected(source.id, selected ?? false),
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(source.name),
-                      subtitle: Text(
-                        source.id,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12),
+                child: CustomScrollView(
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              _previewCount(
+                                '新增 ${preview.sources.length - _duplicates.length}',
+                                AppColors.blue,
+                                AppColors.softBlue,
+                              ),
+                              _previewCount(
+                                '重复 ${_duplicates.length}',
+                                const Color(0xFF80683E),
+                                const Color(0xFFF9F4E9),
+                              ),
+                              _previewCount(
+                                '跳过 ${preview.skippedCount}',
+                                AppColors.muted,
+                                const Color(0xFFF4F5F7),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 9),
+                          const Text(
+                            '按书源地址比对。默认保留已有书源，勾选重复项才会更新规则。',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                              height: 1.7,
+                            ),
+                          ),
+                          if (preview.skipped.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            _skippedNotice(preview),
+                          ],
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              TextButton(
+                                key: const Key('source-preview-select-all'),
+                                onPressed: _busy ? null : _selectAll,
+                                child: const Text('全选'),
+                              ),
+                              TextButton(
+                                key: const Key('source-preview-clear-all'),
+                                onPressed: _busy ? null : _clearSelection,
+                                child: const Text('清空'),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                    );
-                  },
+                    ),
+                    SliverList.builder(
+                      itemCount: preview.sources.length,
+                      itemBuilder: (context, index) {
+                        final source = preview.sources[index];
+                        return CheckboxListTile(
+                          key: Key('source-preview-select-${source.id}'),
+                          value: _selectedSourceIds.contains(source.id),
+                          onChanged: _busy
+                              ? null
+                              : (selected) =>
+                                    _setSelected(source.id, selected ?? false),
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            source.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            '${_duplicates.contains(source.id) ? '已存在' : '新来源'} · ${source.id}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
                 ),
               ),
               if (_error != null) _errorText(),
@@ -426,6 +475,20 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
       ),
     );
   }
+
+  Widget _previewCount(String label, Color ink, Color fill) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: fill,
+      borderRadius: BorderRadius.circular(6),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: Text(
+        label,
+        style: TextStyle(color: ink, fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+    ),
+  );
 
   /// Discloses rejected entries so a partially imported feed is never silent.
   ///

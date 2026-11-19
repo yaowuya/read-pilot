@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../domain/book.dart';
+import '../../application/app_controller.dart';
+import '../../application/local_reading_notes.dart';
+import 'common.dart';
 import '../design_icons.dart';
 import '../theme.dart';
 
@@ -18,7 +21,79 @@ class ReadingAssistantSheet extends StatefulWidget {
     required this.paragraph,
     required this.readChapters,
     required this.notes,
+    this.referenceLabel,
+    this.hasReference = true,
+    this.checkReference,
+    this.onOpenReference,
+    this.onSaveAnswer,
+    this.recap = false,
+    this.recordedVisits = false,
   });
+
+  /// Only reads the local shelf, history and notes. Never requests a chapter.
+  factory ReadingAssistantSheet.forAnchor({
+    required AppController controller,
+    required Book book,
+    required int chapterIndex,
+    required int paragraphIndex,
+    String? selectedText,
+    VoidCallback? onOpenReference,
+    bool recap = false,
+  }) {
+    final anchor = LocalReadingAnchor.capture(
+      book,
+      chapterIndex,
+      paragraphIndex,
+      selectedText: selectedText,
+    );
+    final valid =
+        anchor != null && anchor.resolve(controller.book(book.id)) != null;
+    final notes = localReadingNotes(controller, bookId: book.id)
+        .where(
+          (entry) =>
+              entry.canLocate &&
+              (recap ||
+                  entry.note.chapterIndex < chapterIndex ||
+                  (entry.note.chapterIndex == chapterIndex &&
+                      entry.note.paragraphIndex <= paragraphIndex)),
+        )
+        .map((e) => e.note)
+        .toList();
+    final visited = controller.readingActivities
+        .where(
+          (e) =>
+              e.bookId == book.id &&
+              e.sourceId == book.sourceId &&
+              (recap || e.chapterIndex <= chapterIndex),
+        )
+        .map((e) => e.chapterId)
+        .toSet();
+    return ReadingAssistantSheet(
+      book: book,
+      chapterTitle: valid ? anchor.chapterTitle : '未定位章节',
+      paragraph: valid ? anchor.quote : '',
+      readChapters: visited.length,
+      notes: notes,
+      recordedVisits: true,
+      recap: recap,
+      referenceLabel: valid
+          ? '${anchor.chapterTitle} · 第 ${paragraphIndex + 1} 段'
+          : '本机暂无可核对的原文',
+      hasReference: valid && onOpenReference != null,
+      checkReference: () =>
+          anchor?.resolve(controller.book(book.id)) == chapterIndex,
+      onOpenReference: onOpenReference,
+      onSaveAnswer: valid
+          ? (answer) => anchor.saveAnswer(controller, answer)
+          : null,
+    );
+  }
+
+  final String? referenceLabel;
+  final bool hasReference, recap, recordedVisits;
+  final bool Function()? checkReference;
+  final VoidCallback? onOpenReference;
+  final Future<void> Function(String answer)? onSaveAnswer;
 
   final Book book;
   final String chapterTitle;
@@ -34,7 +109,10 @@ enum _AssistantMode { explain, recap, concept }
 
 class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
   final _input = TextEditingController();
-  var _mode = _AssistantMode.explain;
+  late var _mode = widget.recap ? _AssistantMode.recap : _AssistantMode.explain;
+  String? _asked;
+  bool _saving = false;
+  final _saved = <String>{};
 
   @override
   void dispose() {
@@ -49,11 +127,13 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
     return '“${text.substring(0, 90)}…”';
   }
 
-  String get _question => switch (_mode) {
-    _AssistantMode.explain => '这一段在讲什么？',
-    _AssistantMode.recap => '帮我回顾读过的内容',
-    _AssistantMode.concept => '这一段里值得留意的说法',
-  };
+  String get _question =>
+      _asked ??
+      switch (_mode) {
+        _AssistantMode.explain => '这一段在讲什么？',
+        _AssistantMode.recap => '帮我回顾读过的内容',
+        _AssistantMode.concept => '这一段里值得留意的说法',
+      };
 
   /// Every sentence below is a restatement of local state. When the local state
   /// is thin the answer says so instead of filling the gap with invented text.
@@ -64,18 +144,23 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
       else ...[
         '这一段原文是：$_quote',
         '它的位置是「${widget.chapterTitle}」。',
-        widget.readChapters > 0
+        if (_asked != null) '本机不能推断引文之外的答案；可核对的是上述原文和位置。',
+        widget.recordedVisits
+            ? '本机记录了 ${widget.readChapters} 个章节的阅读足迹，不推测未读内容。'
+            : widget.readChapters > 0
             ? '这本书你已经读过 ${widget.readChapters} 章，回顾范围也只到这里，不涉及后文。'
             : '这本书还没有留下阅读进度，所以只能看到这一段本身。',
       ],
     ],
     _AssistantMode.recap => [
-      if (widget.readChapters > 0)
+      if (widget.recordedVisits)
+        '本机留下了 ${widget.readChapters} 个章节的阅读足迹。没有记录的章节不计入。'
+      else if (widget.readChapters > 0)
         '你已经读完 ${widget.readChapters} 章，最近读到「${widget.chapterTitle}」。'
       else
         '这本书还没有读完任何一章，暂时没有可以回顾的进度。',
       if (widget.notes.isNotEmpty)
-        '期间留下 ${widget.notes.length} 条笔记，最早一条是：${_noteQuote(widget.notes.first)}'
+        '期间留下 ${widget.notes.length} 条笔记，其中一条摘录是：${_noteQuote(widget.notes.first)}'
       else
         '还没有笔记：划线或写下一个想法后，这里就会出现。',
       '合上这一段时，可以只记住一件让你停下来的事。',
@@ -109,13 +194,22 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
   }
 
   Future<void> _saveToNotes() async {
-    await Clipboard.setData(
-      ClipboardData(
-        text:
-            '${_answer.join('\n')}\n——${widget.book.title} · ${widget.chapterTitle}',
-      ),
-    );
-    if (mounted) _toast('回顾内容已复制，可直接粘贴到笔记');
+    final answer = '$_question\n${_answer.join('\n')}';
+    if (widget.onSaveAnswer == null || _saving || _saved.contains(answer)) {
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await widget.onSaveAnswer!(answer);
+      if (mounted) {
+        _saved.add(answer);
+        _toast('回答已保存到读书笔记');
+      }
+    } catch (error) {
+      if (mounted) _toast(errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   void _toast(String message) {
@@ -129,7 +223,12 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
     final text = question.trim();
     if (text.isEmpty) return;
     setState(() {
-      _mode = _AssistantMode.explain;
+      _asked = text;
+      _mode = RegExp('回顾|笔记|进度').hasMatch(text)
+          ? _AssistantMode.recap
+          : RegExp('概念|说法|留意').hasMatch(text)
+          ? _AssistantMode.concept
+          : _AssistantMode.explain;
       _input.clear();
     });
     _toast('这一版只看本机已读内容，回答仍基于当前段落');
@@ -303,7 +402,16 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
     alignment: Alignment.centerLeft,
     child: InkWell(
       key: const Key('assistant-reference'),
-      onTap: () => Navigator.of(context).maybePop(),
+      onTap: !widget.hasReference
+          ? null
+          : () {
+              if (widget.checkReference?.call() == false) {
+                _toast('原文或书源已变化，无法定位。');
+                return;
+              }
+              Navigator.of(context).maybePop();
+              widget.onOpenReference?.call();
+            },
       borderRadius: BorderRadius.circular(4),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
@@ -323,7 +431,8 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 220),
               child: Text(
-                '${widget.book.title} · ${widget.chapterTitle}',
+                widget.referenceLabel ??
+                    '${widget.book.title} · ${widget.chapterTitle}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 10, color: Color(0xFF7D8DA2)),
@@ -355,18 +464,25 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
       ),
       IconButton(
         key: const Key('assistant-save'),
-        tooltip: '保存到笔记',
+        tooltip: widget.onSaveAnswer == null ? '没有可核对的来源，不能保存' : '保存到笔记',
         iconSize: 16,
         constraints: const BoxConstraints.tightFor(width: 33, height: 33),
         padding: const EdgeInsets.all(7),
         color: const Color(0xFFA3ABB8),
-        onPressed: _saveToNotes,
+        onPressed:
+            widget.onSaveAnswer == null ||
+                _saving ||
+                _saved.contains('$_question\n${_answer.join('\n')}')
+            ? null
+            : _saveToNotes,
         icon: const Icon(DesignIcons.bookmark),
       ),
       const SizedBox(width: 4),
       Expanded(
         child: Text(
-          '只有本机内容 · 这本书共 ${widget.notes.length} 条笔记',
+          widget.recordedVisits
+              ? '本机回顾范围内 · ${widget.notes.length + _saved.length} 条笔记'
+              : '只有本机内容 · 这本书共 ${widget.notes.length} 条笔记',
           key: const Key('assistant-note-count'),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
@@ -388,7 +504,10 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
 
   Widget _suggestion(String label, _AssistantMode mode) => InkWell(
     key: Key('assistant-suggestion-${mode.name}'),
-    onTap: () => setState(() => _mode = mode),
+    onTap: () => setState(() {
+      _asked = null;
+      _mode = mode;
+    }),
     borderRadius: BorderRadius.circular(6),
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),

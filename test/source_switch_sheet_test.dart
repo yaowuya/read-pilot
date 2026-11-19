@@ -231,14 +231,10 @@ void main() {
         home: Scaffold(
           body: Builder(
             builder: (context) => TextButton(
-              onPressed: () => showModalBottomSheet<Book>(
-                context: context,
-                isScrollControlled: true,
-                showDragHandle: true,
-                builder: (_) => SourceSwitchSheet(
-                  controller: controller,
-                  book: controller.current,
-                ),
+              onPressed: () => showSourceSwitcher(
+                context,
+                controller: controller,
+                book: controller.current,
               ),
               child: const Text('打开换源'),
             ),
@@ -250,19 +246,35 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('source sheet covers about two thirds of the phone', (
-    tester,
-  ) async {
-    await openSheet(tester);
-    await tester.pumpAndSettle();
+  testWidgets(
+    'source sheet opens at 85% with the design scrim and one pale handle',
+    (tester) async {
+      await openSheet(tester);
+      await tester.pumpAndSettle();
 
-    final sheet = tester.getRect(find.byType(SourceSwitchSheet));
-    // 换源是半屏操作：上方留出正文，用户能一边看当前页一边挑书源。
-    expect(sheet.height, lessThanOrEqualTo(812 * .7));
-    expect(sheet.height, greaterThanOrEqualTo(812 * .6));
-    expect(sheet.top, greaterThan(812 * .3));
-    expect(tester.takeException(), isNull);
-  });
+      final sheet = tester.getRect(find.byType(SourceSwitchSheet));
+      expect(sheet.height, closeTo(812 * .85, 1));
+      expect(sheet.top, closeTo(812 * .15, 1));
+      expect(
+        tester.widget<BottomSheet>(find.byType(BottomSheet)).showDragHandle,
+        isFalse,
+      );
+      final handle = tester.widget<Container>(
+        find.byKey(const Key('source-switch-handle')),
+      );
+      expect(
+        (handle.decoration as BoxDecoration).color,
+        const Color(0xFFDFE3E9),
+      );
+      expect(
+        ModalRoute.of(
+          tester.element(find.byType(SourceSwitchSheet)),
+        )!.barrierColor,
+        const Color(0x3D141B26),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('header is just the title row plus the filter field', (
     tester,
@@ -296,7 +308,7 @@ void main() {
     expect(filter.top, greaterThan(title.bottom));
     expect(filter.height, lessThan(56));
 
-    // 头部瘦下来之后，默认三分之二屏里搜索框和第一张候选不重叠。
+    // 头部瘦下来之后，初始面板中搜索框和第一张候选不重叠。
     final firstRow = tester.getRect(
       find.byKey(const Key('source-candidate-z-first')),
     );
@@ -434,6 +446,29 @@ void main() {
       controller.streamGate!.complete();
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'stopping a search keeps streamed rows and ignores late results',
+    (tester) async {
+      controller
+        ..streamedCandidates = true
+        ..streamGate = Completer<void>();
+      await openSheet(tester);
+      // Finish the route transition without settling the live progress spinner.
+      await tester.pump(const Duration(milliseconds: 400));
+      final row = find.byKey(const Key('source-candidate-z-first'));
+      expect(row, findsOneWidget);
+      await tester.tap(find.byTooltip('停止搜索'));
+      await tester.pump();
+      expect(controller.cancellations, 1);
+      expect(find.textContaining('已停止'), findsWidgets);
+      controller.streamGate!.complete();
+      await tester.pumpAndSettle();
+      expect(row, findsOneWidget);
+      expect(find.byKey(const Key('source-candidate-a-second')), findsNothing);
+      expect(find.byTooltip('刷新候选'), findsOneWidget);
     },
   );
 
@@ -610,7 +645,7 @@ void main() {
   });
 
   testWidgets(
-    'source-name sort is stable and relevance restores controller order',
+    'source-name sort is stable and word count restores configured order',
     (tester) async {
       await openSheet(tester, size: const Size(800, 2000));
       await tester.pumpAndSettle();
@@ -637,7 +672,7 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('source-switch-sort')));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(CheckedPopupMenuItem<bool>, '相关度'));
+      await tester.tap(find.widgetWithText(CheckedPopupMenuItem<bool>, '字数降序'));
       await tester.pumpAndSettle();
 
       expect(
@@ -673,7 +708,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(controller.changeSourceSettings.checkAuthor, isTrue);
-      expect(controller.changeSourceSettings.sortByWordCount, isTrue);
+      expect(controller.changeSourceSettings.sortByWordCount, isFalse);
       // 作者过滤发生在收集候选时，所以改完必须重新搜一次而不是只重排列表。
       expect(controller.reloads, before + 1);
       expect(tester.takeException(), isNull);

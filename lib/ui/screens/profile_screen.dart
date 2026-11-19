@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../application/app_controller.dart';
+import '../../domain/reading_statistics.dart';
 import '../components/design.dart';
 import '../design_icons.dart';
 import '../theme.dart';
@@ -29,31 +30,18 @@ class ProfileScreen extends StatelessWidget {
   final VoidCallback onBackup;
   final VoidCallback onSettings;
 
-  /// 与阅读记录页同一口径：相邻足迹间隔累加，单段最多半小时。
-  Duration _totalReadingDuration() {
-    const sessionCap = Duration(minutes: 30);
-    final activities = [...controller.readingActivities]
-      ..sort((a, b) => a.occurredAt.compareTo(b.occurredAt));
-    var total = Duration.zero;
-    for (var i = 1; i < activities.length; i++) {
-      final gap = activities[i].occurredAt.difference(
-        activities[i - 1].occurredAt,
-      );
-      if (gap > Duration.zero && gap <= sessionCap) total += gap;
-    }
-    return total;
-  }
-
   @override
   Widget build(BuildContext context) {
     final books = controller.books;
     final finished = books.where((book) => book.finished).length;
-    final markNotes = books.fold<int>(
-      0,
-      (sum, book) => sum + controller.readerMarks(book.id).length,
+    final notes = controller.noteDates.length;
+    final stats = ReadingStatistics(controller.readingActivities);
+    final start = ReadingStatistics.weekOf(DateTime.now());
+    final week = stats.duration(
+      from: start,
+      until: ReadingStatistics.dayAfter(start, 7),
     );
-    final notes = markNotes > 0 ? markNotes : controller.bookmarks.length;
-    final duration = _totalReadingDuration();
+    final duration = stats.duration();
     final hours = duration.inMinutes ~/ 60;
     final minutes = duration.inMinutes % 60;
     final enabledSources = controller.sources
@@ -91,15 +79,13 @@ class ProfileScreen extends StatelessWidget {
                 ListRow(
                   icon: DesignIcons.notebookPen,
                   title: '读书笔记',
-                  trailingText: notes == 0 ? '暂无' : '$notes 条',
                   onTap: onNotes,
                 ),
                 ListRow(
                   icon: DesignIcons.chart,
                   title: '阅读记录',
-                  trailingText: controller.readingActivities.isEmpty
-                      ? '暂无'
-                      : '${controller.readingActivities.length} 条',
+                  trailingText:
+                      '本周 ${week.inHours > 0 ? '${week.inHours} 小时 ${week.inMinutes % 60} 分钟' : '${week.inMinutes} 分钟'}',
                   onTap: onHistory,
                 ),
               ],
@@ -133,7 +119,6 @@ class ProfileScreen extends StatelessWidget {
                 ListRow(
                   icon: DesignIcons.settings,
                   title: '通用设置',
-                  subtitle: '阅读排版、正文净化与下载偏好',
                   onTap: onSettings,
                 ),
               ],
@@ -144,6 +129,7 @@ class ProfileScreen extends StatelessWidget {
                 '读得慢一点，也没有关系。',
                 style: TextStyle(
                   fontSize: 13,
+                  fontFamily: 'NotoSerifSC',
                   height: 2.2,
                   color: AppColors.muted,
                 ),
@@ -158,13 +144,20 @@ class ProfileScreen extends StatelessWidget {
 
   Widget _header(BuildContext context) => Row(
     children: [
-      ClipOval(
-        child: Image.asset(
-          'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png',
-          width: 57,
-          height: 57,
-          fit: BoxFit.cover,
-          filterQuality: FilterQuality.high,
+      const ExcludeSemantics(
+        child: CircleAvatar(
+          radius: 28.5,
+          backgroundColor: Color(0xFFEDF4FB),
+          child: Text(
+            '阅',
+            style: TextStyle(
+              fontFamily: 'NotoSerifSC',
+              fontSize: 23,
+              height: 1.2,
+              fontWeight: FontWeight.w400,
+              color: Color(0xFF7E9ABB),
+            ),
+          ),
         ),
       ),
       const SizedBox(width: 16),
@@ -174,12 +167,20 @@ class ProfileScreen extends StatelessWidget {
           children: [
             Text(
               '阅读者',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontSize: 22,
+                height: 1.2,
+                fontWeight: FontWeight.w500,
+              ),
             ),
             SizedBox(height: 8),
             Text(
               '给生活留一页空白',
-              style: TextStyle(fontSize: 11, color: AppColors.muted),
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.2,
+                color: AppColors.muted,
+              ),
             ),
           ],
         ),
@@ -216,6 +217,7 @@ class ProfileScreen extends StatelessWidget {
                 '与书相伴的日子',
                 style: TextStyle(
                   fontSize: 10,
+                  height: 1.2,
                   letterSpacing: 1,
                   color: Color(0xFF929BA7),
                 ),
@@ -248,33 +250,43 @@ class ProfileScreen extends StatelessWidget {
               '$hours',
               style: const TextStyle(
                 fontSize: 23,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w400,
+                height: 1.2,
                 color: Color(0xFF3B4656),
               ),
             ),
             const Text(
               '时',
-              style: TextStyle(fontSize: 11, color: Color(0xFF9FA7B2)),
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.2,
+                color: Color(0xFF9FA7B2),
+              ),
             ),
             const SizedBox(width: 2),
             Text(
               '$minutes',
               style: const TextStyle(
                 fontSize: 23,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w400,
+                height: 1.2,
                 color: Color(0xFF3B4656),
               ),
             ),
             const Text(
               '分',
-              style: TextStyle(fontSize: 11, color: Color(0xFF9FA7B2)),
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.2,
+                color: Color(0xFF9FA7B2),
+              ),
             ),
           ],
         ),
         const SizedBox(height: 8),
         const Text(
           '累计阅读',
-          style: TextStyle(fontSize: 10, color: Color(0xFF9DA5B1)),
+          style: TextStyle(fontSize: 10, height: 1.2, color: Color(0xFF9DA5B1)),
         ),
       ],
     ),
@@ -292,21 +304,30 @@ class ProfileScreen extends StatelessWidget {
               value,
               style: const TextStyle(
                 fontSize: 23,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w400,
+                height: 1.2,
                 color: Color(0xFF3B4656),
               ),
             ),
             const SizedBox(width: 3),
             Text(
               unit,
-              style: const TextStyle(fontSize: 11, color: Color(0xFF9FA7B2)),
+              style: const TextStyle(
+                fontSize: 11,
+                height: 1.2,
+                color: Color(0xFF9FA7B2),
+              ),
             ),
           ],
         ),
         const SizedBox(height: 8),
         Text(
           label,
-          style: const TextStyle(fontSize: 10, color: Color(0xFF9DA5B1)),
+          style: const TextStyle(
+            fontSize: 10,
+            height: 1.2,
+            color: Color(0xFF9DA5B1),
+          ),
         ),
       ],
     ),

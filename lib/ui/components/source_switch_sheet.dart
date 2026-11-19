@@ -8,8 +8,35 @@ import '../../domain/change_source_settings.dart';
 import '../../domain/source_switch_candidate.dart';
 import '../design_icons.dart';
 import '../theme.dart';
+import '../../domain/reader_settings.dart';
 import 'book_cover.dart';
+import 'book_page_theme.dart';
 import 'common.dart';
+
+/// Design 10: both detail and reader use the same translucent scrim and panel.
+Future<Book?> showSourceSwitcher(
+  BuildContext context, {
+  required AppController controller,
+  required Book book,
+}) {
+  final night =
+      controller.settings.theme == ReaderTheme.dark ||
+      Theme.of(context).brightness == Brightness.dark;
+  return showModalBottomSheet<Book>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle:
+        false, // The draggable header draws the single short handle.
+    barrierColor: const Color(0x3D141B26),
+    backgroundColor: night ? AppColors.night : Colors.white,
+    clipBehavior: Clip.antiAlias,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    ),
+    constraints: const BoxConstraints(maxWidth: 600),
+    builder: (_) => SourceSwitchSheet(controller: controller, book: book),
+  );
+}
 
 /// Presents bounded source-search states and delegates switching to the controller.
 class SourceSwitchSheet extends StatefulWidget {
@@ -27,11 +54,22 @@ class SourceSwitchSheet extends StatefulWidget {
 }
 
 class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
-  static const _paper = Color(0xFFF1EDE1);
-  static const _surface = Color(0xFFFDF9ED);
+  bool get _night =>
+      widget.controller.settings.theme == ReaderTheme.dark ||
+      Theme.of(context).brightness == Brightness.dark;
+  Color get _paper => _night ? AppColors.night : Colors.white;
+  Color get _surface =>
+      _night ? const Color(0xFF2B2F35) : const Color(0xFFF6F8FA);
+  Color get _ink => _night ? const Color(0xFFE2E5EB) : AppColors.ink;
+  Color get _muted =>
+      _night ? const Color(0xFFABB4C2) : const Color(0xFF727D8E);
+  Color get _line => _night ? Colors.white12 : AppColors.line;
+  Color get _accent => _night ? const Color(0xFF8FB9FF) : AppColors.blue;
+  Color get _tint => _night ? const Color(0xFF273449) : AppColors.softBlue;
+  bool _stopped = false;
 
   /// 打开时占屏比例：上方留出正文，用户能一边看当前页一边挑书源。
-  static const _initialSize = .66;
+  static const _initialSize = .85;
 
   /// 向上拖到顶时占屏比例。
   static const _maxSize = .9;
@@ -105,6 +143,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     if (!(_abort?.isCompleted ?? true)) _abort!.complete();
     final abort = Completer<void>();
     setState(() {
+      _stopped = false;
       _abort = abort;
       _loading = true;
       _manualReload = manual;
@@ -148,6 +187,19 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
         _abort = null;
       });
     }
+  }
+
+  void _stopSearch() {
+    final abort = _abort;
+    if (abort == null || abort.isCompleted) return;
+    abort.complete();
+    setState(() {
+      _abort = null; // Late updates belong to the cancelled run.
+      _stopped = true;
+      _loading = false;
+      _manualReload = false;
+      _pendingMetadata = 0;
+    });
   }
 
   Future<void> _switch(Book candidate) async {
@@ -236,9 +288,12 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       entry,
     ) {
       final book = entry.$2;
+      final info = result?.infoFor(book);
       final matchesQuery =
           book.sourceLabel.toLowerCase().contains(query) ||
-          book.author.toLowerCase().contains(query);
+          book.author.toLowerCase().contains(query) ||
+          (info?.mappedChapterTitle?.toLowerCase().contains(query) ?? false) ||
+          (info?.latestChapterTitle?.toLowerCase().contains(query) ?? false);
       if (!matchesQuery) return false;
       if (scopeIds == null) return true;
       final sourceId = book.sourceId;
@@ -250,6 +305,23 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
           right.$2.sourceLabel.toLowerCase(),
         );
         return name != 0 ? name : left.$1.compareTo(right.$1);
+      });
+    } else if (_settings.sortByWordCount && result != null) {
+      // Cached snapshots may pre-date this default or a pin operation.
+      final order = {
+        for (final entry in widget.controller.sources.indexed)
+          entry.$2.id: entry.$1,
+      };
+      ranked.sort((a, b) {
+        final words = SourceCandidateInfo.compareWords(
+          result.infoFor(a.$2),
+          result.infoFor(b.$2),
+        );
+        if (words != 0) return words;
+        final source = (order[a.$2.sourceId] ?? order.length).compareTo(
+          order[b.$2.sourceId] ?? order.length,
+        );
+        return source != 0 ? source : a.$1.compareTo(b.$1);
       });
     }
     return ranked.map((entry) => entry.$2).toList();
@@ -274,6 +346,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       }
       return _total > 0 ? '正在查找其他同名书源…（$_processed/$_total）' : '正在查找其他同名书源…';
     }
+    if (_stopped && !filtering) return '已停止 · ${candidates.length} 个候选';
     if (result == null) return '候选搜索未完成';
     return filtering
         ? '匹配 ${candidates.length} / ${result.candidates.length} · $sourceCount 个书源'
@@ -281,7 +354,12 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Theme(
+    data: bookPageTheme(context, night: _night),
+    child: Builder(builder: _buildSheet),
+  );
+
+  Widget _buildSheet(BuildContext context) {
     final result = _result;
     final candidates = _visibleCandidates;
     final sourceCount = candidates
@@ -290,7 +368,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
         .length;
     final filtering = _filter.text.trim().isNotEmpty;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-    // 换源面板是可拖拽的半屏：默认 2/3 屏，往上滑铺开到 90% 方便一次看更多候选，
+    // 换源面板是可拖拽的半屏：默认 85% 屏，往上滑铺开到 90% 方便一次看更多候选，
     // 往下滑逐渐收矮，一直滑到底就关掉。键盘弹出时在面板外让出高度，
     // 这样比例始终按可用高度算，不会把内容挤没。
     return Padding(
@@ -307,14 +385,13 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
             top: false,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                // 键盘弹出或用户把面板拖到底时，可用高度只剩一两百像素：
-                // 这时只留标题行和筛选框，其余说明块收起，否则 Column 会溢出。
-                //
-                // 阈值必须明显低于「默认三分之二屏」的实际高度：1080x1920
-                // 的机器逻辑高度只有 640，扣掉系统栏再乘 .66 约剩 390，
-                // 按 420 判就会把正常打开的换源面板也当成键盘态，
-                // 书名、当前来源、筛选胶囊与页脚声明全被裁掉。
-                final compact = constraints.maxHeight < 320;
+                // Reserve a usable first candidate row. Errors and larger type
+                // need extra space; expanding the sheet restores the book header.
+                final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+                final compact =
+                    keyboard > 0 ||
+                    constraints.maxHeight <
+                        (_error == null ? 380 : 452) * scale.clamp(1, 1.6);
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -364,6 +441,21 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Center(
+            child: Container(
+              key: const Key('source-switch-handle'),
+              margin: EdgeInsets.only(
+                top: compact ? 5 : 10,
+                bottom: compact ? 4 : 10,
+              ),
+              width: 33,
+              height: 4,
+              decoration: BoxDecoration(
+                color: _night ? Colors.white24 : const Color(0xFFDFE3E9),
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          ),
           // 候选数、选项与排序都并进标题这一行：换源要看的就是候选列表，
           // 说明块和单独的状态行只会把候选挤出屏幕。
           Padding(
@@ -386,10 +478,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                       _statusText(result, candidates, sourceCount, filtering),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppColors.muted,
-                      ),
+                      style: TextStyle(fontSize: 12, color: _muted),
                     ),
                   ),
                 ),
@@ -398,15 +487,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                   tooltip: _settings.checkAuthor ? '已限定作者' : '搜索选项',
                   style: _headerButtonStyle,
                   onPressed: _switchingId == null ? _openOptions : null,
-                  icon: Icon(
-                    _settings.checkAuthor || _settings.sortByWordCount
-                        ? DesignIcons.sliders
-                        : DesignIcons.sliders,
-                    size: 20,
-                    color: _settings.checkAuthor || _settings.sortByWordCount
-                        ? AppColors.ink
-                        : AppColors.muted,
-                  ),
+                  icon: Icon(DesignIcons.sliders, size: 20, color: _muted),
                 ),
                 PopupMenuButton<bool>(
                   key: const Key('source-switch-sort'),
@@ -421,7 +502,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                     CheckedPopupMenuItem(
                       value: false,
                       checked: !_sortBySource,
-                      child: const Text('相关度'),
+                      child: Text(_settings.sortByWordCount ? '字数降序' : '相关度'),
                     ),
                     CheckedPopupMenuItem(
                       value: true,
@@ -435,19 +516,26 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                       const Icon(DesignIcons.arrowUpDown, size: 18),
                       const SizedBox(width: 4),
                       Text(
-                        _sortBySource ? '书源名称' : '相关度',
+                        _sortBySource
+                            ? '书源名称'
+                            : (_settings.sortByWordCount ? '字数降序' : '相关度'),
                         style: const TextStyle(fontSize: 12),
                       ),
                     ],
                   ),
                 ),
                 IconButton(
-                  tooltip: '刷新候选',
+                  tooltip: _loading ? '停止搜索' : '刷新候选',
                   style: _headerButtonStyle,
-                  onPressed: !_loading && _switchingId == null
-                      ? () => _reload(manual: true)
-                      : null,
-                  icon: const Icon(DesignIcons.refresh, size: 20),
+                  onPressed: _switchingId != null
+                      ? null
+                      : _loading
+                      ? _stopSearch
+                      : () => _reload(manual: true),
+                  icon: Icon(
+                    _loading ? Icons.stop_circle_outlined : DesignIcons.refresh,
+                    size: 20,
+                  ),
                 ),
                 IconButton(
                   tooltip: '关闭',
@@ -469,7 +557,16 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
               enabled: _switchingId == null,
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
-                hintText: '筛选书源或作者',
+                hintText: '筛选书源或章节',
+                filled: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide.none,
+                ),
                 // 主题里的 contentPadding 是给整页表单用的，
                 // 这里压扁它，多留几行候选。
                 contentPadding: const EdgeInsets.symmetric(
@@ -498,8 +595,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
             ),
           ),
           if (!compact) ...[
-            _filterPills(),
-            _resultsHead(candidates),
+            _resultsHead(sourceCount),
             _progressLine(result, candidates),
           ],
         ],
@@ -515,9 +611,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     final title = index >= 0 && index < chapters.length
         ? chapters[index].title
         : null;
-    final readTo = title == null
-        ? '读到：第 ${index + 1} 章'
-        : '读到：第 ${index + 1} 章 · $title';
+    final readTo = title == null ? '尚未加载当前章节' : '读到：第 ${index + 1} 章 · $title';
     return Padding(
       key: const Key('source-switch-book'),
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
@@ -526,8 +620,8 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
           BookCover(
             book: book,
             imageLoader: widget.controller.loadBookCover,
-            width: 28,
-            height: 40,
+            width: 42,
+            height: 59,
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -538,10 +632,10 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                   book.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 14,
+                  style: TextStyle(
+                    fontSize: 16,
                     fontWeight: FontWeight.w600,
-                    color: Color(0xFF444C59),
+                    color: _ink,
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -549,20 +643,14 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                   '作者：${book.author}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: Color(0xFF929BA8),
-                  ),
+                  style: TextStyle(fontSize: 11, color: _muted),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   readTo,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: Color(0xFFA1A9B5),
-                  ),
+                  style: TextStyle(fontSize: 11, color: _muted),
                 ),
               ],
             ),
@@ -579,17 +667,14 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
       child: Row(
         children: [
-          const Text(
-            '当前来源',
-            style: TextStyle(fontSize: 10, color: Color(0xFFA2AAB5)),
-          ),
+          Text('当前来源', style: TextStyle(fontSize: 10, color: _muted)),
           const SizedBox(width: 9),
           Expanded(
             child: Text(
               widget.book.sourceLabel,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 10, color: Color(0xFF7F8B9D)),
+              style: TextStyle(fontSize: 10, color: _muted),
             ),
           ),
         ],
@@ -597,110 +682,102 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     );
   }
 
-  /// 筛选胶囊行。「同分组」「仅在线」只在真的能算出来时才可点，
-  /// 数据不足时置灰，绝不假装筛掉了东西。
-  Widget _filterPills() {
-    return Padding(
-      key: const Key('source-switch-filters'),
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
-      child: Wrap(
-        spacing: 9,
-        runSpacing: 6,
-        children: [
-          _scopePill(
-            key: const Key('source-filter-all'),
-            label: '全部书源',
-            scope: _SourceScope.all,
-            enabled: true,
-          ),
-          _scopePill(
-            key: const Key('source-filter-group'),
-            label: '同分组',
-            scope: _SourceScope.sameGroup,
-            enabled: _sameGroupSourceIds.isNotEmpty,
-          ),
-          _scopePill(
-            key: const Key('source-filter-online'),
-            label: '仅在线',
-            scope: _SourceScope.online,
-            enabled: _onlineSourceIds.isNotEmpty,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _scopePill({
-    required Key key,
-    required String label,
-    required _SourceScope scope,
-    required bool enabled,
-  }) {
-    final active = _scope == scope;
-    return Material(
-      key: key,
-      color: active ? AppColors.softBlue : const Color(0xFFF5F6F8),
-      borderRadius: BorderRadius.circular(6),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(6),
-        onTap: enabled ? () => setState(() => _scope = scope) : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              color: !enabled
-                  ? const Color(0xFFB7BEC8)
-                  : active
-                  ? AppColors.blue
-                  : const Color(0xFF666E7B),
+  /// Keep the scope selector on the same line as the real source count.
+  Widget _resultsHead(int count) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 0, 20, 1),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            PopupMenuButton<_SourceScope>(
+              key: const Key('source-switch-filters'),
+              tooltip: '筛选范围',
+              enabled: _switchingId == null,
+              onSelected: (value) => setState(() => _scope = value),
+              itemBuilder: (_) => [
+                CheckedPopupMenuItem(
+                  value: _SourceScope.all,
+                  checked: _scope == _SourceScope.all,
+                  child: const Text('全部书源'),
+                ),
+                CheckedPopupMenuItem(
+                  value: _SourceScope.sameGroup,
+                  enabled: _sameGroupSourceIds.isNotEmpty,
+                  checked: _scope == _SourceScope.sameGroup,
+                  child: const Text('同分组'),
+                ),
+                CheckedPopupMenuItem(
+                  value: _SourceScope.online,
+                  enabled: _onlineSourceIds.isNotEmpty,
+                  checked: _scope == _SourceScope.online,
+                  child: const Text('仅在线'),
+                ),
+              ],
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: _surface,
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.layers_outlined, size: 15, color: _muted),
+                    const SizedBox(width: 6),
+                    Text(
+                      _scopeLabel,
+                      style: TextStyle(fontSize: 12, color: _ink),
+                    ),
+                    Icon(DesignIcons.chevronDown, size: 14, color: _muted),
+                  ],
+                ),
+              ),
             ),
-          ),
+            const Spacer(),
+            Text(
+              '$count 个候选来源',
+              key: const Key('source-switch-count'),
+              style: TextStyle(fontSize: 10, color: _muted),
+            ),
+          ],
         ),
-      ),
-    );
-  }
-
-  /// 候选计数行：左边是当前取景，右边是「N 个候选来源」。
-  Widget _resultsHead(List<Book> candidates) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 2),
-      child: Row(
-        children: [
-          Expanded(
+        if (!_sortBySource && _settings.sortByWordCount)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
             child: Text(
-              '范围：$_scopeLabel',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, color: Color(0xFF687484)),
+              '本章字数 ↓　同字数时置顶优先',
+              style: TextStyle(fontSize: 10, color: _muted),
             ),
           ),
-          const SizedBox(width: 10),
-          Text(
-            '${candidates.length} 个候选来源',
-            key: const Key('source-switch-count'),
-            maxLines: 1,
-            style: const TextStyle(fontSize: 10, color: Color(0xFFA0A9B6)),
-          ),
-        ],
-      ),
-    );
-  }
+      ],
+    ),
+  );
 
   /// 进度行：搜索中报进度，结束后说明当前按什么匹配。
   Widget _progressLine(
     SourceCandidateSearchResult? result,
     List<Book> candidates,
   ) {
-    final total = _total > 0 ? _total : (result?.candidates.length ?? 0);
+    final total = _total;
     final label = _loading
         ? (_manualReload ? '正在重新加载书源' : '正在查找同名书籍')
+        : _stopped
+        ? '已停止，保留已有结果'
         : _error != null
         ? '搜索已中止'
-        : '按书名与作者匹配';
-    final fraction = _loading
-        ? (total > 0 ? (_processed / total).clamp(0.0, 1.0) : 0.0)
+        : result?.fromCache == true
+        ? '上次搜索结果；刷新可重新比对本章'
+        : _settings.checkAuthor
+        ? '按书名与作者匹配'
+        : '按书名匹配';
+    final fraction = total > 0
+        ? (_processed / total).clamp(0.0, 1.0)
+        : _loading || _stopped || _error != null
+        ? 0.0
         : 1.0;
     return Padding(
       key: const Key('source-switch-progress'),
@@ -715,7 +792,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 9, color: Color(0xFFA9B2BF)),
+                  style: TextStyle(fontSize: 9, color: _muted),
                 ),
               ),
               const SizedBox(width: 12),
@@ -724,7 +801,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                     ? '$_processed / $total'
                     : '${candidates.length} 个候选',
                 maxLines: 1,
-                style: const TextStyle(fontSize: 9, color: Color(0xFFA9B2BF)),
+                style: TextStyle(fontSize: 9, color: _muted),
               ),
             ],
           ),
@@ -734,7 +811,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
             child: LinearProgressIndicator(
               value: fraction,
               minHeight: 2,
-              backgroundColor: const Color(0xFFEDF2F8),
+              backgroundColor: _line,
               color: const Color(0xFF7EAFEA),
             ),
           ),
@@ -753,30 +830,23 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(
-                DesignIcons.bookmarkCheck,
-                size: 13,
-                color: Color(0xFF95A3B5),
-              ),
+              Icon(DesignIcons.bookmarkCheck, size: 13, color: _muted),
               const SizedBox(width: 5),
               Flexible(
                 child: Text(
                   '切换后自动保留阅读进度、书签与笔记',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 10,
-                    color: Color(0xFF95A3B5),
-                  ),
+                  style: TextStyle(fontSize: 10, color: _muted),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 4),
-          const Text(
-            '书源与章节信息来自本次搜索结果',
+          Text(
+            '若章节匹配有偏差，切换后可从目录修正进度',
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 9, color: Color(0xFFBAC2CC)),
+            style: TextStyle(fontSize: 9, color: _muted),
           ),
         ],
       ),
@@ -855,7 +925,11 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
             child: Text(
               '${result.failedSources} 个书源暂时不可用，搜索结果可能不完整。',
               key: const Key('source-switch-partial-error'),
-              style: const TextStyle(color: Color(0xFF765B25)),
+              style: TextStyle(
+                color: _night
+                    ? const Color(0xFFE3C897)
+                    : const Color(0xFF765B25),
+              ),
             ),
           ),
         if (result != null && candidates.isEmpty)
@@ -874,14 +948,11 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                 const SizedBox(height: 10),
                 Text(
                   filtering
-                      ? '没有匹配的书源或作者'
+                      ? '没有匹配的书源或章节'
                       : result.failedSources > 0
                       ? '暂未找到候选'
                       : '没有找到其他同名书源',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: Color(0xFF8998AC),
-                  ),
+                  style: TextStyle(fontSize: 13, color: _muted),
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -891,11 +962,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                       ? '部分书源未能完成搜索，可以点刷新重试。'
                       : '可以点刷新重新扫描全部书源。',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 10,
-                    height: 1.9,
-                    color: Color(0xFFADB7C4),
-                  ),
+                  style: TextStyle(fontSize: 10, height: 1.9, color: _muted),
                 ),
                 if (filtering)
                   TextButton(
@@ -935,54 +1002,64 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     final updated = await showModalBottomSheet<ChangeSourceSettings>(
       context: context,
       backgroundColor: _paper,
+      isScrollControlled: true,
       showDragHandle: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setSheetState) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('搜索选项', style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  key: const Key('source-options-check-author'),
-                  contentPadding: EdgeInsets.zero,
-                  value: draft.checkAuthor,
-                  title: const Text('只保留同一作者'),
-                  subtitle: const Text('作者写法不同的书源会被排除'),
-                  onChanged: (value) => setSheetState(
-                    () => draft = draft.copyWith(checkAuthor: value),
+      builder: (context) => Theme(
+        data: bookPageTheme(context, night: _night),
+        child: StatefulBuilder(
+          builder: (context, setSheetState) => SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('搜索选项', style: Theme.of(context).textTheme.titleLarge),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    key: const Key('source-options-check-author'),
+                    contentPadding: EdgeInsets.zero,
+                    value: draft.checkAuthor,
+                    title: const Text('只保留同一作者'),
+                    subtitle: const Text('作者写法不同的书源会被排除'),
+                    onChanged: (value) => setSheetState(
+                      () => draft = draft.copyWith(checkAuthor: value),
+                    ),
                   ),
-                ),
-                SwitchListTile(
-                  key: const Key('source-options-sort-word-count'),
-                  contentPadding: EdgeInsets.zero,
-                  value: draft.sortByWordCount,
-                  title: const Text('按字数排序'),
-                  subtitle: const Text('内容更完整的书源排在前面'),
-                  onChanged: (value) => setSheetState(
-                    () => draft = draft.copyWith(sortByWordCount: value),
+                  SwitchListTile(
+                    key: const Key('source-options-sort-word-count'),
+                    contentPadding: EdgeInsets.zero,
+                    value: draft.sortByWordCount,
+                    title: const Text('按字数排序'),
+                    subtitle: const Text('本章字数降序；未知字数排在最后'),
+                    onChanged: (value) => setSheetState(
+                      () => draft = draft.copyWith(sortByWordCount: value),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton(
-                    key: const Key('source-options-done'),
-                    onPressed: () => Navigator.pop(context, draft),
-                    child: const Text('完成'),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: FilledButton(
+                      key: const Key('source-options-done'),
+                      onPressed: () => Navigator.pop(context, draft),
+                      child: const Text('完成'),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
     if (updated == null || !mounted) return;
-    await widget.controller.updateChangeSourceSettings(updated);
+    try {
+      await widget.controller.updateChangeSourceSettings(updated);
+    } catch (error) {
+      if (mounted) setState(() => _error = errorMessage(error));
+      return;
+    }
+    if (!mounted) return;
     setState(() => _settings = updated);
     // 过滤条件变了就必须重搜：作者过滤发生在收集候选时，不能只重排现有列表。
     await _reload();
@@ -991,7 +1068,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   String _candidateChapterDescription(SourceCandidateInfo? info) {
     final mappedIndex = info?.mappedChapterIndex;
     if (mappedIndex == null) {
-      return info?.errorMessage == null ? '章节：正在加载信息…' : '章节：暂未获取';
+      return _loading && info?.errorMessage == null ? '章节：正在加载信息…' : '章节：暂未获取';
     }
     final chapterLabel = info?.chapterCount == null
         ? '第 ${mappedIndex + 1} 章'
@@ -1003,7 +1080,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   String _candidateWordCountDescription(SourceCandidateInfo? info) {
     final wordCount = info?.wordCount;
     if (wordCount != null) return '字数：$wordCount';
-    return info?.errorMessage == null ? '字数：正在加载…' : '字数：暂未获取';
+    return _loading && info?.errorMessage == null ? '字数：正在加载…' : '字数：暂未获取';
   }
 
   Widget _candidateRow(Book candidate) {
@@ -1012,13 +1089,15 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     final sourceId = candidate.sourceId;
     final isCurrent = sourceId != null && sourceId == widget.book.sourceId;
     final ready = info?.isReadyForDisplay ?? false;
-    final accent = isCurrent ? _currentInk : _candidateInk;
+    final accent = isCurrent ? _accent : _ink;
     final radius = BorderRadius.circular(9);
     return Container(
       decoration: BoxDecoration(
-        color: isCurrent ? _currentSurface : _surface,
+        color: isCurrent ? _tint : _paper,
         borderRadius: radius,
-        border: Border.all(color: isCurrent ? _currentLine : _candidateLine),
+        border: Border.all(
+          color: isCurrent ? _accent.withValues(alpha: .4) : _line,
+        ),
       ),
       child: Row(
         children: [
@@ -1028,7 +1107,9 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
               child: InkWell(
                 key: Key('source-candidate-${candidate.id}'),
                 borderRadius: radius,
-                onTap: _switchingId == null ? () => _switch(candidate) : null,
+                onTap: _switchingId == null && !isCurrent
+                    ? () => _switch(candidate)
+                    : null,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
                   child: Column(
@@ -1050,18 +1131,10 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                           ),
                           if (isCurrent) ...[
                             const SizedBox(width: 6),
-                            const _SourceRowTag(
+                            _SourceRowTag(
                               text: '当前',
-                              background: Color(0xFFE5EFFD),
-                              color: Color(0xFF5886C0),
-                            ),
-                          ],
-                          if (_settings.sortByWordCount) ...[
-                            const SizedBox(width: 6),
-                            const _SourceRowTag(
-                              text: '同字数优先',
-                              background: Color(0xFFF2F4F7),
-                              color: Color(0xFFA4ADBA),
+                              background: _tint,
+                              color: _accent,
                             ),
                           ],
                         ],
@@ -1071,7 +1144,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                         '作者：${candidate.author}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 11, color: _authorInk),
+                        style: TextStyle(fontSize: 11, color: _muted),
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -1079,7 +1152,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                         key: Key('source-candidate-chapter-${candidate.id}'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 11, color: _authorInk),
+                        style: TextStyle(fontSize: 11, color: _muted),
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -1090,11 +1163,16 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: ready ? FontWeight.w500 : FontWeight.w400,
-                          color: ready
-                              ? const Color(0xFF57759A)
-                              : const Color(0xFF96A3B4),
+                          color: ready ? _ink : _muted,
                         ),
                       ),
+                      if (info?.latestChapterTitle?.trim().isNotEmpty == true)
+                        Text(
+                          '最新：${info!.latestChapterTitle}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: _muted),
+                        ),
                     ],
                   ),
                 ),
@@ -1114,13 +1192,6 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       ),
     );
   }
-
-  static const _candidateLine = Color(0xFFE9EDF3);
-  static const _currentLine = Color(0xFFC7D9F2);
-  static const _currentSurface = Color(0xFFF5F9FF);
-  static const _candidateInk = Color(0xFF4D5C70);
-  static const _currentInk = Color(0xFF4475B7);
-  static const _authorInk = Color(0xFF8D99A9);
 
   /// 源级操作：换源时发现某个源不可用，就地置顶/置底/停用/删除，
   /// 不必退出面板再去书源页找它（Legado 的换源列表同样提供这四项）。

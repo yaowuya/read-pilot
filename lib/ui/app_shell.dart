@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
@@ -37,7 +35,7 @@ class _AppShellState extends State<AppShell> {
   int _selected = 0;
   bool _importing = false;
   bool _opening = false;
-  bool? _showWelcome;
+  bool _nestedShelf = false;
 
   // 设计稿固定底部三项；书源管理属于维护型功能，按稿收进「我的」。
   static const _labels = ['书架', '发现', '我的'];
@@ -46,17 +44,6 @@ class _AppShellState extends State<AppShell> {
     DesignIcons.tabDiscover,
     DesignIcons.tabProfile,
   ];
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_loadWelcome());
-  }
-
-  Future<void> _loadWelcome() async {
-    final show = await WelcomeScreen.shouldShow();
-    if (mounted) setState(() => _showWelcome = show);
-  }
 
   void _select(int index) => setState(() => _selected = index);
 
@@ -86,21 +73,13 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _details(Book book) => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    backgroundColor: Colors.white,
-    constraints: const BoxConstraints(maxWidth: 640),
-    builder: (_) => BookDetails(
+  void _details(Book book) => _push(
+    BookDetails(
       book: book,
       controller: widget.controller,
       onRead: _open,
-      // 详情是抽屉，点「我的笔记」先把抽屉关掉再压栈笔记页，返回时落到原页面。
-      onOpenNotes: () {
-        Navigator.pop(context);
-        _notes();
-      },
+      onReadAt: (book, anchor) => _open(book, position: anchor),
+      onOpenNotes: () => _notes(book.id),
     ),
   );
 
@@ -127,12 +106,12 @@ class _AppShellState extends State<AppShell> {
     return files;
   }
 
-  Future<void> _import() async {
-    if (_importing) return;
+  Future<bool> _import() async {
+    if (_importing) return false;
     _importing = true;
     try {
       final files = await _pickLocalFiles();
-      if (!mounted || files == null) return;
+      if (!mounted || files == null || files.isEmpty) return false;
       final books = await widget.controller.importLocalFiles(files);
       if (mounted) {
         _select(0);
@@ -143,8 +122,10 @@ class _AppShellState extends State<AppShell> {
         };
         showMessage(context, message);
       }
+      return true;
     } catch (error) {
       if (mounted) showMessage(context, errorMessage(error));
+      return false;
     } finally {
       _importing = false;
     }
@@ -159,6 +140,7 @@ class _AppShellState extends State<AppShell> {
     ImportScreen(
       controller: widget.controller,
       onPickFiles: _import,
+      onSampleAdded: () => _select(0),
       onSources: _sources,
     ),
   );
@@ -181,8 +163,9 @@ class _AppShellState extends State<AppShell> {
     ),
   );
 
-  void _notes() => _push(
+  void _notes([String? bookId]) => _push(
     NotesScreen(
+      bookId: bookId,
       controller: widget.controller,
       onOpen: (note) {
         final book = widget.controller.book(note.bookId);
@@ -201,6 +184,7 @@ class _AppShellState extends State<AppShell> {
   void _history() => _push(
     ReadingHistoryScreen(
       controller: widget.controller,
+      onResume: _open,
       onOpen: (activity) {
         final book = widget.controller.book(activity.bookId);
         if (book == null ||
@@ -221,245 +205,258 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    if (_showWelcome == true) {
-      return WelcomeScreen(
-        onContinue: () => setState(() => _showWelcome = false),
-      );
-    }
     return AnimatedBuilder(
       animation: widget.controller,
-      builder: (context, _) => LayoutBuilder(
-        builder: (context, constraints) {
-          final wide = constraints.maxWidth >= 1000;
-          final content = IndexedStack(
-            index: _selected,
-            children: [
-              BookshelfScreen(
-                controller: widget.controller,
-                onOpen: _open,
-                onDetails: _details,
-                onImport: _importScreen,
-                onDiscover: () => _select(1),
-                onSearch: _search,
-              ),
-              DiscoverScreen(
-                controller: widget.controller,
-                onDetails: _details,
-                onOpen: _open,
-                onSources: _sources,
-                onImport: _importScreen,
-              ),
-              ProfileScreen(
-                controller: widget.controller,
-                onNotes: _notes,
-                onHistory: _history,
-                onSources: _sources,
-                onImport: _importScreen,
-                onBackup: _backup,
-                onSettings: _settings,
-              ),
-            ],
-          );
-          return Scaffold(
-            // No global app bar: every screen owns its own header (the shelf has
-            // its title row, discover its own toolbar), and a brand bar on top of
-            // them only repeated the product name.
-            body: SafeArea(
-              top: true,
-              bottom: false,
-              child: Row(
-                children: [
-                  if (wide)
-                    SizedBox(
-                      width: 224,
-                      child: ColoredBox(
-                        color: Colors.white,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 22,
-                            vertical: 36,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Padding(
-                                padding: EdgeInsets.only(left: 12),
-                                child: Row(
-                                  children: [
-                                    BrandMark(),
-                                    SizedBox(width: 14),
-                                    Text(
-                                      '阅读',
-                                      style: TextStyle(
-                                        fontSize: 26,
-                                        fontWeight: FontWeight.w600,
-                                        letterSpacing: 3,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const Padding(
-                                padding: EdgeInsets.only(left: 12, top: 14),
-                                child: Text(
-                                  '让阅读，自由发生',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: AppColors.muted,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 44),
-                              for (
-                                var index = 0;
-                                index < _labels.length;
-                                index++
-                              )
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 10),
-                                  child: Material(
-                                    color: _selected == index
-                                        ? const Color(0xFFEEF0F3)
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: InkWell(
-                                      key: Key('nav-$index'),
-                                      borderRadius: BorderRadius.circular(10),
-                                      onTap: () => _select(index),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 18,
-                                          vertical: 15,
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            Icon(
-                                              _icons[index],
-                                              size: 21,
-                                              color: _selected == index
-                                                  ? AppColors.ink
-                                                  : AppColors.muted,
-                                            ),
-                                            const SizedBox(width: 16),
-                                            Text(
-                                              _labels[index],
-                                              style: TextStyle(
-                                                fontSize: 15,
-                                                fontWeight: _selected == index
-                                                    ? FontWeight.w600
-                                                    : FontWeight.w400,
-                                                color: _selected == index
-                                                    ? AppColors.ink
-                                                    : AppColors.muted,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              const SizedBox(height: 14),
-                              Material(
-                                color: Colors.transparent,
-                                borderRadius: BorderRadius.circular(10),
-                                child: InkWell(
-                                  key: const Key('nav-sources'),
-                                  borderRadius: BorderRadius.circular(10),
-                                  onTap: _sources,
-                                  child: const Padding(
-                                    padding: EdgeInsets.symmetric(
-                                      horizontal: 18,
-                                      vertical: 15,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Icon(
-                                          Icons.language_outlined,
-                                          size: 21,
-                                          color: AppColors.muted,
-                                        ),
-                                        SizedBox(width: 16),
-                                        Text(
-                                          '书源管理',
-                                          style: TextStyle(
-                                            fontSize: 15,
-                                            color: AppColors.muted,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const Spacer(),
-                              Padding(
+      builder: (context, _) => widget.controller.needsLibraryChoice
+          ? WelcomeScreen(onChoose: widget.controller.chooseInitialLibrary)
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= 1000;
+                final content = IndexedStack(
+                  index: _selected,
+                  children: [
+                    BookshelfScreen(
+                      controller: widget.controller,
+                      onOpen: _open,
+                      onDetails: _details,
+                      onImport: _importScreen,
+                      onDiscover: () => _select(1),
+                      onSearch: _search,
+                      onSources: _sources,
+                      active: _selected == 0,
+                      onNestedChanged: (nested) {
+                        if (mounted && nested != _nestedShelf) {
+                          setState(() => _nestedShelf = nested);
+                        }
+                      },
+                    ),
+                    DiscoverScreen(
+                      controller: widget.controller,
+                      onDetails: _details,
+                      onOpen: _open,
+                      onSources: _sources,
+                      onImport: _importScreen,
+                    ),
+                    ProfileScreen(
+                      controller: widget.controller,
+                      onNotes: _notes,
+                      onHistory: _history,
+                      onSources: _sources,
+                      onImport: _importScreen,
+                      onBackup: _backup,
+                      onSettings: _settings,
+                    ),
+                  ],
+                );
+                return Scaffold(
+                  // No global app bar: every screen owns its own header (the shelf has
+                  // its title row, discover its own toolbar), and a brand bar on top of
+                  // them only repeated the product name.
+                  body: SafeArea(
+                    top: true,
+                    bottom: false,
+                    child: Row(
+                      children: [
+                        if (wide)
+                          SizedBox(
+                            width: 224,
+                            child: ColoredBox(
+                              color: Colors.white,
+                              child: Padding(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
+                                  horizontal: 22,
+                                  vertical: 36,
                                 ),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const Text(
-                                      '在书页之间，\n遇见自己。',
-                                      style: TextStyle(
-                                        fontSize: 17,
-                                        height: 1.9,
-                                        fontWeight: FontWeight.w500,
+                                    const Padding(
+                                      padding: EdgeInsets.only(left: 12),
+                                      child: Row(
+                                        children: [
+                                          BrandMark(),
+                                          SizedBox(width: 14),
+                                          Text(
+                                            '阅读',
+                                            style: TextStyle(
+                                              fontSize: 26,
+                                              fontWeight: FontWeight.w600,
+                                              letterSpacing: 3,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                    const SizedBox(height: 26),
-                                    Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.shield_outlined,
-                                          size: 16,
+                                    const Padding(
+                                      padding: EdgeInsets.only(
+                                        left: 12,
+                                        top: 14,
+                                      ),
+                                      child: Text(
+                                        '让阅读，自由发生',
+                                        style: TextStyle(
+                                          fontSize: 12,
                                           color: AppColors.muted,
                                         ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          '本地阅读 · ${widget.controller.books.length} 本书',
-                                          style: const TextStyle(
-                                            fontSize: 11,
-                                            color: AppColors.muted,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 44),
+                                    for (
+                                      var index = 0;
+                                      index < _labels.length;
+                                      index++
+                                    )
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: 10,
+                                        ),
+                                        child: Material(
+                                          color: _selected == index
+                                              ? const Color(0xFFEEF0F3)
+                                              : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                          child: InkWell(
+                                            key: Key('nav-$index'),
+                                            borderRadius: BorderRadius.circular(
+                                              10,
+                                            ),
+                                            onTap: () => _select(index),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 18,
+                                                    vertical: 15,
+                                                  ),
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    _icons[index],
+                                                    size: 21,
+                                                    color: _selected == index
+                                                        ? AppColors.ink
+                                                        : AppColors.muted,
+                                                  ),
+                                                  const SizedBox(width: 16),
+                                                  Text(
+                                                    _labels[index],
+                                                    style: TextStyle(
+                                                      fontSize: 15,
+                                                      fontWeight:
+                                                          _selected == index
+                                                          ? FontWeight.w600
+                                                          : FontWeight.w400,
+                                                      color: _selected == index
+                                                          ? AppColors.ink
+                                                          : AppColors.muted,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
                                           ),
                                         ),
-                                      ],
+                                      ),
+                                    const SizedBox(height: 14),
+                                    Material(
+                                      color: Colors.transparent,
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: InkWell(
+                                        key: const Key('nav-sources'),
+                                        borderRadius: BorderRadius.circular(10),
+                                        onTap: _sources,
+                                        child: const Padding(
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: 18,
+                                            vertical: 15,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.language_outlined,
+                                                size: 21,
+                                                color: AppColors.muted,
+                                              ),
+                                              SizedBox(width: 16),
+                                              Text(
+                                                '书源管理',
+                                                style: TextStyle(
+                                                  fontSize: 15,
+                                                  color: AppColors.muted,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          const Text(
+                                            '在书页之间，\n遇见自己。',
+                                            style: TextStyle(
+                                              fontSize: 17,
+                                              height: 1.9,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 26),
+                                          Row(
+                                            children: [
+                                              const Icon(
+                                                Icons.shield_outlined,
+                                                size: 16,
+                                                color: AppColors.muted,
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                '本地阅读 · ${widget.controller.books.length} 本书',
+                                                style: const TextStyle(
+                                                  fontSize: 11,
+                                                  color: AppColors.muted,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ],
                                 ),
                               ),
-                            ],
+                            ),
+                          ),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.topCenter,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 1180),
+                              child: content,
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.topCenter,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1180),
-                        child: content,
-                      ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                  bottomNavigationBar: wide || (_selected == 0 && _nestedShelf)
+                      ? null
+                      : _TabBar(selected: _selected, onSelect: _select),
+                );
+              },
             ),
-            bottomNavigationBar: wide
-                ? null
-                : _TabBar(selected: _selected, onSelect: _select),
-          );
-        },
-      ),
     );
   }
 }
 
-/// 设计稿 `.tabbar`：白底、三项等宽、选中项蓝字并在图标下方点一个小圆点。
-///
-/// 用自绘而非 `NavigationBar`，因为稿里的选中态是「文字变蓝 + 4px 圆点」而不是
-/// Material 的胶囊指示器；导航键 `nav-$index` 与宽屏侧栏保持一致。
+/// 设计稿 `.tabbar`：白底三等分，选中项深色字、蓝色 4px 圆点。
 class _TabBar extends StatelessWidget {
   const _TabBar({required this.selected, required this.onSelect});
   final int selected;
@@ -495,7 +492,7 @@ class _TabBar extends StatelessWidget {
                           _AppShellState._icons[index],
                           size: 23,
                           color: selected == index
-                              ? AppColors.blue
+                              ? const Color(0xFF202833)
                               : const Color(0xFF999FA9),
                         ),
                         const SizedBox(height: 4),
@@ -508,7 +505,7 @@ class _TabBar extends StatelessWidget {
                                 ? FontWeight.w600
                                 : FontWeight.w400,
                             color: selected == index
-                                ? AppColors.blue
+                                ? const Color(0xFF202833)
                                 : const Color(0xFF999FA9),
                           ),
                         ),

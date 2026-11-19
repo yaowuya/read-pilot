@@ -167,14 +167,17 @@ void main() {
     expect(find.text('移出分组'), findsOneWidget);
     await tester.tap(find.text('移出分组'));
     await tester.pumpAndSettle();
+    expect(find.text('移回书架'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('shelf-move-confirm')));
+    await tester.pumpAndSettle();
 
     expect(
       controller.shelfGroups.single.containsBook('public-fusheng'),
       isFalse,
     );
     expect(controller.books.map((book) => book.id), contains('public-fusheng'));
-    expect(find.byKey(const Key('book-public-fusheng')), findsNothing);
-    expect(find.text('这个分组还没有书'), findsOneWidget);
+    expect(find.byKey(const Key('shelf-title')), findsOneWidget);
+    expect(find.byKey(const Key('book-public-fusheng')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -277,6 +280,9 @@ void main() {
     final group = controller.shelfGroups.single;
     await tester.tap(find.byKey(Key('shelf-group-target-${group.id}')));
     await tester.pumpAndSettle();
+    expect(controller.shelfGroups.single.bookIds, isEmpty);
+    await tester.tap(find.byKey(const Key('shelf-move-confirm')));
+    await tester.pumpAndSettle();
 
     expect(
       controller.shelfGroups.single.containsBook('public-fusheng'),
@@ -322,7 +328,7 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    expect(find.text('长按书籍或分组，即可整理书架'), findsOneWidget);
+    expect(find.text('每一本书，都有自己的位置'), findsOneWidget);
 
     final group = (await tester.runAsync(
       () => controller.createShelfGroup('散文'),
@@ -330,13 +336,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(Key('shelf-group-${group.id}')));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.byKey(const Key('shelf-foot')),
-      160,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('0 本书 · 散文'), findsOneWidget);
+    expect(find.byKey(const Key('shelf-foot')), findsNothing);
+    expect(find.text('这个分组还没有书'), findsOneWidget);
+    expect(find.text('添加书籍到分组'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

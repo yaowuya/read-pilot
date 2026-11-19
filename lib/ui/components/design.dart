@@ -225,8 +225,12 @@ class ListRow extends StatelessWidget {
         ],
       ),
     );
-    if (onTap == null) return content;
-    return InkWell(onTap: onTap, child: content);
+    final row = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 61),
+      child: Align(alignment: Alignment.centerLeft, child: content),
+    );
+    if (onTap == null) return row;
+    return InkWell(onTap: onTap, child: row);
   }
 }
 

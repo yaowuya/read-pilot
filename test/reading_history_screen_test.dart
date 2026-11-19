@@ -74,6 +74,8 @@ void main() {
   testWidgets('empty timeline explains local-only retention', (tester) async {
     await pumpHistory(tester);
     expect(find.text('阅读记录'), findsOneWidget);
+    expect(find.byKey(const Key('history-chart')), findsOneWidget);
+    await tester.scrollUntilVisible(find.textContaining('当前设备'), 180);
     expect(find.textContaining('当前设备'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

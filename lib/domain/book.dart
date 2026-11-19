@@ -268,6 +268,9 @@ class Bookmark {
     required this.quote,
     required this.note,
     required this.createdAt,
+    this.sourceId,
+    this.chapterId,
+    this.paragraphFingerprint,
   });
 
   final String id;
@@ -275,6 +278,10 @@ class Bookmark {
   final int chapterIndex;
   final int paragraphIndex;
   final String quote;
+  // Optional for legacy positional bookmarks; new excerpts retain their source.
+  final String? sourceId;
+  final String? chapterId;
+  final String? paragraphFingerprint;
   final String note;
   final DateTime createdAt;
 
@@ -288,6 +295,9 @@ class Bookmark {
     chapterIndex: chapterIndex,
     paragraphIndex: paragraphIndex,
     quote: quote,
+    sourceId: sourceId,
+    chapterId: chapterId,
+    paragraphFingerprint: paragraphFingerprint,
     note: note,
     createdAt: createdAt,
   );
@@ -298,6 +308,9 @@ class Bookmark {
     chapterIndex: (json['chapterIndex'] as num).toInt(),
     paragraphIndex: (json['paragraphIndex'] as num).toInt(),
     quote: json['quote'] as String,
+    sourceId: json['sourceId'] as String?,
+    chapterId: json['chapterId'] as String?,
+    paragraphFingerprint: json['paragraphFingerprint'] as String?,
     note: json['note'] as String? ?? '',
     createdAt: DateTime.parse(json['createdAt'] as String),
   );
@@ -308,6 +321,10 @@ class Bookmark {
     'chapterIndex': chapterIndex,
     'paragraphIndex': paragraphIndex,
     'quote': quote,
+    if (sourceId != null) 'sourceId': sourceId,
+    if (chapterId != null) 'chapterId': chapterId,
+    if (paragraphFingerprint != null)
+      'paragraphFingerprint': paragraphFingerprint,
     'note': note,
     'createdAt': createdAt.toIso8601String(),
   };

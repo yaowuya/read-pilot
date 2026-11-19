@@ -31,7 +31,7 @@ final class ReaderStylePreset {
 
   Map<String, dynamic> toJson() => {
     'name': name,
-    'settings': settings.toJson(),
+    'settings': settings.toJson(localPreferences: false),
     'createdAt': createdAt.toIso8601String(),
   };
 }

@@ -7,6 +7,7 @@ import '../domain/book_source.dart';
 import '../domain/change_source_settings.dart';
 import '../domain/explore_kind.dart';
 import '../domain/reader_settings.dart';
+import '../domain/local_backup_options.dart';
 import '../domain/reader_style_preset.dart';
 import '../domain/reader_mark.dart';
 import '../domain/reading_activity.dart';
@@ -45,22 +46,31 @@ class AppRepository {
   /// Bumped whenever stored chapter text must be re-derived on open.
   static const _contentSplitVersion = 1;
 
-  Future<void> initialize() async {
-    if (!await _meta.record('seed').exists(database)) {
-      final catalog = await loadSampleCatalog();
-      // 并发首启也只播种一次；标记独立于书架，用户清空后不再灌入。
-      await database.transaction((transaction) async {
-        if (await _meta.record('seed').exists(transaction)) return;
-        for (final book in catalog.take(3)) {
-          await _books
-              .record(book.id)
-              .put(
-                transaction,
-                book.copyWith(addedAt: DateTime.now()).toJson(),
-              );
+  // Older versions recorded 'seed' even after every example was removed.
+  // Treat that as an existing library: never show onboarding again or refill it.
+  Future<bool> hasLibraryChoice() => _meta.record('seed').exists(database);
+
+  Future<void> chooseInitialLibrary(Iterable<Book> examples) =>
+      database.transaction((transaction) async {
+        final choice = _meta.record('seed');
+        if (await choice.exists(transaction)) return;
+        for (final book in examples) {
+          final slot = _books.record(book.id);
+          if (!await slot.exists(transaction)) {
+            await slot.put(
+              transaction,
+              book.copyWith(addedAt: DateTime.now()).toJson(),
+            );
+          }
         }
-        await _meta.record('seed').put(transaction, {'version': 1});
+        await choice.put(transaction, {'version': 2});
       });
+
+  /// Headless/sample-library callers retain their existing seeded start; the
+  /// interactive app defers this decision until the reader presses a button.
+  Future<void> initialize({bool deferLibraryChoice = false}) async {
+    if (!deferLibraryChoice && !await hasLibraryChoice()) {
+      await chooseInitialLibrary((await loadSampleCatalog()).take(3));
     }
     // Whitespace alone cannot prove that a cached chapter needs re-splitting.
     final contentSplit = await _meta.record('contentSplit').get(database);
@@ -253,15 +263,22 @@ class AppRepository {
     });
   }
 
-  Future<List<ShelfGroup>> shelfGroups() async {
+  Future<List<ShelfGroup>> shelfGroups() => _orderedShelfGroups(database);
+
+  Future<List<ShelfGroup>> _orderedShelfGroups(DatabaseClient client) async {
     final groups = [
-      for (final record in await _shelfGroups.find(database))
+      for (final record in await _shelfGroups.find(client))
         ShelfGroup.fromJson(
           record.key,
           Map<String, dynamic>.from(record.value),
         ),
     ];
     groups.sort((a, b) {
+      if (a.order != b.order) {
+        if (a.order == null) return 1;
+        if (b.order == null) return -1;
+        return a.order!.compareTo(b.order!);
+      }
       final order = a.createdAt.compareTo(b.createdAt);
       return order != 0 ? order : a.id.compareTo(b.id);
     });
@@ -276,8 +293,12 @@ class AppRepository {
     return name;
   }
 
-  Future<ShelfGroup> createShelfGroup(String value) async {
+  Future<ShelfGroup> createShelfGroup(
+    String value, {
+    Set<String> moveBooks = const {},
+  }) async {
     final name = _groupName(value);
+    final selected = Set<String>.unmodifiable(moveBooks);
     return database.transaction((transaction) async {
       final existing = await _shelfGroups.find(transaction);
       if (existing.length >= 32) throw StateError('最多可创建 32 个分组。');
@@ -292,9 +313,72 @@ class AppRepository {
       while (await _shelfGroups.record(id).exists(transaction)) {
         id = '${id}_';
       }
-      final group = ShelfGroup(id: id, name: name, createdAt: now);
+      final group = ShelfGroup(
+        id: id,
+        name: name,
+        createdAt: now,
+        bookIds: selected,
+      );
       await _shelfGroups.record(id).put(transaction, group.toJson());
+      if (selected.isNotEmpty) {
+        await _moveShelfBooks(transaction, selected, id);
+      }
       return group;
+    });
+  }
+
+  /// Replace ownership only for explicitly picked books. Unrelated legacy
+  /// memberships are not normalized, even when they share one of these groups.
+  Future<void> moveShelfBooks(Set<String> ids, {String? target}) {
+    final selected = Set<String>.unmodifiable(ids);
+    return database.transaction(
+      (txn) => _moveShelfBooks(txn, selected, target),
+    );
+  }
+
+  Future<void> _moveShelfBooks(
+    Transaction txn,
+    Set<String> ids,
+    String? target,
+  ) async {
+    if (target != null && !await _shelfGroups.record(target).exists(txn)) {
+      throw StateError('分组已不存在。');
+    }
+    for (final id in ids) {
+      if (!await _books.record(id).exists(txn)) throw StateError('书籍已移出书架。');
+    }
+    for (final group in await _shelfGroups.find(txn)) {
+      final members = Set<String>.from(
+        group.value['bookIds'] as List? ?? const [],
+      );
+      final before = members.length;
+      if (group.key == target) {
+        members.addAll(ids);
+      } else {
+        members.removeAll(ids);
+      }
+      if (members.length != before) {
+        await _shelfGroups.record(group.key).update(txn, {
+          'bookIds': members.toList(),
+        });
+      }
+    }
+  }
+
+  Future<void> shiftShelfGroup(String id, int step) async {
+    if (step.abs() != 1) throw ArgumentError.value(step, 'step');
+    await database.transaction((txn) async {
+      final groups = await _orderedShelfGroups(txn);
+      final index = groups.indexWhere((g) => g.id == id);
+      if (index < 0) throw StateError('分组已不存在。');
+      final dest = index + step;
+      if (dest < 0 || dest >= groups.length) return;
+      groups.insert(dest, groups.removeAt(index));
+      for (var i = 0; i < groups.length; i++) {
+        if (groups[i].order != i) {
+          await _shelfGroups.record(groups[i].id).update(txn, {'order': i});
+        }
+      }
     });
   }
 
@@ -715,6 +799,40 @@ class AppRepository {
     });
   }
 
+  /// 本机状态不包含在导出备份中，也不会触发 WebDAV 或定时任务。
+  Future<LocalBackupOptions> localBackupOptions() async {
+    final data = await _meta.record('local_backup_options').get(database);
+    return LocalBackupOptions(
+      endpoint: data?['endpoint'] as String?,
+      automatic: data?['automatic'] == true,
+      lastExportRequest: DateTime.tryParse(
+        data?['lastExportRequest'] as String? ?? '',
+      ),
+    );
+  }
+
+  /// 分字段合并，避免保存配置时覆盖刚完成的导出时间。
+  Future<void> saveBackupEndpoint(String value) async {
+    final endpoint = LocalBackupOptions.validateEndpoint(value);
+    await _meta.record('local_backup_options').put(database, {
+      'endpoint': endpoint,
+    }, merge: true);
+  }
+
+  /// 只保存偏好，尚无后台云同步服务。
+  Future<void> saveAutoBackupPreference(bool value) async {
+    await _meta.record('local_backup_options').put(database, {
+      'automatic': value,
+    }, merge: true);
+  }
+
+  /// 平台确认发起文件保存后记录时间；不是目标文件已写入的证明。
+  Future<void> recordBackupExportRequest() async {
+    await _meta.record('local_backup_options').put(database, {
+      'lastExportRequest': DateTime.now().toUtc().toIso8601String(),
+    }, merge: true);
+  }
+
   Future<ReaderSettings> settings() async => ReaderSettings.fromJson(
     Map<String, dynamic>.from(
       await _meta.record('settings').get(database) ?? {},
@@ -846,8 +964,42 @@ class AppRepository {
     ];
   }
 
-  Future<void> saveBookmark(Bookmark bookmark) async {
-    await _notes.record(bookmark.id).put(database, bookmark.toJson());
+  Future<void> saveBookmark(Bookmark bookmark, {Book? expectedBook}) async {
+    final record = _notes.record(bookmark.id);
+    if (bookmark.chapterId == null &&
+        bookmark.paragraphFingerprint == null &&
+        bookmark.sourceId == null) {
+      // Positional bookmarks from older versions have no raw-text binding.
+      await record.put(database, bookmark.toJson());
+      return;
+    }
+    await database.transaction((transaction) async {
+      final book = await _books.record(bookmark.bookId).get(transaction);
+      if (book == null) throw StateError('书籍已移出书架，未保存助手笔记。');
+      // Check the persisted slot, not the controller's pre-transaction view.
+      // Read only this paragraph; a save need not materialize the entire book.
+      final chapters = book['chapters'] as List? ?? const [];
+      final ci = bookmark.chapterIndex;
+      final chapter = ci >= 0 && ci < chapters.length
+          ? chapters[ci] as Map?
+          : null;
+      final paragraphs = chapter?['paragraphs'] as List? ?? const [];
+      final pi = bookmark.paragraphIndex;
+      final raw = pi >= 0 && pi < paragraphs.length ? paragraphs[pi] : null;
+      if ((expectedBook != null &&
+              (expectedBook.id != bookmark.bookId ||
+                  expectedBook.url != book['url'])) ||
+          book['sourceId'] != bookmark.sourceId ||
+          bookmark.chapterId == null ||
+          chapter?['id'] != bookmark.chapterId ||
+          raw is! String ||
+          ReaderMark.fingerprint(raw) != bookmark.paragraphFingerprint ||
+          bookmark.quote.isEmpty ||
+          !ReaderMark.hasUniqueOccurrence(raw, bookmark.quote)) {
+        throw StateError('书籍来源、章节或段落已变化，未保存助手笔记。');
+      }
+      await record.put(transaction, bookmark.toJson());
+    });
   }
 
   Future<void> deleteBookmark(String id) async {
@@ -1174,6 +1326,9 @@ class AppRepository {
                 chapterIndex: note.chapterIndex,
                 paragraphIndex: note.paragraphIndex,
                 quote: note.quote,
+                sourceId: note.sourceId,
+                chapterId: note.chapterId,
+                paragraphFingerprint: note.paragraphFingerprint,
                 note: note.note,
                 createdAt: note.createdAt,
               ).toJson(),
@@ -1248,7 +1403,11 @@ class AppRepository {
       if (restoreSettings) {
         await _meta
             .record('settings')
-            .put(transaction, backup.settings.toJson());
+            .put(
+              transaction,
+              backup.settings.toJson(localPreferences: false),
+              merge: true,
+            );
       }
       return LocalBackupImportResult(
         importedBooks: imported.length,

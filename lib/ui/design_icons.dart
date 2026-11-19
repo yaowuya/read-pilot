@@ -36,6 +36,9 @@ abstract final class DesignIcons {
   static const fileJson = LucideIcons.fileJson; // FileJson
   static const fileText = LucideIcons.fileText; // FileText
   static const fileUp = LucideIcons.fileUp; // FileUp
+  static const bookUp = LucideIcons.bookUp;
+  static const feather = LucideIcons.feather;
+  static const leaf = LucideIcons.leaf;
   static const folderOpen = LucideIcons.folderOpen; // FolderOpen
   static const globe = LucideIcons.globe; // Globe
   static const hardDrive = LucideIcons.hardDrive; // HardDrive
@@ -54,6 +57,12 @@ abstract final class DesignIcons {
   static const plus = LucideIcons.plus; // Plus
   static const refresh = LucideIcons.refreshCw; // RefreshCw
   static const rotateCcw = LucideIcons.rotateCcw; // RotateCcw
+  static const rotateCw = LucideIcons.rotateCw;
+  static const skipBack = LucideIcons.skipBack;
+  static const skipForward = LucideIcons.skipForward;
+  static const gauge = LucideIcons.gauge;
+  static const wifiOff = LucideIcons.wifiOff;
+  static const lock = LucideIcons.lockKeyhole;
   static const scanSearch = LucideIcons.scanSearch; // closest; 刷新封面
   static const search = LucideIcons.search; // Search
   static const searchX = LucideIcons.searchX; // closest empty search

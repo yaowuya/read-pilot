@@ -21,6 +21,7 @@ import '../domain/source_switch.dart';
 import '../domain/source_switch_candidate.dart';
 import '../services/book_text_rules.dart';
 import '../services/epub_importer.dart';
+import '../services/download_network.dart';
 import '../services/local_backup.dart';
 import '../services/source_engine.dart';
 import '../services/source_health_check.dart';
@@ -29,6 +30,12 @@ import '../services/source_runtime/source_search_scheduler.dart';
 import '../services/txt_importer.dart';
 
 typedef LocalImportFile = ({Uint8List bytes, String fileName});
+typedef _ChapterLoadKey = (
+  Object binding,
+  int index,
+  String chapterId,
+  String? url,
+);
 
 class AppController extends ChangeNotifier {
   AppController(
@@ -62,7 +69,10 @@ class AppController extends ChangeNotifier {
   ReaderSettings _settings = const ReaderSettings();
   ChangeSourceSettings _changeSourceSettings = const ChangeSourceSettings();
   SourceCheckSettings _sourceCheckSettings = const SourceCheckSettings();
-  final _chapterLoads = <String, Future<Chapter>>{};
+  // A shelf ID/TOC may be reused after deletion or a round-trip source switch.
+  // Its old in-flight loads must neither be joined nor committed to the new book.
+  final _chapterBindings = <String, Object>{};
+  final _chapterLoads = <_ChapterLoadKey, Future<Chapter>>{};
   final _cacheClears = <String>{};
   bool _disposed = false;
 
@@ -88,6 +98,17 @@ class AppController extends ChangeNotifier {
   }
 
   List<Bookmark> get bookmarks => List.unmodifiable(_bookmarks);
+
+  /// Statistics count the same two local record types as the notes list,
+  /// without resolving every annotation against a potentially long chapter.
+  Iterable<DateTime> get noteDates sync* {
+    yield* _bookmarks.map((note) => note.createdAt);
+    final ids = _books.map((book) => book.id).toSet();
+    for (final mark in _readerMarks) {
+      if (ids.contains(mark.bookId)) yield mark.createdAt;
+    }
+  }
+
   List<ReadingActivity> get readingActivities =>
       List.unmodifiable(_readingActivities);
   ReaderSettings get settings => _settings;
@@ -190,10 +211,18 @@ class AppController extends ChangeNotifier {
   List<BookTextRule> textRules(String bookId) =>
       List<BookTextRule>.unmodifiable(_textRules[bookId] ?? const []);
 
-  int textRulesRevision(String bookId) => _textRulesRevisions[bookId] ?? 0;
+  /// 编辑规则仍可查看已保存的全部规则，阅读排版只使用本机启用的规则。
+  List<BookTextRule> effectiveTextRules(String bookId) =>
+      _settings.cleanText ? textRules(bookId) : const [];
 
-  String displayParagraph(String bookId, String raw) =>
-      BookTextRules.apply(raw, _textRules[bookId] ?? const []);
+  /// 净化关闭时布局来自原文，不可重用净化版的分页结果。
+  int textRulesRevision(String bookId) =>
+      _settings.cleanText ? _textRulesRevisions[bookId] ?? 0 : -1;
+
+  /// 仅改变显示结果，保留原始段落、标注锚点与已保存的本书规则。
+  String displayParagraph(String bookId, String raw) => _settings.cleanText
+      ? BookTextRules.apply(raw, _textRules[bookId] ?? const [])
+      : raw;
 
   Book? book(String id) {
     for (final item in _books) {
@@ -208,10 +237,25 @@ class AppController extends ChangeNotifier {
     return opened.isNotEmpty ? opened.first : _books.firstOrNull;
   }
 
-  Future<void> initialize() async {
-    await repository.initialize();
+  bool _needsLibraryChoice = false;
+  bool get needsLibraryChoice => _needsLibraryChoice;
+
+  Future<void> chooseInitialLibrary({required bool withExamples}) async {
+    if (!_needsLibraryChoice) return;
+    await repository.chooseInitialLibrary(
+      withExamples ? _catalog.take(3) : const <Book>[],
+    );
+    _books = await repository.books();
+    _needsLibraryChoice = false;
+    _notify();
+  }
+
+  Future<void> initialize({bool deferLibraryChoice = false}) async {
+    await repository.initialize(deferLibraryChoice: deferLibraryChoice);
+    _needsLibraryChoice = !await repository.hasLibraryChoice();
     _catalog = await loadSampleCatalog();
     _books = await repository.books();
+    _chapterBindings.clear();
     _shelfGroups = await repository.shelfGroups();
     final loadedRules = Map.of(await repository.allTextRules());
     _textRulesRevisions.updateAll((_, revision) => revision + 1);
@@ -230,15 +274,21 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
-  Future<Book> addBook(Book candidate) async {
+  /// Resolves a directory without adding the book or moving reading progress.
+  Future<Book> previewBook(Book candidate) async {
     final existing = book(candidate.id);
     if (existing != null) return existing;
-    var added = candidate;
     if (candidate.isRemote && candidate.chapters.isEmpty) {
-      final source = _source(candidate.sourceId!);
-      added = await engine.loadBook(source, candidate);
+      return engine.loadBook(_source(candidate.sourceId!), candidate);
     }
-    added = added.copyWith(addedAt: DateTime.now());
+    return candidate;
+  }
+
+  Future<Book> addBook(Book candidate) async {
+    final loaded = await previewBook(candidate);
+    final existing = book(loaded.id);
+    if (existing != null) return existing;
+    final added = loaded.copyWith(addedAt: DateTime.now());
     await repository.saveBook(added);
     _books = [..._books.where((book) => book.id != added.id), added];
     _notify();
@@ -247,6 +297,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> removeBook(String id) async {
     await repository.removeBook(id);
+    _chapterBindings.remove(id);
     _books = _books.where((book) => book.id != id).toList();
     _bookmarks = _bookmarks.where((note) => note.bookId != id).toList();
     _readerMarks = _readerMarks.where((mark) => mark.bookId != id).toList();
@@ -259,11 +310,26 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
-  Future<ShelfGroup> createShelfGroup(String name) async {
-    final group = await repository.createShelfGroup(name);
+  Future<ShelfGroup> createShelfGroup(
+    String name, {
+    Set<String> moveBooks = const {},
+  }) async {
+    final group = await repository.createShelfGroup(name, moveBooks: moveBooks);
     _shelfGroups = await repository.shelfGroups();
     _notify();
     return group;
+  }
+
+  Future<void> moveShelfBooks(Set<String> ids, {String? target}) async {
+    await repository.moveShelfBooks(ids, target: target);
+    _shelfGroups = await repository.shelfGroups();
+    _notify();
+  }
+
+  Future<void> shiftShelfGroup(String id, int step) async {
+    await repository.shiftShelfGroup(id, step);
+    _shelfGroups = await repository.shelfGroups();
+    _notify();
   }
 
   Future<void> renameShelfGroup(String id, String name) async {
@@ -360,6 +426,7 @@ class AppController extends ChangeNotifier {
       restoreSettings: restoreSettings,
     );
     _books = await repository.books();
+    _chapterBindings.clear();
     _shelfGroups = await repository.shelfGroups();
     final loadedRules = Map.of(await repository.allTextRules());
     _textRulesRevisions.updateAll((_, revision) => revision + 1);
@@ -491,8 +558,24 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  Object _chapterBinding(String bookId) =>
+      _chapterBindings.putIfAbsent(bookId, Object.new);
+
+  void _invalidateSourceReads(Set<String> changedIds) {
+    for (final item in _books) {
+      if (changedIds.contains(item.sourceId)) _chapterBindings.remove(item.id);
+    }
+  }
+
   String _chapterKey(Book current, int index) =>
       '${current.id}::${current.sourceId}::${current.chapters[index].id}';
+
+  _ChapterLoadKey _chapterLoadKey(Book current, int index) => (
+    _chapterBinding(current.id),
+    index,
+    current.chapters[index].id,
+    current.chapters[index].url,
+  );
 
   /// Returns cached text or a downloaded chapter after its cache write succeeds.
   /// Throws SourceException if the book/binding/TOC slot becomes stale; retry the
@@ -503,14 +586,14 @@ class AppController extends ChangeNotifier {
       throw const SourceException('这本书或章节已被移除。');
     }
     final chapter = current.chapters[index];
-    final key = _chapterKey(current, index);
-    if (_cacheClears.contains(key)) {
+    if (_cacheClears.contains(_chapterKey(current, index))) {
       throw const SourceException('章节缓存正在清理，请稍后重试阅读。');
     }
     if (chapter.isCached) return chapter;
     if (current.sourceId == null) throw const SourceException('本地章节没有正文。');
+    final key = _chapterLoadKey(current, index);
     if (_chapterLoads.containsKey(key)) return _chapterLoads[key]!;
-    final pending = _downloadChapter(current, index);
+    final pending = _downloadChapter(current, index, key);
     _chapterLoads[key] = pending;
     try {
       return await pending;
@@ -519,23 +602,76 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// Warms at most one neighboring chapter. A foreground read of that chapter
-  /// shares its download; failures here must not interrupt the active chapter.
-  Future<void> prefetchNextChapter(String bookId, int currentIndex) async {
-    final current = book(bookId);
-    final nextIndex = currentIndex + 1;
+  /// Warms at most ten TOC slots, not ten cache misses. Each read can be
+  /// shared with the foreground, which never waits for the rest of the window.
+  /// Cancellation stops queued work, not an already shared chapter request.
+  Future<void> prefetchReadingWindow(
+    String bookId,
+    int currentIndex, {
+    required bool Function() isActive,
+    void Function(String reason)? onNetworkBlocked,
+  }) async {
+    final initial = book(bookId);
     if (_disposed ||
-        current == null ||
-        !current.isRemote ||
+        !isActive() ||
+        initial == null ||
+        !initial.isRemote ||
         currentIndex < 0 ||
-        nextIndex >= current.chapters.length ||
-        current.chapters[nextIndex].isCached) {
+        currentIndex >= initial.chapters.length ||
+        !_sources.any(
+          (source) => source.id == initial.sourceId && source.enabled,
+        )) {
       return;
     }
-    try {
-      await chapter(bookId, nextIndex);
-    } catch (_) {
-      // An explicit read will retry and report any error through its own UI.
+    final binding = _chapterBinding(bookId);
+    final neighbors = _readingNeighbors(currentIndex, initial.chapters.length);
+    for (final index in neighbors.take(10)) {
+      if (_disposed || !isActive()) return;
+      final latest = book(bookId);
+      if (latest == null ||
+          _chapterBindings[bookId] != binding ||
+          latest.chapters.length != initial.chapters.length ||
+          latest.chapters[index].id != initial.chapters[index].id ||
+          latest.chapters[index].url != initial.chapters[index].url) {
+        return;
+      }
+      if (latest.chapters[index].isCached) continue;
+      if (_settings.wifiOnlyDownloads) {
+        final reason = await _downloadBlockReason();
+        if (_disposed || !isActive() || _chapterBindings[bookId] != binding) {
+          return;
+        }
+        if (reason != null) {
+          onNetworkBlocked?.call(reason);
+          return;
+        }
+      }
+      try {
+        await chapter(bookId, index);
+      } catch (_) {
+        // This slot remains available for explicit retry; warm the other slots.
+      }
+    }
+  }
+
+  // Query for each missing queued chapter, not once per book: the active route
+  // may change while the preceding chapter is in flight. Foreground reads never enter here.
+  Future<String?> _downloadBlockReason() async {
+    final wifi = await DownloadNetwork.activeWifi();
+    if (!_settings.wifiOnlyDownloads || wifi == true) return null;
+    return wifi == null
+        ? '无法确认当前网络为 Wi-Fi，已暂停预读和批量下载；仍可直接翻阅。'
+        : '当前不是可确认的 Wi-Fi 网络，已暂停预读和批量下载；仍可直接翻阅。';
+  }
+
+  static Iterable<int> _readingNeighbors(int current, int length) sync* {
+    if (current + 1 < length) yield current + 1;
+    if (current > 0) yield current - 1;
+    for (var i = current + 2; i < length; i++) {
+      yield i;
+    }
+    for (var i = current - 2; i >= 0; i--) {
+      yield i;
     }
   }
 
@@ -551,7 +687,7 @@ class AppController extends ChangeNotifier {
       for (var index = 0; index < current.chapters.length; index++)
         if (current.chapters[index].isCached &&
             !anchored.contains(index) &&
-            !_chapterLoads.containsKey(_chapterKey(current, index)) &&
+            !_chapterLoads.containsKey(_chapterLoadKey(current, index)) &&
             !_cacheClears.contains(_chapterKey(current, index)))
           index,
     ]);
@@ -646,24 +782,22 @@ class AppController extends ChangeNotifier {
         'range exceeds chapters',
       );
     }
-    final expectedIds = [
-      for (var offset = 0; offset < count; offset++)
-        initial.chapters[startIndex + offset].id,
-    ];
-    bool bindingChanged() {
+    final binding = _chapterBinding(bookId);
+    // Removal/re-add and source edits can preserve every visible identifier.
+    // Keep the original generation across awaits; only inspect the current slot.
+    Chapter requireBoundChapter(int index) {
       final latest = book(bookId);
-      if (latest == null ||
+      if (_disposed ||
+          _chapterBindings[bookId] != binding ||
+          latest == null ||
           latest.sourceId != initial.sourceId ||
           latest.url != initial.url ||
-          startIndex + count > latest.chapters.length) {
-        return true;
+          startIndex + count > latest.chapters.length ||
+          latest.chapters[index].id != initial.chapters[index].id ||
+          latest.chapters[index].url != initial.chapters[index].url) {
+        throw const SourceException('书籍来源或目录已变化，章节缓存已停止。');
       }
-      for (var offset = 0; offset < count; offset++) {
-        if (latest.chapters[startIndex + offset].id != expectedIds[offset]) {
-          return true;
-        }
-      }
-      return false;
+      return latest.chapters[index];
     }
 
     var stop = false;
@@ -675,26 +809,24 @@ class AppController extends ChangeNotifier {
     for (var offset = 0; offset < count; offset++) {
       if (abortTrigger != null) await Future<void>.value();
       if (stop) break;
-      if (bindingChanged()) {
-        throw const SourceException('书籍来源或目录已变化，章节缓存已停止。');
-      }
       final index = startIndex + offset;
-      if (book(bookId)!.chapters[index].isCached) {
+      if (requireBoundChapter(index).isCached) {
         skippedCached++;
       } else {
+        if (_settings.wifiOnlyDownloads) {
+          final reason = await _downloadBlockReason();
+          if (stop) break;
+          requireBoundChapter(index);
+          if (reason != null) throw SourceException(reason);
+        }
         try {
           await chapter(bookId, index);
           downloaded++;
         } catch (error) {
-          if (bindingChanged()) {
-            throw const SourceException('书籍来源或目录已变化，章节缓存已停止。');
-          }
           if (error is! SourceException && error is! FormatException) rethrow;
           failed.add(index);
         }
-      }
-      if (bindingChanged()) {
-        throw const SourceException('书籍来源或目录已变化，章节缓存已停止。');
+        requireBoundChapter(index);
       }
       completed++;
       onProgress?.call(completed, count);
@@ -709,29 +841,35 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  Future<Chapter> _downloadChapter(Book current, int index) async {
-    final expectedSourceId = current.sourceId!;
-    final expectedChapterId = current.chapters[index].id;
-    final loaded = await engine.loadChapter(
-      _source(expectedSourceId),
-      current.chapters[index],
-    );
+  Future<Chapter> _downloadChapter(
+    Book current,
+    int index,
+    _ChapterLoadKey key,
+  ) async {
+    final source = _source(current.sourceId!);
+    Book requireCurrentBinding() {
+      final latest = book(current.id);
+      if (_disposed ||
+          latest == null ||
+          index >= latest.chapters.length ||
+          _chapterLoadKey(latest, index) != key) {
+        throw const SourceException('书籍已移除或来源、章节已变化，请重新获取章节。');
+      }
+      return latest;
+    }
+
+    final loaded = await engine.loadChapter(source, current.chapters[index]);
+    requireCurrentBinding();
     final saved = await repository.cacheChapter(
       current.id,
       index,
       loaded,
-      expectedSourceId: expectedSourceId,
-      expectedChapterId: expectedChapterId,
+      expectedSourceId: source.id,
+      expectedChapterId: current.chapters[index].id,
     );
-    final latest = book(current.id);
-    if (!saved ||
-        latest == null ||
-        latest.sourceId != expectedSourceId ||
-        index >= latest.chapters.length ||
-        latest.chapters[index].id != expectedChapterId) {
-      // Reject the Future too: avoiding a stale cache write does not protect its caller.
-      throw const SourceException('书籍已移除或来源、章节已变化，请重新获取章节。');
-    }
+    if (!saved) throw const SourceException('书籍已移除或来源、章节已变化，请重新获取章节。');
+    // Reject the Future too: avoiding a stale cache write does not protect its caller.
+    final latest = requireCurrentBinding();
     _replace(latest.copyWith(chapters: [...latest.chapters]..[index] = loaded));
     return loaded;
   }
@@ -791,6 +929,7 @@ class AppController extends ChangeNotifier {
       selectedSourceIds: selectedSourceIds,
     );
     _sources = await repository.sources();
+    _invalidateSourceReads(result.sourceIds.toSet());
     _notify();
     return result;
   }
@@ -804,6 +943,7 @@ class AppController extends ChangeNotifier {
   Future<void> setSourceEnabled(BookSource source, bool value) async {
     if (!_sources.any((item) => item.id == source.id)) return;
     await repository.setSourceEnabled(source.id, value);
+    if (!value) _invalidateSourceReads({source.id});
     _sources = _sources
         .map((item) => item.id == source.id ? item.withEnabled(value) : item)
         .toList();
@@ -812,6 +952,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> deleteSource(String id) async {
     await repository.deleteSource(id);
+    _invalidateSourceReads({id});
     _sources = _sources.where((source) => source.id != id).toList();
     _notify();
   }
@@ -821,15 +962,20 @@ class AppController extends ChangeNotifier {
   /// [onProgress] 每完成一个书源回调一次，用于展示查询进度；[onResult] 同时
   /// 带回该批结果，让界面可以边搜索边显示，而不是等全部书源结束。异步的
   /// [onResult] 会被等待，以便受限的下游队列能够向书源搜索施加背压。
+  /// [sourceIds] is an allowlist at dispatch, not a result filter. An empty
+  /// allowlist makes no requests; null keeps the all-enabled-source default.
   Future<List<SourceSearchGroup>> searchSources(
     String keyword, {
+    Set<String>? sourceIds,
     int page = 1,
     Future<void>? abortTrigger,
     void Function(int processed, int total)? onProgress,
     FutureOr<void> Function(SourceSearchGroup group, int processed, int total)?
     onResult,
   }) => _sourceSearchScheduler.run(
-    _sources.where((source) => source.enabled),
+    _sources.where(
+      (source) => source.enabled && (sourceIds?.contains(source.id) ?? true),
+    ),
     (source) =>
         _search(source, keyword, page: page, abortTrigger: abortTrigger),
     abortTrigger: abortTrigger,
@@ -1203,6 +1349,7 @@ class AppController extends ChangeNotifier {
         chapterCount: loaded.chapters.length,
         mappedChapterIndex: mappedIndex,
         mappedChapterTitle: mappedChapter.title,
+        latestChapterTitle: loaded.chapters.last.title,
         wordCount: _chapterWordCount(chapter),
       );
       return info.isReadyForDisplay ? info : null;
@@ -1246,33 +1393,23 @@ class AppController extends ChangeNotifier {
   static bool _authorMatches(Book candidate, String authorKey) =>
       authorKey.isNotEmpty && _matchKey(candidate.author).contains(authorKey);
 
-  /// Orders candidates the way Legado's 换源列表 does.
-  ///
-  /// Author match always wins: a same-author source is the safer replacement.
-  /// When the word-count sort is on, richer content comes first — Legado sorts
-  /// by `chapterWordCount > 1000`, then the chapter number in the candidate's
-  /// summary, then the raw word count, and only then by configured source order
-  /// (`ChangeBookSourceComposeViewModel.kt`). Without it, source order decides.
+  /// Measured chapter length first, configured source order for ties.
   int _compareCandidates(
     ({Book book, bool authorMatch, int sourceOrder, int candidateOrder}) left,
     ({Book book, bool authorMatch, int sourceOrder, int candidateOrder}) right,
     Map<String, SourceCandidateInfo> infoById,
   ) {
-    final author = (right.authorMatch ? 1 : 0).compareTo(
-      left.authorMatch ? 1 : 0,
-    );
-    if (author != 0) return author;
     if (_changeSourceSettings.sortByWordCount) {
-      final leftInfo = infoById[left.book.id];
-      final rightInfo = infoById[right.book.id];
-      final words = (rightInfo?.wordCount ?? 0).compareTo(
-        leftInfo?.wordCount ?? 0,
+      final words = SourceCandidateInfo.compareWords(
+        infoById[left.book.id],
+        infoById[right.book.id],
       );
       if (words != 0) return words;
-      final chapters = (rightInfo?.chapterCount ?? 0).compareTo(
-        leftInfo?.chapterCount ?? 0,
+    } else {
+      final author = (right.authorMatch ? 1 : 0).compareTo(
+        left.authorMatch ? 1 : 0,
       );
-      if (chapters != 0) return chapters;
+      if (author != 0) return author;
     }
     final source = left.sourceOrder.compareTo(right.sourceOrder);
     if (source != 0) return source;
@@ -1343,6 +1480,7 @@ class AppController extends ChangeNotifier {
       expectedPosition: latest.position,
     );
 
+    _chapterBindings.remove(bookId);
     final mappedBookmarks = {for (final item in plan.bookmarks) item.id: item};
     _books = _books
         .map((item) => item.id == plan.book.id ? plan.book : item)
@@ -1543,6 +1681,7 @@ class AppController extends ChangeNotifier {
       await repository.deleteSource(before);
     }
     _sources = await repository.sources();
+    _invalidateSourceReads({before, source.id});
     _notify();
   }
 
@@ -1596,6 +1735,7 @@ class AppController extends ChangeNotifier {
     for (final id in removing) {
       await repository.deleteSource(id);
     }
+    _invalidateSourceReads(removing);
     _sources = _sources
         .where((source) => !removing.contains(source.id))
         .toList();
@@ -1677,7 +1817,7 @@ class AppController extends ChangeNotifier {
         _cacheClears.contains(_chapterKey(current, bookmark.chapterIndex))) {
       throw StateError('章节缓存正在清理，书签未保存。');
     }
-    await repository.saveBookmark(bookmark);
+    await repository.saveBookmark(bookmark, expectedBook: current);
     _bookmarks = [
       bookmark,
       ..._bookmarks.where((note) => note.id != bookmark.id),

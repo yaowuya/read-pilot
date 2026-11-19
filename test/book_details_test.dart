@@ -195,15 +195,18 @@ void main() {
     expect(controller.refreshed, isTrue);
   });
 
-  testWidgets('source switch sheet includes its drag handle on warm paper', (
-    tester,
-  ) async {
-    await pumpDetails(tester);
-    await pickFromMore(tester, 'book-change-source');
+  testWidgets(
+    'source switch sheet includes its drag handle on the white picker surface',
+    (tester) async {
+      await pumpDetails(tester);
+      await pickFromMore(tester, 'book-change-source');
 
-    final sheet = tester.widget<BottomSheet>(find.byType(BottomSheet));
-    expect(sheet.backgroundColor, const Color(0xFFF1EDE1));
-  });
+      final sheet = tester.widget<BottomSheet>(find.byType(BottomSheet));
+      expect(sheet.backgroundColor, Colors.white);
+      expect(sheet.showDragHandle, isFalse);
+      expect(find.byKey(const Key('source-switch-handle')), findsOneWidget);
+    },
+  );
 
   testWidgets('search results switch source before joining the shelf', (
     tester,

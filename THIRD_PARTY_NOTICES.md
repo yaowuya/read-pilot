@@ -8,6 +8,9 @@
 - Full license accompanies the font at `assets/fonts/OFL.txt`.
 - Bundled for offline Chinese rendering; no runtime font CDN is needed for the bundled character repertoire.
 
+- **Noto Serif SC Regular** — the default reading face, distributed unmodified under the [SIL Open Font License 1.1](assets/fonts/OFL-NotoSerifSC.txt). The same license is available under About in the app.
+- [Pinned upstream font](https://github.com/notofonts/noto-cjk/blob/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Serif/SubsetOTF/SC/NotoSerifSC-Regular.otf), packaged as [NotoSerifSC-Regular.otf](assets/fonts/NotoSerifSC-Regular.otf); SHA-256 `e8f396decc1f0963a016a989c3d8852e863d1350996f573860a80767c83a1cd3`.
+
 ## Framework and dependencies
 
 Flutter/Dart and pub dependencies retain their own licenses. Flutter's in-app license registry is available through the About screen. `pubspec.lock` pins the resolved packages.

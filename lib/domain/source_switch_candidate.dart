@@ -9,6 +9,7 @@ final class SourceCandidateInfo {
     this.chapterCount,
     this.mappedChapterIndex,
     this.mappedChapterTitle,
+    this.latestChapterTitle,
     this.wordCount,
     this.errorMessage,
   });
@@ -16,6 +17,7 @@ final class SourceCandidateInfo {
   final int? chapterCount;
   final int? mappedChapterIndex;
   final String? mappedChapterTitle;
+  final String? latestChapterTitle;
   final int? wordCount;
   final String? errorMessage;
 
@@ -29,11 +31,23 @@ final class SourceCandidateInfo {
       mappedChapterTitle != null &&
       wordCount != null;
 
+  /// Descending measured chapter length; a real empty chapter still precedes
+  /// an unknown count. Equal counts are resolved by configured source order.
+  static int compareWords(
+    SourceCandidateInfo? left,
+    SourceCandidateInfo? right,
+  ) {
+    final a = left?.wordCount, b = right?.wordCount;
+    if (a == null) return b == null ? 0 : 1;
+    return b == null ? -1 : b.compareTo(a);
+  }
+
   factory SourceCandidateInfo.fromJson(Map<String, dynamic> json) =>
       SourceCandidateInfo(
         chapterCount: (json['chapterCount'] as num?)?.toInt(),
         mappedChapterIndex: (json['mappedChapterIndex'] as num?)?.toInt(),
         mappedChapterTitle: json['mappedChapterTitle'] as String?,
+        latestChapterTitle: json['latestChapterTitle'] as String?,
         wordCount: (json['wordCount'] as num?)?.toInt(),
         errorMessage: json['errorMessage'] as String?,
       );
@@ -42,6 +56,7 @@ final class SourceCandidateInfo {
     if (chapterCount != null) 'chapterCount': chapterCount,
     if (mappedChapterIndex != null) 'mappedChapterIndex': mappedChapterIndex,
     if (mappedChapterTitle != null) 'mappedChapterTitle': mappedChapterTitle,
+    if (latestChapterTitle != null) 'latestChapterTitle': latestChapterTitle,
     if (wordCount != null) 'wordCount': wordCount,
     if (errorMessage != null) 'errorMessage': errorMessage,
   };

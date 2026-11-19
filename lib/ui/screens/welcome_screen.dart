@@ -1,133 +1,153 @@
-import 'dart:io';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../components/brand_mark.dart';
+import '../components/common.dart';
+import '../design_icons.dart';
 import '../theme.dart';
 
-/// 设计稿首次打开页。产品名用「阅读」，本地 flag 只显示一次。
-class WelcomeScreen extends StatelessWidget {
-  const WelcomeScreen({super.key, required this.onContinue});
+/// Both choices work offline. The library decision is stored with the books.
+class WelcomeScreen extends StatefulWidget {
+  const WelcomeScreen({super.key, required this.onChoose});
+  final Future<void> Function({required bool withExamples}) onChoose;
 
-  final VoidCallback onContinue;
+  @override
+  State<WelcomeScreen> createState() => _WelcomeScreenState();
+}
 
-  static const _flagName = 'welcome_seen_v1';
+class _WelcomeScreenState extends State<WelcomeScreen> {
+  bool _saving = false;
 
-  static Future<bool> shouldShow() async {
-    if (kIsWeb) {
-      // Web 没有稳定本地文件语义时，默认跳过，避免每次刷新都打断。
-      return false;
-    }
+  Future<void> _choose(bool examples) async {
+    if (_saving) return;
+    setState(() => _saving = true);
     try {
-      final dir = await getApplicationSupportDirectory();
-      return !File('${dir.path}/$_flagName').existsSync();
-    } catch (_) {
-      return false;
+      await widget.onChoose(withExamples: examples);
+    } catch (error) {
+      if (mounted) showMessage(context, errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
-  }
-
-  static Future<void> markSeen() async {
-    if (kIsWeb) return;
-    try {
-      final dir = await getApplicationSupportDirectory();
-      await File('${dir.path}/$_flagName').writeAsString('1');
-    } catch (_) {
-      // 写失败也不拦进入主页。
-    }
-  }
-
-  Future<void> _continue() async {
-    await markSeen();
-    onContinue();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(28, 48, 28, 32),
-          child: Column(
-            children: [
-              const Spacer(),
-              const BrandMark(size: 72),
-              const SizedBox(height: 28),
-              const Text(
-                '阅读',
-                style: TextStyle(
-                  fontSize: 36,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 8,
-                  color: AppColors.ink,
-                ),
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                '给生活留一页空白',
-                style: TextStyle(fontSize: 15, color: AppColors.muted),
-              ),
-              const SizedBox(height: 36),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                alignment: WrapAlignment.center,
-                children: const [
-                  _FeatureChip(icon: Icons.menu_book_outlined, label: '打开就能读'),
-                  _FeatureChip(icon: Icons.tune, label: '设置按需出现'),
-                  _FeatureChip(
-                    icon: Icons.auto_awesome_outlined,
-                    label: '助手围绕书',
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.white,
+    body: SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: CustomScrollView(
+            slivers: [
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(36, 42, 36, 18),
+                  child: Column(
+                    children: [
+                      const SizedBox(height: 35),
+                      const BrandMark(size: 121),
+                      const SizedBox(height: 27),
+                      Semantics(
+                        header: true,
+                        child: const Text(
+                          '阅读',
+                          style: TextStyle(
+                            fontFamily: 'NotoSerifSC',
+                            fontSize: 34,
+                            height: 1.3,
+                            fontWeight: FontWeight.w500,
+                            letterSpacing: 7,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      const Text(
+                        '在字里行间\n遇见更宽的世界',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 21,
+                          letterSpacing: 2,
+                          height: 1.8,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      const Text(
+                        '一个安静的阅读空间\n让每一次打开，都离书更近一点',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 2.1,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                      const SizedBox(height: 43),
+                      const Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 23,
+                        runSpacing: 8,
+                        children: [
+                          _Feature(DesignIcons.bookOpen, '自在阅读'),
+                          _Feature(DesignIcons.feather, '随手记录'),
+                          _Feature(DesignIcons.sparkles, '读懂更多'),
+                        ],
+                      ),
+                      const SizedBox(height: 24),
+                      const Spacer(),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          key: const Key('welcome-start'),
+                          onPressed: _saving ? null : () => _choose(false),
+                          child: const Text('开始阅读'),
+                        ),
+                      ),
+                      TextButton(
+                        key: const Key('welcome-skip'),
+                        onPressed: _saving ? null : () => _choose(true),
+                        child: const Text(
+                          '先体验一下',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        '不必先登录，从你喜欢的书开始。\n先体验将加入公版示例，也可以使用空书架。',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 10,
+                          height: 1.9,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              const Spacer(),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  key: const Key('welcome-start'),
-                  onPressed: _continue,
-                  child: const Text('开始阅读'),
                 ),
-              ),
-              TextButton(
-                key: const Key('welcome-skip'),
-                onPressed: _continue,
-                child: const Text('先体验'),
               ),
             ],
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
 }
 
-class _FeatureChip extends StatelessWidget {
-  const _FeatureChip({required this.icon, required this.label});
-
+class _Feature extends StatelessWidget {
+  const _Feature(this.icon, this.label);
   final IconData icon;
   final String label;
-
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.line),
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon, size: 14, color: const Color(0xFF8F9AAC)),
+      const SizedBox(width: 5),
+      Text(
+        label,
+        style: const TextStyle(fontSize: 10, color: Color(0xFF748092)),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: AppColors.blue),
-          const SizedBox(width: 6),
-          Text(label, style: const TextStyle(fontSize: 12)),
-        ],
-      ),
-    );
-  }
+    ],
+  );
 }

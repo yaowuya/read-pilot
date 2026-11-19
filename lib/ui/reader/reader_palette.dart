@@ -27,18 +27,18 @@ final class ReaderPalette {
   static const _paper = ReaderPalette._(
     label: '纸张',
     brightness: Brightness.light,
-    background: Color(0xFFF4EFDC),
-    ink: Color(0xFF34332F),
-    muted: Color(0xFF6E6B62),
+    background: Color(0xFFF6F3EC),
+    ink: Color(0xFF37342F),
+    muted: Color(0xFF858B96),
     errorBackground: Color(0xFFFFEDEA),
     errorInk: Color(0xFF831C1E),
   );
   static const _light = ReaderPalette._(
     label: '明亮',
     brightness: Brightness.light,
-    background: Color(0xFFFEFEFC),
-    ink: Color(0xFF34332F),
-    muted: Color(0xFF6E6B62),
+    background: Color(0xFFFFFFFF),
+    ink: Color(0xFF37342F),
+    muted: Color(0xFF858B96),
     errorBackground: Color(0xFFFFEDEA),
     errorInk: Color(0xFF831C1E),
   );
@@ -48,16 +48,16 @@ final class ReaderPalette {
     brightness: Brightness.dark,
     background: Color(0xFF202225),
     ink: Color(0xFFC3C0B8),
-    muted: Color(0xFF8B8D8F),
+    muted: Color(0xFF7C7D7D),
     errorBackground: Color(0xFF2C1A20),
     errorInk: Color(0xFFE5566F),
   );
   static const _sage = ReaderPalette._(
     label: '青苔',
     brightness: Brightness.light,
-    background: Color(0xFFEAF2E6),
-    ink: Color(0xFF29332A),
-    muted: Color(0xFF5E6C60),
+    background: Color(0xFFEDF1E9),
+    ink: Color(0xFF37342F),
+    muted: Color(0xFF858B96),
     errorBackground: Color(0xFFFDEBEC),
     errorInk: Color(0xFF8B1C25),
   );

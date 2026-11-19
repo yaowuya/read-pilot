@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 final class ReaderTextHighlight {
   const ReaderTextHighlight({required this.text, required this.color});
@@ -16,6 +17,7 @@ class ReaderParagraph extends StatelessWidget {
     this.isContinuation = false,
     this.indent,
     this.selectable = false,
+    this.selectOnHold = false,
     this.highlights = const [],
     this.onSelectionChanged,
   });
@@ -27,6 +29,7 @@ class ReaderParagraph extends StatelessWidget {
   /// 首行缩进开关。null 时由 [isContinuation] 推导：完整段落缩进两字，续段不缩进。
   final bool? indent;
   final bool selectable;
+  final bool selectOnHold;
   final List<ReaderTextHighlight> highlights;
   final ValueChanged<String?>? onSelectionChanged;
 
@@ -125,19 +128,95 @@ class ReaderParagraph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final indented = indent ?? !isContinuation;
+    // A chapter's flush first paragraph also ignores source indentation;
+    // continuation slices may legitimately begin with a space inside a line.
+    final visible = isContinuation ? text : withoutSourceIndent(text);
     final paragraph = Text.rich(
-      textSpan(text, style, indent: indented, highlights: highlights),
+      textSpan(visible, style, indent: indented, highlights: highlights),
       style: style,
       textAlign: TextAlign.justify,
       textScaler: TextScaler.noScaling,
-      semanticsLabel: indented ? withoutSourceIndent(text) : text,
+      semanticsLabel: visible,
     );
+    if (selectOnHold) {
+      return _HoldSelection(
+        text: visible,
+        indent: indented,
+        onSelectionChanged: onSelectionChanged,
+        child: paragraph,
+      );
+    }
     return selectable
         ? SelectionArea(
+            // The reader owns the four-action menu; keep the native handles.
+            contextMenuBuilder: (_, _) => const SizedBox.shrink(),
             onSelectionChanged: (content) =>
                 onSelectionChanged?.call(content?.plainText),
             child: paragraph,
           )
         : paragraph;
   }
+}
+
+/// SelectionArea also claims horizontal drags and can reveal a different page
+/// by focusing it. In a paged viewport only a *completed hold* may select;
+/// dragging after the hold extends that word within this measured fragment.
+class _HoldSelection extends StatefulWidget {
+  const _HoldSelection({
+    required this.text,
+    required this.indent,
+    required this.onSelectionChanged,
+    required this.child,
+  });
+  final String text;
+  final bool indent;
+  final ValueChanged<String?>? onSelectionChanged;
+  final Widget child;
+  @override
+  State<_HoldSelection> createState() => _HoldSelectionState();
+}
+
+class _HoldSelectionState extends State<_HoldSelection> {
+  final _paragraphKey = GlobalKey();
+  TextRange? _origin;
+
+  void _select(Offset position, {required bool start}) {
+    RenderParagraph? findText(RenderObject? object) {
+      if (object is RenderParagraph) return object;
+      RenderParagraph? result;
+      object?.visitChildren((child) => result ??= findText(child));
+      return result;
+    }
+
+    final paragraph = findText(
+      _paragraphKey.currentContext?.findRenderObject(),
+    );
+    if (paragraph == null || widget.text.isEmpty) return;
+    final caret = paragraph.getPositionForOffset(
+      paragraph.globalToLocal(position),
+    );
+    final word = paragraph.getWordBoundary(caret);
+    if (start) _origin = word;
+    final origin = _origin;
+    if (origin == null || !word.isValid) return;
+    // The first-line indent is a WidgetSpan: it occupies one text offset but
+    // is not part of the raw text (and must never enter a fingerprint).
+    final indent = widget.indent ? 1 : 0;
+    final left =
+        ((word.start < origin.start ? word.start : origin.start) - indent)
+            .clamp(0, widget.text.length);
+    final right = ((word.end > origin.end ? word.end : origin.end) - indent)
+        .clamp(left, widget.text.length);
+    widget.onSelectionChanged?.call(widget.text.substring(left, right));
+  }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onLongPressStart: (details) => _select(details.globalPosition, start: true),
+    onLongPressMoveUpdate: (details) =>
+        _select(details.globalPosition, start: false),
+    onLongPressEnd: (_) => _origin = null,
+    child: KeyedSubtree(key: _paragraphKey, child: widget.child),
+  );
 }

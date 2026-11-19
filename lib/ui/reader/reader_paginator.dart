@@ -102,6 +102,7 @@ abstract final class ReaderPaginator {
     var fragments = <ReaderPageFragment>[];
     var usedHeight = firstHeaderHeight;
     var showsHeader = true;
+    var firstParagraph = true;
 
     void finishPage() {
       if (fragments.isEmpty && !showsHeader) return;
@@ -139,8 +140,10 @@ abstract final class ReaderPaginator {
       paragraphIndex++
     ) {
       final paragraph = paragraphs[paragraphIndex];
-      if (ReaderParagraph.withoutSourceIndent(paragraph).isEmpty) continue;
-      // 每一段的开头都缩进两字，章节第一段与后文相同。
+      final visibleParagraph = ReaderParagraph.withoutSourceIndent(paragraph);
+      if (visibleParagraph.isEmpty) continue;
+      final indentStart = !firstParagraph;
+      firstParagraph = false;
       var offset = 0;
       while (offset < paragraph.length) {
         var available = maxHeight - usedHeight;
@@ -150,12 +153,14 @@ abstract final class ReaderPaginator {
         }
 
         final remaining = paragraph.substring(offset);
+        final visible = offset == 0 ? visibleParagraph : remaining;
+        final indent = offset == 0 && indentStart;
         final remainingHeight = _measure(
-          remaining,
+          visible,
           bodyStyle,
           maxWidth,
           textDirection,
-          indent: offset == 0,
+          indent: indent,
         );
         if (remainingHeight <= available + 0.01) {
           final spacing = math.min(
@@ -167,7 +172,7 @@ abstract final class ReaderPaginator {
               paragraphIndex: paragraphIndex,
               text: remaining,
               isContinuation: offset > 0,
-              indent: offset == 0,
+              indent: indent,
               endsParagraph: true,
               trailingSpacing: math.max(0, spacing),
             ),
@@ -178,14 +183,19 @@ abstract final class ReaderPaginator {
           continue;
         }
 
-        final end = _largestFittingEnd(
-          paragraph,
-          offset,
+        // The painter sees display text; offsets/anchors still refer to the
+        // entire source, including any original leading spaces.
+        final fitted = _largestFittingEnd(
+          visible,
           available,
           bodyStyle,
           maxWidth,
           textDirection,
+          indent,
         );
+        final end = fitted == 0
+            ? offset
+            : offset + remaining.length - visible.length + fitted;
         if (end <= offset) {
           if (fragments.isNotEmpty || showsHeader) {
             finishPage();
@@ -199,17 +209,17 @@ abstract final class ReaderPaginator {
             paragraphIndex: paragraphIndex,
             text: text,
             isContinuation: offset > 0,
-            indent: offset == 0,
+            indent: indent,
             endsParagraph: false,
             trailingSpacing: 0,
           ),
         );
         usedHeight += _measure(
-          text,
+          visible.substring(0, fitted),
           bodyStyle,
           maxWidth,
           textDirection,
-          indent: offset == 0,
+          indent: indent,
         );
         offset = end;
         finishPage();
@@ -222,38 +232,28 @@ abstract final class ReaderPaginator {
 
   static int _largestFittingEnd(
     String text,
-    int start,
     double availableHeight,
     TextStyle style,
     double width,
     TextDirection direction,
+    bool indent,
   ) {
-    final remaining = text.substring(start);
-    final indent = start == 0;
-    final removedIndent = indent
-        ? remaining.length -
-              ReaderParagraph.withoutSourceIndent(remaining).length
-        : 0;
     final painter = ReaderParagraph.layout(
-      text: remaining,
+      text: text,
       style: style,
       width: width,
       direction: direction,
       indent: indent,
     );
-    var best = start;
+    var best = 0;
     for (final line in painter.computeLineMetrics()) {
       if (line.baseline + line.descent > availableHeight + 0.01) break;
       final position = painter.getPositionForOffset(
         Offset(line.left + line.width / 2, line.baseline),
       );
-      // TextPainter counts the indent placeholder, but not source indentation.
-      final end =
-          start +
-          painter.getLineBoundary(position).end +
-          removedIndent -
-          (indent ? 1 : 0);
-      best = end.clamp(start, text.length);
+      // The optional indent placeholder is not part of the source text.
+      final end = painter.getLineBoundary(position).end - (indent ? 1 : 0);
+      best = end.clamp(0, text.length);
     }
     painter.dispose();
     return best;

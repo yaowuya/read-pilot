@@ -19,11 +19,15 @@ class LocalBackupPanel extends StatefulWidget {
     required this.controller,
     this.pickFile,
     this.saveFile,
+    this.syncOptions,
   });
 
   final AppController controller;
   final BackupFilePicker? pickFile;
   final BackupFileSaver? saveFile;
+
+  /// 完整备份页在本机导出卡与独立的「恢复」入口之间展示本机同步偏好。
+  final Widget? syncOptions;
 
   @override
   State<LocalBackupPanel> createState() => _LocalBackupPanelState();
@@ -33,6 +37,17 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
   bool _busy = false;
   String? _error;
   String? _message;
+  late var _initialOptions = widget.controller.repository.localBackupOptions();
+
+  Future<void> _recordExport(AppController controller, String message) async {
+    try {
+      await controller.repository.recordBackupExportRequest();
+      if (mounted) _initialOptions = controller.repository.localBackupOptions();
+    } catch (_) {
+      message += ' 本机未能记录本次导出时间。';
+    }
+    if (mounted) setState(() => _message = message);
+  }
 
   static Future<Uint8List?> _pickFile() async {
     final result = await FilePicker.platform.pickFiles(
@@ -95,12 +110,13 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
           .toIso8601String()
           .substring(0, 10)
           .replaceAll('-', '');
+      final controller = widget.controller;
       final saved = await (widget.saveFile ?? _saveFile)(
         bytes,
         'read-pilot-local-$date.json',
       );
-      if (mounted && saved) {
-        setState(() => _message = '已发起备份保存；请确认文件实际存在，并妥善保管未加密的文件。');
+      if (saved) {
+        await _recordExport(controller, '已发起备份保存；请确认文件实际存在，并妥善保管未加密的文件。');
       }
     } catch (error) {
       if (mounted) setState(() => _error = errorMessage(error));
@@ -127,12 +143,13 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
           .toIso8601String()
           .substring(0, 10)
           .replaceAll('-', '');
+      final controller = widget.controller;
       final saved = await (widget.saveFile ?? _saveFile)(
         bytes,
         'read-pilot-local-$date.encrypted.json',
       );
-      if (mounted && saved) {
-        setState(() => _message = '已发起加密备份保存；密码不会被保存，遗失后无法恢复文件。');
+      if (saved) {
+        await _recordExport(controller, '已发起加密备份保存；密码不会被保存，遗失后无法恢复文件。');
       }
     } catch (error) {
       if (mounted) setState(() => _error = errorMessage(error));
@@ -238,54 +255,92 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
     }
   }
 
+  Widget _encryptedOption() => _BackupOption(
+    key: const Key('backup-export-encrypted'),
+    icon: Icons.lock_outline,
+    title: '导出加密备份',
+    description: '使用仅你知晓的密码加密本机文件。',
+    onTap: _busy ? null : _exportEncrypted,
+  );
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Row(
-        children: [
-          const Expanded(
-            child: Text(
-              '本机备份',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          border: Border.all(color: AppColors.line),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '本机备份',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                  ),
+                ),
+                TextButton(
+                  key: const Key('backup-export'),
+                  onPressed: _busy ? null : _export,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    foregroundColor: const Color(0xFF6D94CA),
+                    backgroundColor: const Color(0xFFEFF5FE),
+                    textStyle: const TextStyle(
+                      fontFamily: 'NotoSansSC',
+                      fontSize: 11,
+                    ),
+                  ),
+                  child: const Text('立即备份'),
+                ),
+              ],
             ),
-          ),
-          TextButton(
-            key: const Key('backup-export'),
-            onPressed: _busy ? null : _export,
-            style: TextButton.styleFrom(
-              minimumSize: const Size(0, 34),
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              foregroundColor: const Color(0xFF6D94CA),
-              backgroundColor: const Color(0xFFEFF5FE),
-              textStyle: const TextStyle(fontSize: 11),
+            const SizedBox(height: 6),
+            FutureBuilder(
+              future: _initialOptions,
+              builder: (context, snapshot) {
+                final time = snapshot.data?.lastExportRequest?.toLocal();
+                final status = time != null
+                    ? '最近发起导出：${time.toString().substring(0, 16)}'
+                    : snapshot.hasError
+                    ? '暂时无法读取导出记录'
+                    : snapshot.hasData
+                    ? '尚未导出备份'
+                    : '正在读取导出记录…';
+                return Text(
+                  _message ?? status,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.muted,
+                    height: 1.8,
+                  ),
+                );
+              },
             ),
-            child: const Text('立即备份'),
-          ),
-        ],
-      ),
-      const SizedBox(height: 6),
-      Text(
-        _message ?? '尚未导出备份',
-        style: const TextStyle(
-          fontSize: 11,
-          color: Color(0xFFA2ADBC),
-          height: 1.8,
+            const SizedBox(height: 4),
+            const Text(
+              '包含本地书籍正文、进度、笔记、分组、显示规则与阅读排版；不包含网络书籍、书源或凭据。',
+              style: TextStyle(
+                fontSize: 11,
+                color: Color(0xFFA2ADBC),
+                height: 1.8,
+              ),
+            ),
+            if (widget.syncOptions == null) ...[
+              const SizedBox(height: 10),
+              _encryptedOption(),
+            ],
+          ],
         ),
       ),
-      const SizedBox(height: 4),
-      const Text(
-        '包含书架、进度、笔记、书源和阅读设置；不包含网络书籍、书源凭据或远程缓存。',
-        style: TextStyle(fontSize: 11, color: Color(0xFFA2ADBC), height: 1.8),
-      ),
-      const SizedBox(height: 10),
-      _BackupOption(
-        key: const Key('backup-export-encrypted'),
-        icon: Icons.lock_outline,
-        title: '导出加密备份',
-        description: '给备份加一道本机密码，只有你能打开。',
-        onTap: _busy ? null : _exportEncrypted,
-      ),
+      const SizedBox(height: 12),
+      ?widget.syncOptions,
       _BackupOption(
         key: const Key('backup-import'),
         icon: Icons.archive_outlined,
@@ -293,6 +348,7 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
         description: '先预览新增与跳过的数量，再决定是否恢复。',
         onTap: _busy ? null : _import,
       ),
+      if (widget.syncOptions != null) _encryptedOption(),
       if (_error != null)
         Padding(
           padding: const EdgeInsets.only(top: 12),

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../application/app_controller.dart';
 import '../../domain/book.dart';
 import '../../domain/reading_activity.dart';
+import '../../domain/reading_statistics.dart';
+import '../design_icons.dart';
 import '../components/book_cover.dart';
 import '../components/common.dart';
 import '../components/design.dart';
@@ -15,10 +17,12 @@ class ReadingHistoryScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpen,
+    this.onResume,
   });
 
   final AppController controller;
   final ValueChanged<ReadingActivity> onOpen;
+  final ValueChanged<Book>? onResume;
 
   @override
   State<ReadingHistoryScreen> createState() => _ReadingHistoryScreenState();
@@ -28,9 +32,6 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
   ReadingActivityKind? _kind;
   String? _bookId;
   bool _lastWeek = false;
-
-  /// 同一次阅读里两次记录之间最多算半小时，避免把整夜的空档当成长阅读。
-  static const _sessionCap = Duration(minutes: 30);
 
   static const _weekdays = ['一', '二', '三', '四', '五', '六', '日'];
 
@@ -46,17 +47,10 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
     return '${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
   }
 
-  DateTime get _weekStart {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    return today.subtract(Duration(days: today.weekday - 1));
-  }
-
+  DateTime get _weekStart => ReadingStatistics.weekOf(DateTime.now());
   DateTime get _rangeStart =>
-      _lastWeek ? _weekStart.subtract(const Duration(days: 7)) : _weekStart;
-
-  DateTime get _rangeEnd =>
-      _lastWeek ? _weekStart : _weekStart.add(const Duration(days: 7));
+      ReadingStatistics.dayAfter(_weekStart, _lastWeek ? -7 : 0);
+  DateTime get _rangeEnd => ReadingStatistics.dayAfter(_rangeStart, 7);
 
   List<ReadingActivity> _inRange(List<ReadingActivity> activities) => [
     for (final activity in activities)
@@ -65,34 +59,15 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
         activity,
   ];
 
-  /// 阅读时长按相邻两条记录之间的间隔累加，单段超过 [_sessionCap] 就不计入。
-  Duration _sessionDuration(List<ReadingActivity> activities) {
-    if (activities.length < 2) return Duration.zero;
-    final times = [for (final a in activities) a.occurredAt.toLocal()]..sort();
-    var total = Duration.zero;
-    for (var i = 1; i < times.length; i++) {
-      final gap = times[i].difference(times[i - 1]);
-      if (gap > Duration.zero && gap <= _sessionCap) total += gap;
-    }
-    return total;
-  }
-
-  /// 七天柱状图：每天按同样的间隔口径估算的分钟数。
-  List<int> _dailyMinutes(List<ReadingActivity> activities) {
-    final values = List<int>.filled(7, 0);
-    for (var day = 0; day < 7; day++) {
-      final start = _rangeStart.add(Duration(days: day));
-      final end = start.add(const Duration(days: 1));
-      final dayActivities = [
-        for (final a in activities)
-          if (!a.occurredAt.toLocal().isBefore(start) &&
-              a.occurredAt.toLocal().isBefore(end))
-            a,
-      ];
-      values[day] = _sessionDuration(dayActivities).inMinutes;
-    }
-    return values;
-  }
+  List<int> _dailyMinutes(ReadingStatistics stats) => [
+    for (var i = 0; i < 7; i++)
+      stats
+          .duration(
+            from: ReadingStatistics.dayAfter(_rangeStart, i),
+            until: ReadingStatistics.dayAfter(_rangeStart, i + 1),
+          )
+          .inMinutes,
+  ];
 
   int _dayCount(List<ReadingActivity> activities) => {
     for (final a in activities)
@@ -142,7 +117,7 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
             icon: Icons.delete_sweep_outlined,
             selected: false,
             onPressed: widget.controller.readingActivities.isEmpty
-                ? () {}
+                ? null
                 : () => _clear(context),
           ),
         ),
@@ -152,15 +127,7 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
       animation: widget.controller,
       builder: (context, _) {
         final activities = widget.controller.readingActivities;
-        if (activities.isEmpty) {
-          return const Padding(
-            padding: EdgeInsets.all(24),
-            child: EmptyState(
-              title: '每一次翻页，都在这里',
-              description: '打开章节、切换章节或读完一本书后，会在当前设备留下最近的阅读足迹。',
-            ),
-          );
-        }
+        final stats = ReadingStatistics(activities);
         final books = <String, String>{
           for (final activity in activities)
             if (activity.bookId.isNotEmpty) activity.bookId: activity.bookTitle,
@@ -172,17 +139,25 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 800),
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+              padding: const EdgeInsets.fromLTRB(25, 0, 25, 28),
               children: [
                 _weekSwitch(),
-                _statHero(inRange),
-                _barChart(_dailyMinutes(inRange)),
+                _statHero(stats.duration(from: _rangeStart, until: _rangeEnd)),
+                _barChart(_dailyMinutes(stats)),
                 _statsGrid(inRange),
                 _goal(),
                 _recentSection(),
                 const SectionLabel('阅读足迹'),
-                _filterRow(books),
-                if (filtered.isEmpty)
+                if (activities.isNotEmpty) _filterRow(books),
+                if (activities.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 20),
+                    child: Text(
+                      '打开或切换章节后，会在当前设备留下阅读足迹。',
+                      style: TextStyle(color: AppColors.muted, fontSize: 12),
+                    ),
+                  )
+                else if (filtered.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 28),
                     child: EmptyState(
@@ -244,55 +219,63 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
     ),
   );
 
-  Widget _statHero(List<ReadingActivity> inRange) {
-    final duration = _sessionDuration(inRange);
+  Widget _statHero(Duration duration) {
     final hours = duration.inMinutes ~/ 60;
     final minutes = duration.inMinutes % 60;
-    return Column(
-      children: [
-        Text(
-          _lastWeek ? '上周阅读时长' : '本周阅读时长',
-          style: const TextStyle(fontSize: 12, color: AppColors.muted),
-        ),
-        const SizedBox(height: 10),
-        Text.rich(
-          key: const Key('history-stat-duration'),
-          TextSpan(
-            children: [
-              TextSpan(
-                text: '$hours',
-                style: const TextStyle(
-                  fontSize: 34,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.ink,
-                ),
-              ),
-              const TextSpan(
-                text: '小时',
-                style: TextStyle(fontSize: 12, color: AppColors.muted),
-              ),
-              TextSpan(
-                text: '$minutes',
-                style: const TextStyle(
-                  fontSize: 34,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.ink,
-                ),
-              ),
-              const TextSpan(
-                text: '分钟',
-                style: TextStyle(fontSize: 12, color: AppColors.muted),
-              ),
-            ],
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 20, 0, 16),
+      child: Column(
+        children: [
+          Text(
+            _lastWeek ? '上周阅读时长' : '本周阅读时长',
+            style: const TextStyle(
+              fontSize: 12,
+              height: 1.3,
+              color: AppColors.muted,
+            ),
           ),
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          '慢慢读，也在慢慢积累',
-          style: TextStyle(fontSize: 11, color: Color(0xFFA0A7B1)),
-        ),
-      ],
+          const SizedBox(height: 15),
+          Text.rich(
+            key: const Key('history-stat-duration'),
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: '$hours',
+                  style: const TextStyle(
+                    fontSize: 42,
+                    height: 1.2,
+                    fontWeight: FontWeight.w400,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const TextSpan(
+                  text: ' 小时 ',
+                  style: TextStyle(fontSize: 14, color: AppColors.muted),
+                ),
+                TextSpan(
+                  text: '$minutes',
+                  style: const TextStyle(
+                    fontSize: 42,
+                    height: 1.2,
+                    fontWeight: FontWeight.w400,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const TextSpan(
+                  text: ' 分钟 ',
+                  style: TextStyle(fontSize: 14, color: AppColors.muted),
+                ),
+              ],
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 15),
+          const Text(
+            '慢慢读，也在慢慢积累',
+            style: TextStyle(fontSize: 11, color: Color(0xFF768879)),
+          ),
+        ],
+      ),
     );
   }
 
@@ -303,9 +286,14 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
     );
     return Container(
       key: const Key('history-chart'),
-      height: 168,
-      margin: const EdgeInsets.only(top: 24),
+      height:
+          139 +
+          (MediaQuery.textScalerOf(context).scale(10) - 10).clamp(0, 80) * 4,
+      margin: const EdgeInsets.only(top: 26),
       padding: const EdgeInsets.symmetric(horizontal: 4),
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: AppColors.line)),
+      ),
       alignment: Alignment.bottomCenter,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -327,12 +315,15 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                     const SizedBox(height: 6),
                     Container(
                       key: Key('history-bar-$index'),
-                      height: peak == 0 ? 4 : 8 + 96 * values[index] / peak,
+                      width: 17,
+                      height: peak == 0 ? 1 : 1 + 89 * values[index] / peak,
                       decoration: BoxDecoration(
-                        color: index == 6
+                        color: !_lastWeek && index == DateTime.now().weekday - 1
                             ? const Color(0xFF6C96D4)
-                            : const Color(0xFFDCE3EC),
-                        borderRadius: BorderRadius.circular(4),
+                            : const Color(0xFFE6EDF8),
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(3),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -353,19 +344,15 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
   }
 
   Widget _statsGrid(List<ReadingActivity> inRange) {
-    final notes = widget.controller.bookmarks
+    final notes = widget.controller.noteDates
         .where(
           (note) =>
-              !note.createdAt.toLocal().isBefore(_rangeStart) &&
-              note.createdAt.toLocal().isBefore(_rangeEnd),
+              !note.toLocal().isBefore(_rangeStart) &&
+              note.toLocal().isBefore(_rangeEnd),
         )
         .length;
     return Container(
-      margin: const EdgeInsets.only(top: 22),
-      padding: const EdgeInsets.symmetric(vertical: 18),
-      decoration: const BoxDecoration(
-        border: Border.symmetric(horizontal: BorderSide(color: AppColors.line)),
-      ),
+      margin: const EdgeInsets.only(top: 23, bottom: 31),
       child: Row(
         children: [
           _statCell(
@@ -397,9 +384,10 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                   TextSpan(
                     text: value,
                     style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.ink,
+                      fontSize: 23,
+                      height: 1.2,
+                      fontWeight: FontWeight.w400,
+                      color: Color(0xFF3B4656),
                     ),
                   ),
                   TextSpan(
@@ -415,35 +403,47 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
             const SizedBox(height: 6),
             Text(
               label,
-              style: const TextStyle(fontSize: 10, color: Color(0xFF929AA5)),
+              style: const TextStyle(
+                fontSize: 10,
+                height: 1.2,
+                color: Color(0xFF929AA5),
+              ),
             ),
           ],
         ),
       );
 
   Widget _goal() => Container(
-    margin: const EdgeInsets.only(top: 20),
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    padding: const EdgeInsets.all(18),
     decoration: BoxDecoration(
-      color: AppColors.paper,
+      color: const Color(0xFFF5F8FC),
       borderRadius: BorderRadius.circular(AppRadii.card),
     ),
     child: Row(
       children: [
-        const Icon(Icons.eco_outlined, size: 18, color: AppColors.green),
-        const SizedBox(width: 10),
+        const Icon(DesignIcons.leaf, size: 30, color: Color(0xFF83A5D4)),
+        const SizedBox(width: 15),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: const [
               Text(
                 '不着急，一页也是进步',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.2,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF5C7595),
+                ),
               ),
-              SizedBox(height: 4),
+              SizedBox(height: 7),
               Text(
                 '让阅读成为生活里自然的一部分',
-                style: TextStyle(fontSize: 11, color: AppColors.muted),
+                style: TextStyle(
+                  fontSize: 10,
+                  height: 1.2,
+                  color: AppColors.muted,
+                ),
               ),
             ],
           ),
@@ -466,52 +466,88 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SectionLabel('最近在读'),
+        const SizedBox(height: 27),
+        Semantics(
+          header: true,
+          child: const Text(
+            '最近在读',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+          ),
+        ),
+        const SizedBox(height: 18),
         for (final book in recent.take(2)) _recentRow(book),
       ],
     );
   }
 
-  // 最近在读只作展示：这一页负责回看记录，打开书走下面的足迹行。
-  Widget _recentRow(Book book) => Padding(
-    key: Key('history-recent-book-${book.id}'),
-    padding: const EdgeInsets.symmetric(vertical: 10),
-    child: Row(
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(5),
-          child: BookCover(
-            book: book,
-            imageLoader: widget.controller.loadBookCover,
-            width: 42,
-            height: 58,
+  Widget _recentRow(Book book) => InkWell(
+    onTap: widget.onResume == null ? null : () => widget.onResume!(book),
+    child: Padding(
+      key: Key('history-recent-book-${book.id}'),
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(5),
+            child: BookCover(
+              book: book,
+              imageLoader: widget.controller.loadBookCover,
+              width: 53,
+              height: 77,
+            ),
           ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                book.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
+          const SizedBox(width: 15),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  book.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 5),
-              Text(
-                '${book.progressLabel} · 阅读中',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11, color: AppColors.muted),
-              ),
-            ],
+                const SizedBox(height: 5),
+                Text(
+                  book.author,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11, color: AppColors.muted),
+                ),
+                const SizedBox(height: 6),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF4F5F7),
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      book.finished ? '已读完' : '阅读中',
+                      style: const TextStyle(
+                        fontSize: 9,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
+          if (widget.onResume != null)
+            const Icon(
+              DesignIcons.chevronRight,
+              size: 16,
+              color: AppColors.muted,
+            ),
+        ],
+      ),
     ),
   );
 
@@ -597,7 +633,11 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                   '${activity.chapterTitle} · ${_kindLabel(activity.kind)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    height: 1.3,
+                    color: AppColors.muted,
+                  ),
                 ),
               ],
             ),

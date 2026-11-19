@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../../application/local_reading_notes.dart';
+import '../../services/note_export.dart';
 
 import '../../application/app_controller.dart';
 import '../../domain/book.dart';
@@ -22,14 +23,17 @@ const _actionInk = Color(0xFF9EA9BA);
 /// 读书笔记：按设计稿把书签与想法排成一路发丝线分隔的引文卡。
 ///
 /// 搜索只过滤本机已有的笔记（书名、划线、想法三处任一命中），不发网络请求；
-/// 从阅读器进入时带 [bookId]，仅看这一本书。导出生成本机纯文本并复制到剪贴板。
+/// 从阅读器进入时带 [bookId]，仅看这一本书。导出当前列表为 UTF-8 纯文本文件。
 class NotesScreen extends StatefulWidget {
   const NotesScreen({
     super.key,
     required this.controller,
     required this.onOpen,
     this.bookId,
+    this.saveFile,
   });
+
+  final NoteFileSaver? saveFile;
 
   final AppController controller;
   final String? bookId;
@@ -49,19 +53,10 @@ class _NotesScreenState extends State<NotesScreen> {
     super.dispose();
   }
 
-  List<Bookmark> get _notes {
-    final keyword = _keyword.trim().toLowerCase();
-    return [
-      for (final note in widget.controller.bookmarks)
-        if (widget.bookId == null || note.bookId == widget.bookId)
-          if (keyword.isEmpty || _matches(note, keyword)) note,
-    ];
-  }
-
-  bool _matches(Bookmark note, String keyword) {
-    final title = widget.controller.book(note.bookId)?.title ?? '';
-    return '$title${note.quote}${note.note}'.toLowerCase().contains(keyword);
-  }
+  List<LocalNoteEntry> get _notes => localReadingNotes(
+    widget.controller,
+    bookId: widget.bookId,
+  ).where((entry) => entry.matches(_keyword)).toList();
 
   /// 设计稿用「今天 10:24 / 昨天 21:16」，更早的只留日期。
   String _dateLabel(DateTime value) {
@@ -78,22 +73,13 @@ class _NotesScreenState extends State<NotesScreen> {
     return '${local.year}年${local.month}月${local.day}日';
   }
 
-  String _chapterLabel(Bookmark note, Book? book) {
-    final index = note.chapterIndex;
-    if (book != null && index >= 0 && index < book.chapters.length) {
-      final title = book.chapters[index].title.trim();
-      if (title.isNotEmpty) return title;
-    }
-    return '第 ${index + 1} 章';
-  }
-
-  Future<void> _delete(Bookmark note) async {
+  Future<void> _delete(LocalNoteEntry entry) async {
     if (!await confirmRemoval(context, '删除这条笔记？', '这条划线与想法将从本机移除，不影响书籍正文。')) {
       return;
     }
     if (!mounted) return;
     try {
-      await widget.controller.deleteBookmark(note.id);
+      await entry.delete(widget.controller);
     } catch (error) {
       if (mounted) showMessage(context, errorMessage(error));
     }
@@ -113,27 +99,14 @@ class _NotesScreenState extends State<NotesScreen> {
             icon: DesignIcons.share,
             tooltip: '导出笔记',
             onPressed: () async {
-              final notes = _notes;
-              if (notes.isEmpty) {
-                showMessage(context, '还没有可导出的笔记。');
-                return;
-              }
-              final buffer = StringBuffer('读书笔记\n\n');
-              for (final note in notes) {
-                final book = widget.controller.book(note.bookId);
-                buffer.writeln('《${book?.title ?? note.bookId}》');
-                buffer.writeln(_chapterLabel(note, book));
-                if (note.quote.trim().isNotEmpty) {
-                  buffer.writeln('> ${note.quote.trim()}');
-                }
-                if (note.note.trim().isNotEmpty) {
-                  buffer.writeln(note.note.trim());
-                }
-                buffer.writeln();
-              }
-              await Clipboard.setData(ClipboardData(text: buffer.toString()));
-              if (context.mounted) {
-                showMessage(context, '已复制 ${notes.length} 条笔记到剪贴板。');
+              try {
+                final message = await exportNotesText(
+                  _notes,
+                  save: widget.saveFile,
+                );
+                if (context.mounted) showMessage(context, message);
+              } catch (_) {
+                if (context.mounted) showMessage(context, '导出失败，请检查目标位置并重试。');
               }
             },
           ),
@@ -164,7 +137,9 @@ class _NotesScreenState extends State<NotesScreen> {
                 EmptyBlock(
                   icon: DesignIcons.notebookPen,
                   title: _keyword.trim().isEmpty ? '写下第一条想法' : '没有找到相关笔记',
-                  description: '阅读时，选中一句话\n就可以开始记录',
+                  description: _keyword.trim().isEmpty
+                      ? '阅读时，选中一句话\n就可以开始记录'
+                      : '试试其他书名、章节或摘录中的字词。',
                 )
               else
                 for (final note in notes) _noteCard(note),
@@ -175,7 +150,8 @@ class _NotesScreenState extends State<NotesScreen> {
     ),
   );
 
-  Widget _noteCard(Bookmark note) {
+  Widget _noteCard(LocalNoteEntry entry) {
+    final note = entry.note;
     final book = widget.controller.book(note.bookId);
     return Container(
       key: Key('note-card-${note.id}'),
@@ -239,7 +215,7 @@ class _NotesScreenState extends State<NotesScreen> {
                   alignment: Alignment.centerLeft,
                   child: InkWell(
                     key: Key('note-jump-${note.id}'),
-                    onTap: book == null ? null : () => widget.onOpen(note),
+                    onTap: entry.canLocate ? () => widget.onOpen(note) : null,
                     borderRadius: BorderRadius.circular(6),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 5),
@@ -248,7 +224,7 @@ class _NotesScreenState extends State<NotesScreen> {
                         children: [
                           Flexible(
                             child: Text(
-                              _chapterLabel(note, book),
+                              entry.chapterTitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -272,7 +248,7 @@ class _NotesScreenState extends State<NotesScreen> {
               IconButton(
                 key: Key('note-delete-${note.id}'),
                 tooltip: '删除这条笔记',
-                onPressed: () => _delete(note),
+                onPressed: () => _delete(entry),
                 iconSize: 15,
                 color: _actionInk,
                 padding: const EdgeInsets.all(5),

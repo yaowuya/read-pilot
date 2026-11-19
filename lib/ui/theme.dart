@@ -65,7 +65,8 @@ ThemeData appTheme() => ThemeData(
     seedColor: AppColors.blue,
     surface: Colors.white,
   ).copyWith(primary: AppColors.blue, onPrimary: Colors.white),
-  scaffoldBackgroundColor: AppColors.background,
+  // The grey draft canvas surrounds the phone; its actual pages are white.
+  scaffoldBackgroundColor: Colors.white,
   textTheme: const TextTheme(
     headlineLarge: TextStyle(
       fontSize: 28,
@@ -172,6 +173,9 @@ ThemeData appTheme() => ThemeData(
   bottomSheetTheme: const BottomSheetThemeData(
     backgroundColor: Colors.white,
     surfaceTintColor: Colors.transparent,
+    modalBarrierColor: Color(0x3D171C23),
+    dragHandleColor: Color(0xFFD9DEE6),
+    dragHandleSize: Size(32, 4),
     showDragHandle: true,
   ),
 );

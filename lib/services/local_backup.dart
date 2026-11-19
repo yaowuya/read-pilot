@@ -87,7 +87,7 @@ abstract final class LocalBackupCodec {
         for (final entry in backup.textRules.entries)
           entry.key: [for (final rule in entry.value) rule.toJson()],
       },
-      'settings': backup.settings.toJson(),
+      'settings': backup.settings.toJson(localPreferences: false),
     };
     final bytes = Uint8List.fromList(utf8.encode(jsonEncode(data)));
     if (bytes.length > maxBytes) {
@@ -215,6 +215,9 @@ abstract final class LocalBackupCodec {
           'chapterIndex',
           'paragraphIndex',
           'quote',
+          'sourceId',
+          'chapterId',
+          'paragraphFingerprint',
           'note',
           'createdAt',
         });
@@ -277,6 +280,8 @@ abstract final class LocalBackupCodec {
         'fontSize',
         'lineHeight',
         'paragraphSpacing',
+        'brightness',
+        'serif',
         'boldText',
         'tocDescending',
       });

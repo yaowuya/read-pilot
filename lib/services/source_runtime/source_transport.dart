@@ -34,6 +34,7 @@ enum SourceTransportErrorKind {
   tooLarge,
   invalidEncoding,
   network,
+  offline,
 }
 
 class SourceTransportException implements Exception {
@@ -173,7 +174,9 @@ class SourceTransport {
           continue;
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
-          await response.stream.listen((_) {}).cancel();
+          // The status is final; cancel the unread body and let finally abort
+          // the request. Do not wait on cleanup from an unresponsive server.
+          response.stream.listen((_) {}).cancel().ignore();
           throw SourceTransportException(
             SourceTransportErrorKind.httpStatus,
             '书源返回 HTTP ${response.statusCode}。',
@@ -234,7 +237,18 @@ class SourceTransport {
         SourceTransportErrorKind.invalidEncoding,
         '书源响应不是有效的 UTF-8。',
       );
-    } catch (_) {
+    } on TimeoutException {
+      throw const SourceTransportException(
+        SourceTransportErrorKind.timeout,
+        '书源请求超时。',
+      );
+    } catch (error) {
+      if (isNetworkOffline(error)) {
+        throw const SourceTransportException(
+          SourceTransportErrorKind.offline,
+          '当前网络无法到达书源。',
+        );
+      }
       throw const SourceTransportException(
         SourceTransportErrorKind.network,
         '无法连接书源。',

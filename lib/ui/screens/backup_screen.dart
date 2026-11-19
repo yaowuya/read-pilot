@@ -1,184 +1,243 @@
 import 'package:flutter/material.dart';
 
 import '../../application/app_controller.dart';
+import '../../domain/local_backup_options.dart';
+import '../components/common.dart';
 import '../components/design.dart';
 import '../components/local_backup_panel.dart';
+import '../design_icons.dart';
 import '../theme.dart';
 
-/// 备份与同步：按设计稿是一个居中主视觉 + 若干备份条目。
-///
-/// 设计稿里还有 WebDAV 同步与自动备份，但本版本没有远程存储和定时任务，
-/// 所以这里如实标注「本版本暂未提供」，而不是放一个点了没反应的开关。
+/// 只有用户选择文件后才导出或恢复；云端配置只作为本机草稿。
 class BackupScreen extends StatelessWidget {
   const BackupScreen({super.key, required this.controller});
 
   final AppController controller;
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppTopBar(
-        onBack: () => Navigator.of(context).maybePop(),
-        title: '备份与同步',
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppTopBar(
+      onBack: () => Navigator.of(context).maybePop(),
+      title: '备份与同步',
+    ),
+    body: ListView(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        4,
+        AppSpacing.page,
+        28,
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
-        children: [
-          const _BackupHero(),
-          _BackupTile(
-            title: '本机备份',
-            lines: const ['包含书架、进度、笔记、书源和阅读设置。'],
-            child: LocalBackupPanel(controller: controller),
-          ),
-          const _BackupTile(
-            title: 'WebDAV 同步',
-            lines: ['连接你自己的存储空间，用于跨设备备份。', '书籍文件可以单独管理。'],
-            child: Padding(
-              padding: EdgeInsets.only(top: 4),
-              child: PillTag('本版本暂未提供', tone: PillTone.neutral),
-            ),
-          ),
-          const _BackupRow(
-            title: '自动备份',
-            description: '本版本由你手动备份；按同步策略自动运行尚未接入。',
-          ),
-          const SizedBox(height: 12),
-          const InfoNote(
-            lines: [
-              '书架数据和书籍文件是两回事。',
-              '备份只包含本地书籍、进度、笔记、分组与阅读设置。',
-              '跨设备阅读时，还需要原始书籍文件。',
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(top: 28, bottom: 26),
+          child: Column(
+            children: [
+              Icon(
+                Icons.cloud_done_outlined,
+                size: 48,
+                color: Color(0xFF7F9EC7),
+              ),
+              SizedBox(height: 20),
+              Text(
+                '让阅读有迹可循',
+                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
+              ),
+              SizedBox(height: 9),
+              Text(
+                '书架、进度和笔记，都值得好好保存',
+                style: TextStyle(fontSize: 11, color: AppColors.muted),
+              ),
             ],
           ),
-          const SizedBox(height: 18),
-          const _SourceNote('备份文件写在你选择的位置，不会上传到任何服务器。'),
-        ],
+        ),
+        LocalBackupPanel(
+          controller: controller,
+          syncOptions: _SyncOptions(controller: controller),
+        ),
+        const InfoNote(
+          lines: [
+            '备份不会上传到任何服务器。',
+            '备份包含可恢复的本地章节，不是原始 TXT 或 EPUB 文件的副本；请另外保管原文件。',
+          ],
+        ),
+      ],
+    ),
+  );
+}
+
+class _SyncOptions extends StatefulWidget {
+  const _SyncOptions({required this.controller});
+  final AppController controller;
+  @override
+  State<_SyncOptions> createState() => _SyncOptionsState();
+}
+
+class _SyncOptionsState extends State<_SyncOptions> {
+  late var _options = widget.controller.repository.localBackupOptions();
+  bool _saving = false;
+
+  Future<void> _save(Future<void> Function() persist) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await persist();
+      if (mounted) {
+        setState(
+          () => _options = widget.controller.repository.localBackupOptions(),
+        );
+      }
+    } catch (_) {
+      if (mounted) showMessage(context, '未能保存本机偏好，请重试。');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _configure(LocalBackupOptions value) async {
+    var input = value.endpoint ?? '';
+    String? error;
+    final endpoint = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, refresh) => AlertDialog(
+          scrollable: true,
+          title: const Text('WebDAV 配置'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('仅在本机保存服务器地址，不联网、不验证连接。请勿填写用户名、密码、令牌或分享链接。'),
+              const SizedBox(height: 16),
+              TextFormField(
+                key: const Key('backup-endpoint'),
+                initialValue: input,
+                autocorrect: false,
+                enableSuggestions: false,
+                maxLength: 512,
+                keyboardType: TextInputType.url,
+                decoration: InputDecoration(
+                  labelText: '服务器地址',
+                  hintText: 'https://example.com/dav/',
+                  errorText: error,
+                  errorMaxLines: 3,
+                ),
+                onChanged: (text) => input = text,
+              ),
+            ],
+          ),
+          actions: [
+            if (value.endpoint != null)
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, ''),
+                child: const Text('清除地址'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const Key('backup-endpoint-save'),
+              onPressed: () {
+                try {
+                  Navigator.pop(
+                    ctx,
+                    LocalBackupOptions.validateEndpoint(input) ?? '',
+                  );
+                } on FormatException catch (e) {
+                  refresh(() => error = e.message);
+                }
+              },
+              child: const Text('保存到本机'),
+            ),
+          ],
+        ),
       ),
     );
+    if (!mounted || endpoint == null) return;
+    await _save(
+      () => widget.controller.repository.saveBackupEndpoint(endpoint),
+    );
   }
-}
-
-class _BackupHero extends StatelessWidget {
-  const _BackupHero();
 
   @override
-  Widget build(BuildContext context) => const Padding(
-    padding: EdgeInsets.only(top: 28, bottom: 26),
-    child: Column(
-      children: [
-        Icon(Icons.cloud_done_outlined, size: 48, color: Color(0xFF7F9EC7)),
-        SizedBox(height: 20),
-        Text(
-          '让阅读有迹可循',
-          style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
-        ),
-        SizedBox(height: 9),
-        Text(
-          '书架、进度和笔记，都值得好好保存',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 11, color: Color(0xFFA5AFBB), height: 1.8),
-        ),
-      ],
-    ),
-  );
-}
-
-class _BackupTile extends StatelessWidget {
-  const _BackupTile({
-    required this.title,
-    required this.lines,
-    required this.child,
-  });
-
-  final String title;
-  final List<String> lines;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    margin: const EdgeInsets.only(bottom: 12),
-    padding: const EdgeInsets.fromLTRB(19, 17, 19, 14),
-    decoration: BoxDecoration(
-      border: Border.all(color: const Color(0xFFE7ECF3)),
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          title,
-          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-        ),
-        const SizedBox(height: 8),
-        for (final line in lines)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 3),
-            child: Text(
-              line,
-              style: const TextStyle(
-                fontSize: 11,
-                color: Color(0xFFA2ADBC),
-                height: 1.8,
-              ),
+  Widget build(BuildContext context) => FutureBuilder(
+    future: _options,
+    builder: (context, snapshot) {
+      final value = snapshot.data;
+      final ready =
+          value != null &&
+          !_saving &&
+          snapshot.connectionState == ConnectionState.done;
+      if (snapshot.hasError) {
+        return TextButton(
+          onPressed: () => setState(
+            () => _options = widget.controller.repository.localBackupOptions(),
+          ),
+          child: const Text('无法读取同步偏好 · 重试'),
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            decoration: BoxDecoration(
+              border: Border.all(color: AppColors.line),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'WebDAV 同步',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      key: const Key('backup-webdav'),
+                      onPressed: ready ? () => _configure(value) : null,
+                      child: Text(value?.endpoint == null ? '去设置' : '查看配置'),
+                    ),
+                  ],
+                ),
+                Text(
+                  value?.endpoint == null
+                      ? '仅配置本机地址 · 不联网'
+                      : '地址已保存到本机 · 未连接服务器',
+                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  '不保存账号或密码，也不会上传书籍与笔记。',
+                  style: TextStyle(color: AppColors.muted, fontSize: 11),
+                ),
+              ],
             ),
           ),
-        const SizedBox(height: 6),
-        child,
-      ],
-    ),
-  );
-}
-
-class _BackupRow extends StatelessWidget {
-  const _BackupRow({required this.title, required this.description});
-
-  final String title;
-  final String description;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(vertical: 15),
-    decoration: const BoxDecoration(
-      border: Border(bottom: BorderSide(color: AppColors.line)),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title, style: const TextStyle(fontSize: 14)),
-        const SizedBox(height: 5),
-        Text(
-          description,
-          style: const TextStyle(
-            fontSize: 11,
-            color: Color(0xFF9AA2AF),
-            height: 1.7,
+          ListRow(
+            icon: DesignIcons.cloud,
+            title: '自动备份',
+            subtitle: '只记住本机偏好；未运行自动备份或云同步。',
+            trailing: SwitchDot(
+              key: const Key('backup-automatic'),
+              value: value?.automatic ?? false,
+              semanticLabel: '自动备份偏好',
+              onChanged: ready
+                  ? (v) => _save(
+                      () => widget.controller.repository
+                          .saveAutoBackupPreference(v),
+                    )
+                  : null,
+            ),
           ),
-        ),
-      ],
-    ),
-  );
-}
-
-class _SourceNote extends StatelessWidget {
-  const _SourceNote(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      const Icon(Icons.info_outline, size: 13, color: Color(0xFFA7ADB7)),
-      const SizedBox(width: 5),
-      Expanded(
-        child: Text(
-          text,
-          style: const TextStyle(
-            fontSize: 10,
-            color: Color(0xFFA7ADB7),
-            height: 1.7,
-          ),
-        ),
-      ),
-    ],
+        ],
+      );
+    },
   );
 }

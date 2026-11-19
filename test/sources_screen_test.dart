@@ -676,6 +676,62 @@ void _manageGroup() {
     expect([for (final source in manage.sources) source.name], ['乙书源']);
   });
 
+  testWidgets(
+    'compact management keeps three sources and help visible with accessible controls',
+    (tester) async {
+      final manage = await _pumpManage(
+        tester,
+        sources: [
+          for (var i = 0; i < 3; i++)
+            _manageJson(
+              url: 'https://$i.example',
+              name: '来源 $i',
+              enabled: i < 2,
+            ),
+        ],
+        size: const Size(390, 844),
+      );
+      Finder byKey(String id) => find.byKey(Key(id));
+      final topbar = tester.getRect(find.byType(AppBar));
+      final tools = tester.getRect(byKey('source-tools-toggle'));
+      final check = tester.getRect(byKey('sources-validate'));
+      final first = tester.getRect(byKey('source-switch-https://0.example'));
+      final second = tester.getRect(byKey('source-switch-https://1.example'));
+      expect(topbar.contains(tools.center), isTrue);
+      for (final r in [tools, check, first]) {
+        expect(r.width, greaterThanOrEqualTo(44));
+        expect(r.height, greaterThanOrEqualTo(44));
+      }
+      expect(second.center.dy - first.center.dy, closeTo(78, 1));
+      expect(find.text('检查书源'), findsNothing);
+      expect(
+        tester.getBottomLeft(byKey('sources-help-import')).dy,
+        lessThanOrEqualTo(844),
+      );
+      // Tap the outer edge, outside the 26px painted switch.
+      await tester.tapAt(Offset(first.center.dx, first.top + 2));
+      await tester.pumpAndSettle();
+      expect(
+        manage.sources.singleWhere((s) => s.id == 'https://0.example').enabled,
+        isFalse,
+      );
+      expect(find.text('检查书源'), findsNothing);
+      await tester.tap(byKey('source-tools-toggle'));
+      await tester.pumpAndSettle();
+      expect(byKey('source-search-toggle'), findsOneWidget);
+      await tester.tap(byKey('source-tools-toggle'));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(320, 844);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      await tester.tap(_name('来源 1'));
+      await tester.pumpAndSettle();
+      expect(find.text('检查书源'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('a phone-width layout still lists and reaches 检查书源', (
     tester,
   ) async {
@@ -685,6 +741,9 @@ void _manageGroup() {
       size: const Size(390, 844),
     );
 
+    expect(find.text('检查书源'), findsNothing);
+    await tester.tap(_name('甲书源'));
+    await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
       find.text('检查书源'),
       180,

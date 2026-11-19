@@ -30,6 +30,8 @@ class _SourcesScreenState extends State<SourcesScreen> {
   final _pending = <String>{};
   final _selected = <String>{};
   String? _group;
+  String? _expandedId;
+  bool _toolsOpen = false;
   bool _selecting = false;
   bool _searching = false;
   bool _validating = false;
@@ -96,44 +98,57 @@ class _SourcesScreenState extends State<SourcesScreen> {
   bool get _filtering => _search.text.trim().isNotEmpty || _group != null;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppTopBar(
-      onBack: () => Navigator.of(context).maybePop(),
-      title: '书源管理',
-      actions: [
-        CircleIconButton(
-          key: const Key('import-source'),
-          tooltip: '添加书源',
-          icon: DesignIcons.plus,
-          onPressed: _import,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final compact = constraints.maxWidth < 650;
+      final horizontal = compact ? AppSpacing.page : AppSpacing.pageWide;
+      final sources = widget.controller.sources;
+      final visible = _visible;
+      return Scaffold(
+        appBar: AppTopBar(
+          onBack: () => Navigator.of(context).maybePop(),
+          title: '书源管理',
+          actions: [
+            if (compact && sources.isNotEmpty)
+              CircleIconButton(
+                key: const Key('source-tools-toggle'),
+                icon: DesignIcons.sliders,
+                selected: _toolsOpen || _filtering,
+                tooltip: _toolsOpen
+                    ? '收起工具'
+                    : _filtering
+                    ? '筛选与管理，已筛选 ${visible.length}/${sources.length}'
+                    : '筛选与管理',
+                onPressed: () => setState(() => _toolsOpen = !_toolsOpen),
+              ),
+            CircleIconButton(
+              key: const Key('import-source'),
+              tooltip: '添加书源',
+              icon: DesignIcons.plus,
+              onPressed: _import,
+            ),
+          ],
         ),
-      ],
-    ),
-    body: LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < 650;
-        final horizontal = compact ? 20.0 : 40.0;
-        final sources = widget.controller.sources;
-        final visible = _visible;
-        return ListView(
-          padding: EdgeInsets.fromLTRB(horizontal, 6, horizontal, 32),
+        body: ListView(
+          padding: EdgeInsets.fromLTRB(horizontal, 15, horizontal, 32),
           children: [
-            _buildSummary(sources),
-            const SizedBox(height: 10),
-            _buildToolbar(sources: sources),
+            _buildSummary(sources, canValidate: visible.any((s) => s.enabled)),
+            SizedBox(height: compact && !_toolsOpen ? 22 : 10),
+            if (!compact || _toolsOpen) _buildToolbar(sources: sources),
             if (_selecting) ...[
               const SizedBox(height: 12),
               _buildSelectionBar(),
             ],
-            SectionLabel(
-              '导入的书源',
-              trailing: Text(
-                _filtering
-                    ? '${visible.length} / ${sources.length} 个'
-                    : '${sources.length} 个',
-                style: const TextStyle(fontSize: 12, color: AppColors.muted),
+            if (!compact || _toolsOpen)
+              SectionLabel(
+                '导入的书源',
+                trailing: Text(
+                  _filtering
+                      ? '${visible.length} / ${sources.length} 个'
+                      : '${sources.length} 个',
+                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                ),
               ),
-            ),
             if (sources.isEmpty)
               EmptyState(
                 title: '阅读，也可以有自己的来源',
@@ -148,7 +163,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
             else if (visible.isEmpty)
               _buildEmptyFilter()
             else
-              for (final source in visible) _buildRow(source),
+              for (final source in visible) _buildRow(source, compact: compact),
             const SizedBox(height: 22),
             _buildNoticeBar(),
             const SizedBox(height: 16),
@@ -184,18 +199,18 @@ class _SourcesScreenState extends State<SourcesScreen> {
               ),
             ),
           ],
-        );
-      },
-    ),
+        ),
+      );
+    },
   );
 
   // ---------------------------------------------------------------- 摘要卡
 
-  Widget _buildSummary(List<BookSource> sources) {
+  Widget _buildSummary(List<BookSource> sources, {required bool canValidate}) {
     final enabled = sources.where((source) => source.enabled).length;
     return Container(
       key: const Key('sources-summary'),
-      padding: const EdgeInsets.fromLTRB(19, 16, 12, 17),
+      padding: const EdgeInsets.fromLTRB(19, 14, 12, 14),
       decoration: BoxDecoration(
         color: const Color(0xFFFAFCFF),
         borderRadius: BorderRadius.circular(11),
@@ -207,9 +222,9 @@ class _SourcesScreenState extends State<SourcesScreen> {
           Row(
             children: [
               Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
+                child: Wrap(
+                  spacing: 5,
+                  crossAxisAlignment: WrapCrossAlignment.end,
                   children: [
                     Text(
                       '$enabled',
@@ -219,7 +234,6 @@ class _SourcesScreenState extends State<SourcesScreen> {
                         color: Color(0xFF476F9D),
                       ),
                     ),
-                    const SizedBox(width: 5),
                     const Text(
                       '个书源已启用',
                       style: TextStyle(fontSize: 11, color: Color(0xFF9EAABA)),
@@ -229,7 +243,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
               ),
               TextButton(
                 key: const Key('sources-validate'),
-                onPressed: _validating ? null : _validateAll,
+                onPressed: _validating || !canValidate ? null : _validateAll,
                 style: TextButton.styleFrom(
                   foregroundColor: AppColors.blue,
                   disabledForegroundColor: AppColors.muted,
@@ -237,18 +251,25 @@ class _SourcesScreenState extends State<SourcesScreen> {
                     horizontal: 10,
                     vertical: 6,
                   ),
-                  minimumSize: const Size(0, 0),
+                  minimumSize: const Size(44, 44),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: const TextStyle(fontSize: 13),
+                  textStyle: const TextStyle(
+                    fontFamily: 'NotoSansSC',
+                    fontSize: 13,
+                  ),
                 ),
                 child: Text(_validating ? '校验中…' : '校验'),
               ),
             ],
           ),
           const SizedBox(height: 9),
-          const Text(
-            '只保留常用来源，找书也可以很简单。',
-            style: TextStyle(
+          Text(
+            sources.isEmpty
+                ? '添加自己的书源后，就可以在线搜索。'
+                : enabled == 0
+                ? '已停用所有书源，书架与本地搜索不受影响。'
+                : '只保留常用来源，找书也可以很简单。',
+            style: const TextStyle(
               fontSize: 11,
               height: 1.7,
               color: Color(0xFF97A5B7),
@@ -483,7 +504,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
         minimumSize: const Size.fromHeight(46),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        textStyle: const TextStyle(fontSize: 14),
+        textStyle: const TextStyle(fontFamily: 'NotoSansSC', fontSize: 14),
       ),
       icon: const Icon(DesignIcons.plus, size: 18),
       label: const Text('添加书源'),
@@ -513,7 +534,8 @@ class _SourcesScreenState extends State<SourcesScreen> {
 
   // ------------------------------------------------------------------ 行
 
-  Widget _buildRow(BookSource source) {
+  Widget _buildRow(BookSource source, {required bool compact}) {
+    final expanded = !compact || _expandedId == source.id;
     final selected = _selected.contains(source.id);
     // 行内次级信息与名称左对齐：选择图标 + 图标块 + 间距。
     final indent = (_selecting ? 28.0 : 0.0) + 51;
@@ -528,14 +550,18 @@ class _SourcesScreenState extends State<SourcesScreen> {
               if (!_selected.remove(source.id)) _selected.add(source.id);
               if (_selected.isEmpty) _selecting = false;
             })
+          : compact
+          ? () => setState(() => _expandedId = expanded ? null : source.id)
           : null,
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 19),
+        constraints: const BoxConstraints(minHeight: 78),
+        padding: EdgeInsets.symmetric(vertical: compact ? 12 : 19),
         decoration: BoxDecoration(
           color: selected ? AppColors.softBlue : null,
           border: const Border(bottom: BorderSide(color: Color(0xFFEDF0F5))),
         ),
         child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -568,19 +594,37 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        source.name,
-                        key: Key('source-name-${source.id}'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          height: 1.3,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.ink,
-                        ),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              source.name,
+                              key: Key('source-name-${source.id}'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                height: 1.3,
+                                fontWeight: FontWeight.w500,
+                                color: AppColors.ink,
+                              ),
+                            ),
+                          ),
+                          if (compact && !_selecting)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 5),
+                              child: Icon(
+                                expanded
+                                    ? DesignIcons.chevronUp
+                                    : DesignIcons.chevronDown,
+                                size: 13,
+                                color: AppColors.muted,
+                                semanticLabel: expanded ? '收起详情' : '展开详情',
+                              ),
+                            ),
+                        ],
                       ),
-                      const SizedBox(height: 7),
+                      SizedBox(height: compact ? 3 : 7),
                       Row(
                         children: [
                           Container(
@@ -600,7 +644,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
                               style: const TextStyle(
                                 fontSize: 10,
                                 height: 1.5,
-                                color: Color(0xFFA7B0BE),
+                                color: Color(0xFF939DAA),
                               ),
                             ),
                           ),
@@ -610,116 +654,135 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   ),
                 ),
                 const SizedBox(width: 12),
-                KeyedSubtree(
+                Semantics(
                   key: Key('source-switch-${source.id}'),
-                  child: SwitchDot(
-                    value: source.enabled,
-                    semanticLabel: '${source.name}启用状态',
-                    onChanged: _pending.contains(source.id)
+                  toggled: source.enabled,
+                  label: '${source.name}启用状态',
+                  child: InkWell(
+                    onTap: _pending.contains(source.id)
                         ? null
-                        : (enabled) => _toggle(source, enabled),
+                        : () => _toggle(source, !source.enabled),
+                    borderRadius: BorderRadius.circular(22),
+                    child: SizedBox.square(
+                      dimension: 44,
+                      child: Center(
+                        child: ExcludeSemantics(
+                          child: IgnorePointer(
+                            child: SwitchDot(
+                              value: source.enabled,
+                              semanticLabel: '',
+                              onChanged: null,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ],
             ),
-            Padding(
-              padding: EdgeInsets.only(left: indent, top: 8, right: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    source.id,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      color: Color(0xFFA7B0BE),
-                    ),
-                  ),
-                  if (source.groups.any(
-                    (group) => !SourceHealthTag.isInvalid(group),
-                  )) ...[
-                    const SizedBox(height: 7),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        // Health verdicts live in the group field too, but they
-                        // are reported by the status line above; showing them as
-                        // neutral chips would read like user-chosen groups.
-                        for (final group in source.groups)
-                          if (!SourceHealthTag.isInvalid(group))
-                            _GroupTag(label: group),
-                      ],
-                    ),
-                  ],
-                  if (source.comment.isNotEmpty) ...[
-                    const SizedBox(height: 7),
+            if (expanded)
+              Padding(
+                padding: EdgeInsets.only(left: indent, top: 8, right: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                     Text(
-                      source.comment,
-                      maxLines: 2,
+                      source.id,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 11,
-                        height: 1.6,
+                        fontSize: 10,
                         color: Color(0xFFA7B0BE),
                       ),
                     ),
-                  ],
-                  Wrap(
-                    alignment: WrapAlignment.end,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 2,
-                    children: [
-                      TextButton(
-                        key: Key('source-edit-${source.id}'),
-                        onPressed: () => _edit(source),
-                        child: const Text('编辑'),
-                      ),
-                      TextButton(
-                        onPressed: () => _health(source),
-                        child: const Text('检查书源'),
-                      ),
-                      PopupMenuButton<String>(
-                        key: Key('source-menu-${source.id}'),
-                        tooltip: '${source.name}的更多操作',
-                        icon: const Icon(
-                          DesignIcons.ellipsis,
-                          size: 20,
-                          color: AppColors.muted,
-                        ),
-                        onSelected: (value) => _onMenu(source, value),
-                        itemBuilder: (context) => [
-                          const PopupMenuItem(value: 'top', child: Text('置顶')),
-                          if (source.hasExplore)
-                            PopupMenuItem(
-                              value: 'explore',
-                              child: Text(
-                                source.enabledExplore ? '关闭发现' : '开启发现',
-                              ),
-                            ),
-                          const PopupMenuItem(
-                            value: 'view',
-                            child: Text('查看规则'),
-                          ),
-                          const PopupMenuItem(
-                            value: 'copy',
-                            child: Text('复制 JSON'),
-                          ),
-                          const PopupMenuItem(
-                            value: 'delete',
-                            child: Text(
-                              '删除',
-                              style: TextStyle(color: Color(0xFFB54444)),
-                            ),
-                          ),
+                    if (source.groups.any(
+                      (group) => !SourceHealthTag.isInvalid(group),
+                    )) ...[
+                      const SizedBox(height: 7),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          // Health verdicts live in the group field too, but they
+                          // are reported by the status line above; showing them as
+                          // neutral chips would read like user-chosen groups.
+                          for (final group in source.groups)
+                            if (!SourceHealthTag.isInvalid(group))
+                              _GroupTag(label: group),
                         ],
                       ),
                     ],
-                  ),
-                ],
+                    if (source.comment.isNotEmpty) ...[
+                      const SizedBox(height: 7),
+                      Text(
+                        source.comment,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          height: 1.6,
+                          color: Color(0xFFA7B0BE),
+                        ),
+                      ),
+                    ],
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 2,
+                      children: [
+                        TextButton(
+                          key: Key('source-edit-${source.id}'),
+                          onPressed: () => _edit(source),
+                          child: const Text('编辑'),
+                        ),
+                        TextButton(
+                          onPressed: () => _health(source),
+                          child: const Text('检查书源'),
+                        ),
+                        PopupMenuButton<String>(
+                          key: Key('source-menu-${source.id}'),
+                          tooltip: '${source.name}的更多操作',
+                          icon: const Icon(
+                            DesignIcons.ellipsis,
+                            size: 20,
+                            color: AppColors.muted,
+                          ),
+                          onSelected: (value) => _onMenu(source, value),
+                          itemBuilder: (context) => [
+                            const PopupMenuItem(
+                              value: 'top',
+                              child: Text('置顶'),
+                            ),
+                            if (source.hasExplore)
+                              PopupMenuItem(
+                                value: 'explore',
+                                child: Text(
+                                  source.enabledExplore ? '关闭发现' : '开启发现',
+                                ),
+                              ),
+                            const PopupMenuItem(
+                              value: 'view',
+                              child: Text('查看规则'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'copy',
+                              child: Text('复制 JSON'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'delete',
+                              child: Text(
+                                '删除',
+                                style: TextStyle(color: Color(0xFFB54444)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
           ],
         ),
       ),
