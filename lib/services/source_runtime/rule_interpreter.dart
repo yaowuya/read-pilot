@@ -90,14 +90,19 @@ class RuleInterpreter {
   /// Variables for the current engine workflow call (`@put:` / `@get:`).
   final RuleSession session;
 
-  static final _putPattern = RegExp(
-    r'@put:(\{[^}]*\})',
-    caseSensitive: false,
+  /// Keeps the same rule limits but gives a concurrent workflow fresh variables.
+  RuleInterpreter withFreshSession() => RuleInterpreter(
+    maxOutputCharacters: maxOutputCharacters,
+    tokenizer: _tokenizer,
+    session: RuleSession(
+      maxEntries: session.maxEntries,
+      maxKeyCharacters: session.maxKeyCharacters,
+      maxValueCharacters: session.maxValueCharacters,
+    ),
   );
-  static final _getPattern = RegExp(
-    r'@get:\{([^}]*)\}',
-    caseSensitive: false,
-  );
+
+  static final _putPattern = RegExp(r'@put:(\{[^}]*\})', caseSensitive: false);
+  static final _getPattern = RegExp(r'@get:\{([^}]*)\}', caseSensitive: false);
 
   bool isJsonRule(String? rule) => rule != null && _isJsonRule(rule);
 
@@ -161,9 +166,7 @@ class RuleInterpreter {
     }
     if (values.isEmpty) return '';
     if (operator == '%%') {
-      final parts = [
-        for (final value in values) value.split('\n'),
-      ];
+      final parts = [for (final value in values) value.split('\n')];
       return _interleave(parts).join('\n');
     }
     return values.join('\n');

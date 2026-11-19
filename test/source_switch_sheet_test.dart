@@ -939,13 +939,17 @@ void main() {
       );
       expect(
         tester
-            .widget<IconButton>(find.widgetWithIcon(IconButton, DesignIcons.refresh))
+            .widget<IconButton>(
+              find.widgetWithIcon(IconButton, DesignIcons.refresh),
+            )
             .onPressed,
         isNull,
       );
       expect(
         tester
-            .widget<IconButton>(find.widgetWithIcon(IconButton, DesignIcons.close))
+            .widget<IconButton>(
+              find.widgetWithIcon(IconButton, DesignIcons.close),
+            )
             .onPressed,
         isNull,
       );

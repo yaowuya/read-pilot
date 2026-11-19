@@ -297,10 +297,7 @@ class _BookTextRuleSheetState extends State<BookTextRuleSheet> {
                                   onPressed: _busy || !available
                                       ? null
                                       : () => _edit(rules[index]),
-                                  icon: const Icon(
-                                    DesignIcons.type,
-                                    size: 18,
-                                  ),
+                                  icon: const Icon(DesignIcons.type, size: 18),
                                 ),
                                 IconButton(
                                   key: Key(
@@ -310,10 +307,7 @@ class _BookTextRuleSheetState extends State<BookTextRuleSheet> {
                                   onPressed: _busy || !available
                                       ? null
                                       : () => _delete(rules[index]),
-                                  icon: const Icon(
-                                    DesignIcons.trash,
-                                    size: 18,
-                                  ),
+                                  icon: const Icon(DesignIcons.trash, size: 18),
                                 ),
                               ],
                             ),

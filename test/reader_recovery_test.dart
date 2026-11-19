@@ -12,8 +12,8 @@ import 'package:read_pilot/domain/book_source.dart';
 import 'package:read_pilot/domain/reader_settings.dart';
 import 'package:read_pilot/services/source_engine.dart';
 import 'package:read_pilot/ui/components/reader_preferences.dart';
+import 'package:read_pilot/ui/components/source_switch_sheet.dart';
 import 'package:read_pilot/ui/reader/reader_paragraph.dart';
-import 'package:read_pilot/ui/reader/reader_paginator.dart';
 import 'package:read_pilot/ui/design_icons.dart';
 import 'package:read_pilot/ui/screens/reader_screen.dart';
 import 'package:sembast/sembast_memory.dart';
@@ -65,7 +65,10 @@ class _RetrySourceEngine extends SourceEngine {
           (_) async => throw StateError('Unexpected HTTP request'),
         ),
       );
-  int requests = 0;
+  final requestedChapterIds = <String>[];
+  int get requests => requestedChapterIds.length;
+  bool failRequests = true;
+  Completer<void>? pendingResponse;
 
   @override
   Future<Chapter> loadChapter(
@@ -73,7 +76,9 @@ class _RetrySourceEngine extends SourceEngine {
     Chapter chapter, {
     Future<void>? abortTrigger,
   }) async {
-    if (requests++ == 0) throw const SourceException('临时网络错误');
+    requestedChapterIds.add(chapter.id);
+    await pendingResponse?.future;
+    if (failRequests) throw const SourceException('临时网络错误');
     return chapter.withParagraphs(_paragraphs('Second chapter'));
   }
 }
@@ -354,20 +359,34 @@ void main() {
     await openReader(tester);
     await showChrome(tester);
 
-    final entry = find.byKey(const Key('reader-change-source'));
-    expect(entry, findsOneWidget);
-    expect(find.byTooltip('换源'), findsOneWidget);
+    final entry = find.byKey(const Key('reader-tool-source'));
+    expect(
+      find.descendant(of: entry, matching: find.text('换源')),
+      findsOneWidget,
+    );
 
     await tester.tap(entry);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 
-    expect(find.text('换源'), findsOneWidget);
-    expect(find.byKey(const Key('source-switch-filter')), findsOneWidget);
+    final sheet = find.byType(SourceSwitchSheet);
+    expect(
+      find.descendant(of: sheet, matching: find.text('换源')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: sheet,
+        matching: find.byKey(const Key('source-switch-filter')),
+      ),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
 
     // 关掉面板后阅读页仍然可用（本套 fixture 默认是滚动阅读）。
-    Navigator.of(tester.element(entry)).pop();
+    await tester.tap(
+      find.descendant(of: sheet, matching: find.byTooltip('关闭')),
+    );
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('reader-scrolling-view')), findsWidgets);
   });
@@ -406,10 +425,12 @@ void main() {
     await tester.pumpAndSettle();
     await showChrome(tester);
 
-    final button = tester.widget<IconButton>(
-      find.byKey(const Key('reader-change-source')),
-    );
-    expect(button.onPressed, isNull);
+    final entry = find.byKey(const Key('reader-tool-source'));
+    expect(tester.widget<InkWell>(entry).onTap, isNull);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.byType(SourceSwitchSheet), findsNothing);
+    expect(find.byKey(const Key('reader-scrolling-view')), findsOneWidget);
   });
 
   testWidgets('paged reader swipes and restores a logical paragraph anchor', (
@@ -752,15 +773,16 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
     await tester.pump();
-    expect(controller.book(_bookId)!.position.paragraphIndex, 10);
-    expect(engine.requests, 0);
+    final current = controller.book(_bookId)!;
+    expect(current.position.paragraphIndex, 10);
+    expect(engine.requestedChapterIds, everyElement(current.chapters[1].id));
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('directory order persists and still opens the original chapter', (
     tester,
   ) async {
-    engine.requests = 1;
+    engine.failRequests = false;
     await openReader(tester);
     await showChrome(tester);
     final originalIds = controller
@@ -768,7 +790,7 @@ void main() {
         .chapters
         .map((chapter) => chapter.id)
         .toList();
-    await tester.tap(find.byTooltip('章节目录'));
+    await tester.tap(find.byKey(const Key('reader-tool-toc')));
     await tester.pumpAndSettle();
     final order = find.byKey(const Key('reader-toc-order'));
     expect(order, findsOneWidget);
@@ -783,7 +805,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('toc-chapter-1')));
     await tester.pumpAndSettle();
     expect(controller.book(_bookId)!.position.chapterIndex, 1);
-    await tester.tap(find.byTooltip('章节目录'));
+    await tester.tap(find.byKey(const Key('reader-tool-toc')));
     await tester.pumpAndSettle();
     expect(find.textContaining('倒序'), findsWidgets);
     expect(
@@ -812,7 +834,7 @@ void main() {
       await showChrome(tester);
       final paged = find.byKey(const Key('reader-paged-view'));
       final pages = tester.widget<PageView>(paged).controller;
-      await tester.tap(find.byTooltip('章节目录'));
+      await tester.tap(find.byKey(const Key('reader-tool-toc')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('reader-toc-order')));
       await tester.pumpAndSettle();
@@ -843,7 +865,7 @@ void main() {
   testWidgets(
     'late settings completion cannot restore another chapter anchor',
     (tester) async {
-      engine.requests = 1;
+      engine.failRequests = false;
       await openReader(tester);
       await showChrome(tester);
       final pending = Completer<void>();
@@ -904,34 +926,28 @@ void main() {
       await tester.pumpAndSettle();
       final pages = tester.widget<PageView>(paged).controller!;
       expect(pages, isNot(same(original)));
-      final rect = tester.getRect(paged);
-      final body = tester
-          .widget<ReaderParagraph>(
-            find
-                .descendant(of: paged, matching: find.byType(ReaderParagraph))
-                .first,
-          )
-          .style;
-      final layout = ReaderPaginator.paginate(
-        title: 'First chapter',
-        paragraphs: _paragraphs('First chapter'),
-        maxWidth: rect.width - 96,
-        maxHeight: rect.height - 40,
-        bodyStyle: body,
-        titleStyle: const TextStyle(
-          inherit: false,
-          fontFamily: 'NotoSansSC',
-          fontSize: 26,
-          height: 1.6,
-          fontWeight: FontWeight.w600,
+      final restoredPage = pages.page!;
+      final paragraphStart = find.descendant(
+        of: paged,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is ReaderParagraph &&
+              !widget.isContinuation &&
+              widget.text.startsWith('First chapter $anchor.'),
         ),
-        firstPageChromeHeight: 20,
-        paragraphSpacing: controller.settings.paragraphSpacing,
       );
+      expect(paragraphStart, findsOneWidget);
       expect(
-        pages.page,
-        closeTo(layout.pageForParagraph(anchor).toDouble(), .001),
+        tester.getRect(paged).contains(tester.getCenter(paragraphStart)),
+        isTrue,
       );
+      expect(controller.book(_bookId)!.position.paragraphIndex, anchor);
+
+      // Compare with opening the same saved paragraph at this viewport, not a
+      // second paginator built with guessed margins and header dimensions.
+      await openReader(tester);
+      final reopened = tester.widget<PageView>(paged).controller!.page!;
+      expect(restoredPage, closeTo(reopened, .001));
       expect(tester.takeException(), isNull);
     },
   );
@@ -1026,14 +1042,15 @@ void main() {
     await showChrome(tester);
     expect(find.byKey(const Key('reader-settings')), findsOneWidget);
     expect(find.byKey(const Key('reader-more')), findsOneWidget);
+    final next = find.byKey(const Key('reader-next'));
     expect(
-      find.descendant(
-        of: find.byKey(const Key('reader-next')),
-        matching: find.byIcon(Icons.skip_next),
-      ),
+      find.descendant(of: next, matching: find.text('下一章')),
       findsOneWidget,
     );
-    expect(find.byTooltip('下一章'), findsOneWidget);
+    engine.failRequests = false;
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(controller.book(_bookId)!.position.chapterIndex, 1);
     expect(tester.takeException(), isNull);
   });
 
@@ -1072,11 +1089,13 @@ void main() {
     await tester.tap(find.byKey(const Key('reader-next')));
     await tester.pumpAndSettle();
     expect(find.text('临时网络错误'), findsOneWidget);
+    final failedRequests = engine.requests;
+    engine.failRequests = false;
     await tester.tap(find.text('重新加载'));
     await tester.pumpAndSettle();
     expect(controller.book(_bookId)!.position.chapterIndex, 1);
     expect(controller.book(_bookId)!.position.paragraphIndex, 0);
-    expect(engine.requests, 2);
+    expect(engine.requests, failedRequests + 1);
   });
 
   testWidgets(
@@ -1124,12 +1143,44 @@ void main() {
   ) async {
     await openReader(tester);
     await showChrome(tester);
+    await tester.pump(const Duration(milliseconds: 600));
+    final requestsBeforeJump = engine.requests;
     repository.failWrites = true;
     await tester.tap(find.byKey(const Key('reader-next')));
     await tester.pumpAndSettle();
-    expect(engine.requests, 0);
+    expect(engine.requests, requestsBeforeJump);
     expect(controller.book(_bookId)!.position.chapterIndex, 0);
     expect(find.text(_saveError), findsOneWidget);
+  });
+
+  testWidgets('next chapter is automatically cached and an open TOC updates', (
+    tester,
+  ) async {
+    final response = Completer<void>();
+    engine
+      ..failRequests = false
+      ..pendingResponse = response;
+    await openReader(tester);
+    await showChrome(tester);
+    await tester.tap(find.byKey(const Key('reader-tool-toc')));
+    await tester.pumpAndSettle();
+    expect(find.text('共 2 章 · 1 章已缓存'), findsOneWidget);
+    expect(engine.requests, 1);
+
+    response.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('共 2 章 · 2 章已缓存'), findsOneWidget);
+    expect(controller.book(_bookId)!.position.chapterIndex, 0);
+    final stored = await tester.runAsync(repository.books);
+    expect(
+      stored!.singleWhere((book) => book.id == _bookId).chapters[1].isCached,
+      isTrue,
+    );
+
+    await tester.tap(find.byKey(const Key('toc-chapter-1')));
+    await tester.pumpAndSettle();
+    expect(controller.book(_bookId)!.position.chapterIndex, 1);
+    expect(engine.requests, 1); // Selecting a warmed chapter needs no network.
   });
 
   testWidgets('failed final chapter loading cannot report completion', (
@@ -1152,7 +1203,7 @@ void main() {
     tester,
   ) async {
     await tester.runAsync(() async {
-      engine.requests = 1;
+      engine.failRequests = false;
       await controller.chapter(_bookId, 1);
       await controller.savePosition(
         _bookId,
@@ -1200,7 +1251,7 @@ void main() {
     tester,
   ) async {
     await tester.runAsync(() async {
-      engine.requests = 1;
+      engine.failRequests = false;
       await controller.chapter(_bookId, 1);
       await controller.savePosition(
         _bookId,

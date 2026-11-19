@@ -43,6 +43,34 @@ void main() {
     );
   });
 
+  test(
+    'concurrent chapter interpreters isolate their variables and keep limits',
+    () {
+      final parent = RuleInterpreter(
+        maxOutputCharacters: 120,
+        session: RuleSession(
+          maxEntries: 1,
+          maxKeyCharacters: 4,
+          maxValueCharacters: 8,
+        ),
+      );
+      parent.session.put('name', '先前工作');
+      final reading = parent.withFreshSession();
+      final prefetch = parent.withFreshSession();
+      reading.session.put('name', '正文');
+      expect(prefetch.session.get('name'), isEmpty);
+      prefetch.session.put('name', '预取');
+      expect(reading.session.get('name'), '正文');
+      expect(parent.session.get('name'), '先前工作');
+      expect(prefetch.maxOutputCharacters, 120);
+      expect(() => prefetch.session.put('more', '1'), throwsFormatException);
+      expect(
+        () => reading.session.put('name', '123456789'),
+        throwsFormatException,
+      );
+    },
+  );
+
   test('interpreter preserves existing CSS selection and accessors', () {
     final root = RuleNode.html(
       html.parse('''
@@ -282,10 +310,7 @@ void main() {
       ),
       'a' * 80,
     );
-    expect(
-      interpreter.extract(root, r'@CSS:.title@text##'),
-      '月   下 阅读',
-    );
+    expect(interpreter.extract(root, r'@CSS:.title@text##'), '月   下 阅读');
   });
 
   test('interpreter resolves legacy positional selector suffixes', () {
@@ -461,10 +486,7 @@ void main() {
     final hugeKey = 'k' * 65;
 
     expect(
-      () => interpreter.extract(
-        root,
-        '@put:{"' + hugeKey + '":"x"}@CSS:.t@text',
-      ),
+      () => interpreter.extract(root, '@put:{"$hugeKey":"x"}@CSS:.t@text'),
       throwsFormatException,
     );
     expect(
@@ -472,10 +494,7 @@ void main() {
       '值',
     );
     expect(
-      () => interpreter.extract(
-        root,
-        '@put:{"b":"@CSS:.t@text"}@CSS:.t@text',
-      ),
+      () => interpreter.extract(root, '@put:{"b":"@CSS:.t@text"}@CSS:.t@text'),
       throwsFormatException,
     );
   });

@@ -65,7 +65,7 @@ class _BookCoverState extends State<BookCover> {
     excludeSemantics: true,
     label: '${widget.book.title}封面',
     image: true,
-      child: ClipRRect(
+    child: ClipRRect(
       borderRadius: BorderRadius.circular(4),
       child: SizedBox(
         width: widget.width,

@@ -20,6 +20,7 @@ class ReaderTocSheet extends StatefulWidget {
     required this.onOrderChanged,
     required this.onChapterSelected,
     this.bookmarks = const [],
+    this.onBookmarkSelected,
   });
 
   final Book book;
@@ -28,9 +29,8 @@ class ReaderTocSheet extends StatefulWidget {
   final Future<void> Function(bool) onOrderChanged;
   final ValueChanged<int> onChapterSelected;
 
-  /// Optional local bookmarks; the bookmark tab falls back to the designed
-  /// empty state when the reader does not pass them.
   final List<Bookmark> bookmarks;
+  final ValueChanged<Bookmark>? onBookmarkSelected;
 
   @override
   State<ReaderTocSheet> createState() => _ReaderTocSheetState();
@@ -39,22 +39,52 @@ class ReaderTocSheet extends StatefulWidget {
 class _ReaderTocSheetState extends State<ReaderTocSheet> {
   late bool _descending = widget.descending;
   final _search = TextEditingController();
+  ScrollController? _catalogScroll;
   bool _saving = false;
   bool _catalog = true;
   String _query = '';
+  List<int>? _matchingIndices;
+  late int _cachedCount = widget.book.cachedChapters;
 
   @override
   void dispose() {
     _search.dispose();
+    _catalogScroll?.dispose();
     super.dispose();
   }
 
   @override
   void didUpdateWidget(covariant ReaderTocSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(widget.book.chapters, oldWidget.book.chapters)) {
+      _cachedCount = widget.book.cachedChapters;
+      _matchingIndices = _matchingChapters(_query);
+    }
     if (!_saving && widget.descending != oldWidget.descending) {
       _descending = widget.descending;
     }
+  }
+
+  // Without a filter, map visible rows directly to chapter indices. Only an
+  // actual search scans chapter names, not opening, scrolling, or sorting.
+  List<int>? _matchingChapters(String query) {
+    if (query.isEmpty) return null;
+    final chapters = widget.book.chapters;
+    return [
+      for (var index = 0; index < chapters.length; index++)
+        if (chapters[index].title.toLowerCase().contains(query)) index,
+    ];
+  }
+
+  void _changeQuery(String value) {
+    final query = value.trim().toLowerCase();
+    if (query == _query) return;
+    final scroll = _catalogScroll;
+    if (scroll != null && scroll.hasClients) scroll.jumpTo(0);
+    setState(() {
+      _query = query;
+      _matchingIndices = _matchingChapters(query);
+    });
   }
 
   Future<void> _toggleOrder() async {
@@ -76,11 +106,6 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
     }
   }
 
-  bool _matches(String title) {
-    final query = _query.trim().toLowerCase();
-    return query.isEmpty || title.toLowerCase().contains(query);
-  }
-
   @override
   Widget build(BuildContext context) => ConstrainedBox(
     constraints: BoxConstraints(
@@ -94,10 +119,12 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
           child: _header(context),
         ),
         Flexible(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: _catalog ? _catalogBody() : _bookmarksBody(),
-          ),
+          child: _catalog
+              ? _catalogBody()
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: _bookmarksBody(),
+                ),
         ),
         _footnote(),
       ],
@@ -131,7 +158,7 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
       SearchPill(
         hintText: '搜索章节名称',
         controller: _search,
-        onChanged: (value) => setState(() => _query = value),
+        onChanged: _changeQuery,
         fieldKey: const Key('toc-search-field'),
       ),
       const SizedBox(height: 4),
@@ -141,7 +168,6 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
 
   Widget _intro() {
     final chapters = widget.book.chapters;
-    final cached = chapters.where((chapter) => chapter.isCached).length;
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Row(
@@ -164,7 +190,7 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
                 ),
                 const SizedBox(height: 7),
                 Text(
-                  '共 ${chapters.length} 章 · $cached 章已缓存',
+                  '共 ${chapters.length} 章 · $_cachedCount 章已缓存',
                   style: const TextStyle(
                     fontSize: 11,
                     color: Color(0xFFA0A7B1),
@@ -200,7 +226,12 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
         const Spacer(),
         InkWell(
           key: const Key('toc-current'),
-          onTap: () => widget.onChapterSelected(widget.currentChapterIndex),
+          onTap:
+              !_saving &&
+                  widget.currentChapterIndex >= 0 &&
+                  widget.currentChapterIndex < widget.book.chapters.length
+              ? () => widget.onChapterSelected(widget.currentChapterIndex)
+              : null,
           child: const Padding(
             padding: EdgeInsets.symmetric(vertical: 12, horizontal: 4),
             child: Row(
@@ -210,7 +241,11 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
                   style: TextStyle(fontSize: 12, color: Color(0xFF8E97A4)),
                 ),
                 SizedBox(width: 4),
-                Icon(DesignIcons.locateFixed, size: 14, color: Color(0xFF8E97A4)),
+                Icon(
+                  DesignIcons.locateFixed,
+                  size: 14,
+                  color: Color(0xFF8E97A4),
+                ),
               ],
             ),
           ),
@@ -224,20 +259,34 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
     if (chapters.isEmpty) {
       return const _TocEmpty(title: '还没有章节', hint: '打开目录后可尝试重新获取章节列表');
     }
-    final rows = <Widget>[];
-    for (var display = 0; display < chapters.length; display++) {
-      final index = _descending ? chapters.length - 1 - display : display;
-      final chapter = chapters[index];
-      if (!_matches(chapter.title)) continue;
-      rows.add(
-        KeyedSubtree(
-          key: ValueKey('toc-row-$index'),
-          child: _chapterRow(index, chapter),
+    final matches = _matchingIndices;
+    final count = matches?.length ?? chapters.length;
+    if (count == 0) return const _TocEmpty(title: '没有找到这个章节');
+    final itemExtent = (MediaQuery.textScalerOf(context).scale(14) * 1.4 + 24)
+        .clamp(48.0, double.infinity);
+    final current = widget.currentChapterIndex.clamp(0, chapters.length - 1);
+    final currentRow = _descending ? chapters.length - 1 - current : current;
+    final firstRow = matches == null ? (currentRow - 2).clamp(0, count - 1) : 0;
+    return SizedBox(
+      height: count * itemExtent,
+      child: ListView.builder(
+        key: const Key('toc-chapter-list'),
+        controller: _catalogScroll ??= ScrollController(
+          initialScrollOffset: firstRow * itemExtent,
         ),
-      );
-    }
-    if (rows.isEmpty) return const _TocEmpty(title: '没有找到这个章节');
-    return Column(children: rows);
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        itemExtent: itemExtent,
+        itemCount: count,
+        itemBuilder: (context, display) {
+          final offset = _descending ? count - 1 - display : display;
+          final index = matches == null ? offset : matches[offset];
+          return KeyedSubtree(
+            key: ValueKey('toc-row-$index'),
+            child: _chapterRow(index, chapters[index]),
+          );
+        },
+      ),
+    );
   }
 
   Widget _chapterRow(int index, Chapter chapter) {
@@ -257,9 +306,13 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
           child: Row(
             children: [
               SizedBox(
-                width: 22,
+                // Keep four/five-digit chapter numbers on one line as well.
+                width: MediaQuery.textScalerOf(
+                  context,
+                ).scale(widget.book.chapters.length >= 1000 ? 36 : 22),
                 child: Text(
                   (index + 1).toString().padLeft(2, '0'),
+                  maxLines: 1,
                   style: TextStyle(
                     fontSize: 10,
                     color: current ? AppColors.blue : const Color(0xFFB4BAC4),
@@ -270,6 +323,8 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
               Expanded(
                 child: Text(
                   chapter.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: current ? FontWeight.w600 : FontWeight.w400,
@@ -278,7 +333,11 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
                 ),
               ),
               if (current)
-                const Icon(DesignIcons.audioLines, size: 17, color: AppColors.blue)
+                const Icon(
+                  DesignIcons.audioLines,
+                  size: 17,
+                  color: AppColors.blue,
+                )
               else if (chapter.isCached)
                 const Icon(
                   DesignIcons.circleCheck,
@@ -313,7 +372,14 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
             key: ValueKey('toc-bookmark-${bookmark.id}'),
             onTap: _saving
                 ? null
-                : () => widget.onChapterSelected(bookmark.chapterIndex),
+                : () {
+                    final select = widget.onBookmarkSelected;
+                    if (select == null) {
+                      widget.onChapterSelected(bookmark.chapterIndex);
+                    } else {
+                      select(bookmark);
+                    }
+                  },
             child: Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(vertical: 13),

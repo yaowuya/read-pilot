@@ -519,6 +519,26 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// Warms at most one neighboring chapter. A foreground read of that chapter
+  /// shares its download; failures here must not interrupt the active chapter.
+  Future<void> prefetchNextChapter(String bookId, int currentIndex) async {
+    final current = book(bookId);
+    final nextIndex = currentIndex + 1;
+    if (_disposed ||
+        current == null ||
+        !current.isRemote ||
+        currentIndex < 0 ||
+        nextIndex >= current.chapters.length ||
+        current.chapters[nextIndex].isCached) {
+      return;
+    }
+    try {
+      await chapter(bookId, nextIndex);
+    } catch (_) {
+      // An explicit read will retry and report any error through its own UI.
+    }
+  }
+
   List<int> clearableCachedChapterIndices(String bookId) {
     final current = book(bookId);
     if (current == null || !current.isRemote) return const [];

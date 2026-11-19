@@ -116,10 +116,7 @@ void main() {
       matching: find.text('卷一 · 闺房记乐'),
     );
     expect(bodyHeading, findsOneWidget);
-    expect(
-      tester.getTopLeft(bodyHeading).dy,
-      greaterThanOrEqualTo(36),
-    );
+    expect(tester.getTopLeft(bodyHeading).dy, greaterThanOrEqualTo(36));
     expect(controller.book('public-fusheng')!.position.paragraphIndex, 0);
   });
 

@@ -108,7 +108,10 @@ class _ReaderSearchSheetState extends State<ReaderSearchSheet> {
                                 }),
                                 decoration: const InputDecoration(
                                   hintText: '查找正文内容',
-                                  prefixIcon: Icon(DesignIcons.search, size: 20),
+                                  prefixIcon: Icon(
+                                    DesignIcons.search,
+                                    size: 20,
+                                  ),
                                 ),
                               ),
                             ),

@@ -196,7 +196,10 @@ class _BookDetailsState extends State<BookDetails> {
             ),
           ),
       ],
-      child: const _CircleToolButton(icon: DesignIcons.ellipsis, tooltip: '更多操作'),
+      child: const _CircleToolButton(
+        icon: DesignIcons.ellipsis,
+        tooltip: '更多操作',
+      ),
     );
   }
 
@@ -350,7 +353,9 @@ class _BookDetailsState extends State<BookDetails> {
             children: [
               Text(_introExpanded ? '收起' : '展开简介'),
               Icon(
-                _introExpanded ? DesignIcons.chevronUp : DesignIcons.chevronDown,
+                _introExpanded
+                    ? DesignIcons.chevronUp
+                    : DesignIcons.chevronDown,
                 size: 15,
               ),
             ],
@@ -513,7 +518,10 @@ class _BookDetailsState extends State<BookDetails> {
               onPressed: _busyAction == null && shelfBook == null
                   ? () => _addToShelf(book)
                   : null,
-              icon: Icon(shelfBook == null ? DesignIcons.plus : DesignIcons.check, size: 17),
+              icon: Icon(
+                shelfBook == null ? DesignIcons.plus : DesignIcons.check,
+                size: 17,
+              ),
               label: Text(shelfBook == null ? '加入书架' : '已在书架'),
               style: OutlinedButton.styleFrom(
                 foregroundColor: const Color(0xFF54749D),

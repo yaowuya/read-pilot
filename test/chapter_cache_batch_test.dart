@@ -95,6 +95,64 @@ void main() {
   });
 
   test(
+    'prefetch only warms the next noncached chapter and shares its read',
+    () async {
+      const bookId = 'cache-batch';
+      engine
+        ..heldFirst = Completer<Chapter>()
+        ..started = Completer<void>();
+
+      await controller.prefetchNextChapter(
+        bookId,
+        0,
+      ); // Next is already cached.
+      await controller.prefetchNextChapter(bookId, 6); // End of the directory.
+      expect(engine.requests, isEmpty);
+
+      final warming = controller.prefetchNextChapter(bookId, 1);
+      await engine.started!.future;
+      final reading = controller.chapter(bookId, 2);
+      final chapter = controller.book(bookId)!.chapters[2];
+      engine.heldFirst!.complete(chapter.withParagraphs(['预取正文']));
+      expect((await reading).paragraphs, ['预取正文']);
+      await warming;
+      await controller.prefetchNextChapter(bookId, 1);
+
+      expect(engine.requests, ['chapter-2']);
+      final stored = (await controller.repository.books()).singleWhere(
+        (item) => item.id == bookId,
+      );
+      expect(stored.chapters[2].isCached, isTrue);
+      expect(stored.chapters[3].isCached, isFalse);
+      expect(stored.position.chapterIndex, 0);
+
+      // Reopening the persisted shelf must not fetch the directory or text.
+      final offline = _BatchEngine();
+      final reopened = AppController(AppRepository(database), offline);
+      addTearDown(reopened.dispose);
+      await reopened.initialize();
+      final restored = reopened.book(bookId)!;
+      expect(
+        restored.chapters.map((item) => item.id),
+        stored.chapters.map((item) => item.id),
+      );
+      expect((await reopened.chapter(bookId, 2)).paragraphs, ['预取正文']);
+      expect(offline.requests, isEmpty);
+    },
+  );
+
+  test('prefetch failure does not stop a later explicit read', () async {
+    const bookId = 'cache-batch';
+    engine.failures.add('chapter-2');
+    await controller.prefetchNextChapter(bookId, 1);
+    expect(controller.book(bookId)!.chapters[2].isCached, isFalse);
+
+    engine.failures.clear();
+    expect((await controller.chapter(bookId, 2)).isCached, isTrue);
+    expect(engine.requests, ['chapter-2', 'chapter-2']);
+  });
+
+  test(
     'downloads only five selected chapters serially and preserves progress',
     () async {
       final progress = <int>[];
