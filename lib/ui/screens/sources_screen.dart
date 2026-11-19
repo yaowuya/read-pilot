@@ -278,7 +278,11 @@ class _SourcesScreenState extends State<SourcesScreen> {
               key: const Key('source-search-clear'),
               tooltip: '清除搜索',
               onPressed: () => setState(_search.clear),
-              icon: const Icon(DesignIcons.close, size: 16, color: AppColors.muted),
+              icon: const Icon(
+                DesignIcons.close,
+                size: 16,
+                color: AppColors.muted,
+              ),
             ),
           ),
           const SizedBox(height: 10),
@@ -311,7 +315,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   _searching = !_searching;
                   if (!_searching) _search.clear();
                 }),
-                icon: Icon(_searching ? DesignIcons.close : DesignIcons.search, size: 18),
+                icon: Icon(
+                  _searching ? DesignIcons.close : DesignIcons.search,
+                  size: 18,
+                ),
                 label: const Text('搜索'),
               ),
               TextButton.icon(
@@ -488,11 +495,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     children: [
       const Padding(
         padding: EdgeInsets.only(top: 1),
-        child: Icon(
-          DesignIcons.bookOpen,
-          size: 14,
-          color: Color(0xFFA7ADB7),
-        ),
+        child: Icon(DesignIcons.bookOpen, size: 14, color: Color(0xFFA7ADB7)),
       ),
       const SizedBox(width: 6),
       Expanded(
@@ -541,9 +544,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: Icon(
-                      selected
-                          ? DesignIcons.circleCheck
-                          : DesignIcons.circle,
+                      selected ? DesignIcons.circleCheck : DesignIcons.circle,
                       size: 20,
                       color: selected ? AppColors.blue : AppColors.muted,
                     ),

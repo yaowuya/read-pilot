@@ -9,7 +9,8 @@ import 'package:read_pilot/domain/reader_mark.dart';
 import 'package:read_pilot/domain/reader_settings.dart';
 import 'package:read_pilot/services/source_engine.dart';
 import 'package:read_pilot/ui/reader/reader_paragraph.dart';
-import 'package:sembast/sembast_memory.dart';
+import 'package:sembast/sembast_memory.dart'
+    show Database, databaseFactoryMemory;
 
 import 'support/reader_chrome.dart';
 
@@ -31,14 +32,9 @@ void main() {
     await database.close();
   });
 
-  // 阅读页默认沉浸式，操作顶栏/底栏前需先点正文中部唤出工具栏。
-  Future<void> showChrome(WidgetTester tester) async {
-    final paged = find.byKey(const Key('reader-paged-view'));
-    final body = paged.evaluate().isNotEmpty
-        ? paged
-        : find.byKey(const Key('reader-scrolling-view'));
-    if (find.byKey(const Key('reader-settings')).evaluate().isNotEmpty) return;
-    await tester.tapAt(tester.getRect(body).center);
+  Future<void> tapToolRow(WidgetTester tester, Finder row) async {
+    await tester.ensureVisible(row);
+    await tester.tap(row);
     await tester.pumpAndSettle();
   }
 
@@ -55,10 +51,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await showChrome(tester);
+    await showReaderToolChrome(tester);
+    final firstParagraph = find.byType(ReaderParagraph).first;
+    final unmarkedSize = tester.getSize(firstParagraph);
     await openReaderMoreSheet(tester);
-    await tester.tap(find.byKey(const Key('reader-mark')));
-    await tester.pumpAndSettle();
+    await tapToolRow(tester, find.byKey(const Key('reader-mark')));
     await tester.tap(find.byKey(const Key('reader-mark-color-mint')));
     await tester.enterText(
       find.byKey(const Key('reader-mark-note')),
@@ -69,6 +66,9 @@ void main() {
 
     final mark = controller.readerMarks('public-fusheng').single;
     expect(mark.note, '保留这个段落。');
+    expect(mark.color, ReaderMarkColor.mint);
+    // 标注只改变背景，不应让排好页的正文变窄或多换一行。
+    expect(tester.getSize(firstParagraph), unmarkedSize);
     expect(tester.takeException(), isNull);
   });
   testWidgets('reader opens the current book mark manager', (tester) async {
@@ -84,17 +84,13 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await showChrome(tester);
     await openReaderMoreSheet(tester);
-    await tester.tap(find.byKey(const Key('reader-mark')));
-    await tester.pumpAndSettle();
+    await tapToolRow(tester, find.byKey(const Key('reader-mark')));
     await tester.tap(find.byKey(const Key('reader-mark-save')));
     await tester.pumpAndSettle();
 
-    await showChrome(tester);
     await openReaderMoreSheet(tester);
-    await tester.tap(find.byKey(const Key('reader-mark-manager')));
-    await tester.pumpAndSettle();
+    await tapToolRow(tester, find.byKey(const Key('reader-mark-manager')));
 
     expect(find.text('段落标注管理'), findsOneWidget);
     final mark = controller.readerMarks('public-fusheng').single;
@@ -115,7 +111,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await showChrome(tester);
     await openReaderMoreSheet(tester);
 
     expect(
@@ -167,19 +162,15 @@ void main() {
     );
     selectionArea.onSelectionChanged!(const SelectedContent(plainText: '江南'));
     await tester.pump();
-    await showChrome(tester);
     await openReaderMoreSheet(tester);
 
-    final entry = tester.widget<ListTile>(
-      find.byKey(const Key('reader-selected-explain')),
-    );
-    expect(entry.enabled, isTrue);
-    await tester.tap(find.byKey(const Key('reader-selected-explain')));
-    await tester.pumpAndSettle();
+    final explain = find.byKey(const Key('reader-selected-explain'));
+    expect(tester.widget<ListTile>(explain).enabled, isTrue);
+    await tapToolRow(tester, explain);
 
     expect(find.text('阅读助手'), findsOneWidget);
     expect(find.text('本地回顾 · 不连接模型'), findsOneWidget);
-    expect(find.textContaining('江南'), findsWidgets);
+    expect(find.text('这一段原文是：“江南”'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -224,15 +215,11 @@ void main() {
     );
     selectionArea.onSelectionChanged!(const SelectedContent(plainText: '江南'));
     await tester.pump();
-    await showChrome(tester);
     await openReaderMoreSheet(tester);
 
-    final entry = tester.widget<ListTile>(
-      find.byKey(const Key('reader-selected-text-mark')),
-    );
-    expect(entry.enabled, isTrue);
-    await tester.tap(find.byKey(const Key('reader-selected-text-mark')));
-    await tester.pumpAndSettle();
+    final annotate = find.byKey(const Key('reader-selected-text-mark'));
+    expect(tester.widget<ListTile>(annotate).enabled, isTrue);
+    await tapToolRow(tester, annotate);
     expect(find.text('选中文字标注'), findsOneWidget);
     await tester.tap(find.byKey(const Key('reader-mark-save')));
     await tester.pumpAndSettle();
@@ -294,7 +281,6 @@ void main() {
     await tester.pump();
     selectionArea.onSelectionChanged!(null);
     await tester.pump();
-    await showChrome(tester);
     await openReaderMoreSheet(tester);
 
     expect(
@@ -346,7 +332,7 @@ void main() {
     );
     selectionArea.onSelectionChanged!(const SelectedContent(plainText: '江南'));
     await tester.pump();
-    await showChrome(tester);
+    expect(find.byKey(const Key('reader-selection-bar')), findsOneWidget);
     await openReaderTypographySettings(tester);
     await tester.ensureVisible(find.byKey(const Key('reader-flow-paged')));
     await tester.tap(find.byKey(const Key('reader-flow-paged')));
@@ -360,6 +346,8 @@ void main() {
           .enabled,
       isFalse,
     );
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
     await openReaderTypographySettings(tester);
     await tester.ensureVisible(find.byKey(const Key('reader-flow-scrolling')));
     await tester.tap(find.byKey(const Key('reader-flow-scrolling')));
@@ -445,7 +433,6 @@ void main() {
           .every((paragraph) => paragraph.highlights.isEmpty),
       isTrue,
     );
-    await showChrome(tester);
     await openReaderMoreSheet(tester);
     expect(
       tester
@@ -502,12 +489,20 @@ void main() {
     );
     selectionArea.onSelectionChanged!(const SelectedContent(plainText: '江南'));
     await tester.pump();
-    await showChrome(tester);
-    await tester.tap(find.byTooltip('章节目录'));
+    expect(find.byKey(const Key('reader-selection-bar')), findsOneWidget);
+    await showReaderToolChrome(tester);
+    await tester.tap(find.byKey(const Key('reader-tool-toc')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('toc-chapter-1')));
     await tester.pumpAndSettle();
-    await showChrome(tester);
+    expect(
+      controller
+          .book('chapter-changed-selected-text-book')!
+          .position
+          .chapterIndex,
+      1,
+    );
+    expect(find.byKey(const Key('reader-selection-bar')), findsNothing);
     await openReaderMoreSheet(tester);
 
     expect(

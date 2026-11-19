@@ -21,8 +21,11 @@ Future<void> openReaderTypographySettings(WidgetTester tester) async {
 }
 
 Future<void> dismissReaderTypographySettings(WidgetTester tester) async {
-  if (find.byKey(const Key('reader-settings-close')).evaluate().isEmpty) return;
-  await tester.tap(find.byKey(const Key('reader-settings-close')));
+  final close = find.byKey(const Key('reader-settings-close'));
+  if (close.evaluate().isEmpty) return;
+  await tester.ensureVisible(close);
+  await tester.pumpAndSettle();
+  await tester.tap(close);
   await tester.pumpAndSettle();
 }
 

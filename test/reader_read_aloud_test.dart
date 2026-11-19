@@ -12,19 +12,20 @@ import 'package:sembast/sembast_memory.dart';
 import 'support/reader_chrome.dart';
 
 class _ReaderFakeEngine implements ReadAloudEngine {
-  final started = Completer<void>();
+  final spoken = <String>[];
   final completed = Completer<void>();
   var stops = 0;
 
   @override
   Future<void> speak(String text) {
-    if (!started.isCompleted) started.complete();
+    spoken.add(text);
     return completed.future;
   }
 
   @override
   Future<void> stop() async {
     stops++;
+    if (!completed.isCompleted) completed.complete();
   }
 }
 
@@ -46,15 +47,31 @@ void main() {
     await database.close();
   });
 
-  // 阅读页默认沉浸式，操作顶栏/底栏前需先点正文中部唤出工具栏。
-  Future<void> showChrome(WidgetTester tester) async {
-    if (find.byKey(const Key('reader-settings')).evaluate().isNotEmpty) return;
-    final paged = find.byKey(const Key('reader-paged-view'));
-    final body = paged.evaluate().isNotEmpty
-        ? paged
-        : find.byKey(const Key('reader-scrolling-view'));
-    await tester.tapAt(tester.getRect(body).center);
+  Future<void> openAudioScreen(
+    WidgetTester tester,
+    ReadAloudController readAloud,
+  ) async {
+    addTearDown(readAloud.dispose);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReaderScreen(
+          controller: controller,
+          bookId: 'public-fusheng',
+          readAloud: readAloud,
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
+    await openReaderMoreSheet(tester);
+    final entry = find.text('设备朗读');
+    await tester.ensureVisible(entry);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.text('听书'), findsOneWidget);
   }
 
   testWidgets('reader starts and stops explicit device read aloud', (
@@ -62,41 +79,21 @@ void main() {
   ) async {
     final engine = _ReaderFakeEngine();
     final readAloud = ReadAloudController(engine: engine, supported: true);
-    addTearDown(readAloud.dispose);
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ReaderScreen(
-          controller: controller,
-          bookId: 'public-fusheng',
-          readAloud: readAloud,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await showChrome(tester);
-    await openReaderMoreSheet(tester);
-    await tester.tap(find.byKey(const Key('reader-read-aloud')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('reader-read-aloud-start')));
+    await openAudioScreen(tester, readAloud);
+    expect(engine.spoken, isEmpty);
+    expect(find.text('系统朗读 · 点播放开始'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('开始朗读'));
     await tester.pump();
-    await engine.started.future;
+    expect(find.text('正在朗读本章'), findsOneWidget);
     expect(readAloud.state, ReadAloudState.speaking);
+    final chapter = controller.book('public-fusheng')!.chapters.first;
+    expect(engine.spoken.single, startsWith(chapter.paragraphs.first));
 
-    await showChrome(tester);
-    await openReaderMoreSheet(tester);
-    await tester.tap(find.byKey(const Key('reader-read-aloud')));
+    await tester.tap(find.bySemanticsLabel('停止朗读'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('reader-read-aloud-stop')));
-    await tester.pump();
-
+    expect(find.text('系统朗读 · 点播放开始'), findsOneWidget);
     expect(readAloud.state, ReadAloudState.idle);
     expect(engine.stops, 1);
-    engine.completed.complete();
     expect(tester.takeException(), isNull);
   });
 
@@ -104,29 +101,11 @@ void main() {
     tester,
   ) async {
     final readAloud = ReadAloudController(supported: false);
-    addTearDown(readAloud.dispose);
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ReaderScreen(
-          controller: controller,
-          bookId: 'public-fusheng',
-          readAloud: readAloud,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await showChrome(tester);
-    await openReaderMoreSheet(tester);
-    await tester.tap(find.byKey(const Key('reader-read-aloud')));
-    await tester.pumpAndSettle();
-
+    await openAudioScreen(tester, readAloud);
     expect(find.text('当前平台不支持本机朗读。'), findsOneWidget);
-    expect(find.byKey(const Key('reader-read-aloud-start')), findsNothing);
+    expect(find.bySemanticsLabel('开始朗读'), findsNothing);
+    expect(find.text('系统朗读 · 点播放开始'), findsNothing);
+    expect(readAloud.state, ReadAloudState.idle);
     expect(tester.takeException(), isNull);
   });
 }

@@ -6,6 +6,9 @@ import '../components/reader_preferences.dart';
 import '../design_icons.dart';
 import '../theme.dart';
 
+// Flutter injects the release name from pubspec (or --build-name).
+const _buildName = String.fromEnvironment('FLUTTER_BUILD_NAME');
+
 /// 通用设置：把散落在别处的低频入口收在一起，按设计稿分组呈现。
 class AppSettingsScreen extends StatefulWidget {
   const AppSettingsScreen({
@@ -130,11 +133,11 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                   ListRow(
                     icon: DesignIcons.info,
                     title: '关于阅读',
-                    trailingText: '0.1.0',
+                    trailingText: _buildName,
                     onTap: () => showLicensePage(
                       context: context,
                       applicationName: '阅读',
-                      applicationVersion: '0.1.0',
+                      applicationVersion: _buildName,
                     ),
                   ),
                 ],

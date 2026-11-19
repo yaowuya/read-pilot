@@ -1,125 +1,53 @@
-# 相对 `docs/阅读助手_完整设计稿.html` 的逐页还原审计
+# 阅读助手设计稿 · 27 屏还原核对
 
-基准：设计稿 **27 个 screen**（`screens[]` 注册表）+ 全局 **Lucide** 图标 + `AppColors` token。  
-应用：**Flutter Material 3** + `lib/ui/components/design.dart` 结构组件 + **Material Icons**（非 Lucide）。
+基准：[完整设计稿的 27 屏清单](<阅读助手_完整设计稿.html#L669-L697>)。结论：**主要页面和阅读路径有对应实现，但交互与视觉都不是完整还原。** 27 屏均核对了设计稿与 Flutter 源码，另在 Chromium 的两个 390 × 844 视口并排查看了设计稿与本次 Flutter Web release 的书架和阅读目录。这不是 27 屏真机像素验收。随后在 MuMu Android 15 上用实际书源复验了长目录和自动缓存，结果见下。
 
-图例：**✅** 结构/交互基本对齐 · **⚠️** 有明显视觉或图标偏差 · **❌** 缺失或与设计冲突 · **➖** 设计有、产品刻意不做
+当前应用名称「阅读」与演示名「阅见」不同，属于产品选择；新版启动图标不改界面配色。核心导航和阅读工具有 [Lucide 封装](<../lib/ui/design_icons.dart>)，不能笼统判为全站 Material 图标。[当前主题](<../lib/ui/theme.dart#L9-L26>)的主蓝 `#2878F0` 与画布灰 `#F3F4F6` **符合 [HTML 色板](<阅读助手_完整设计稿.html#L12>)**，无需为还原此稿而改色。另一本[前端规范](<../fp-docs/settings/frontend.md#L28-L33>)记作 `#2468DE` / `#F7F8FA`，两份文档尚未统一。
 
----
+## 实际画面对照
 
-## 全局（所有页面）
+- [书架对照图](<design-check/shelf-web.png>)：标题、筛选、继续阅读卡、三列书架和底部三栏都在。稿中的书架页面是白底，运行版为浅灰底，运行版选中的导航图标是蓝色。两边使用不同的示例书与分组；不能把书名、封面、数量或 Web 没有模拟系统状态栏算作布局缺陷。
+- [阅读目录对照图](<design-check/toc-web.png>)：从运行版阅读工具的「目录」打开。封面、搜索、双标签和章节状态能对应；稿中是白底独立页，只对当前章文字着蓝。运行版是跟随阅读底色的底部弹层，当前行有浅蓝底，另有排序及实际缓存章数。
 
-| 维度 | 设计稿 | 当前 App | 判定 |
-|------|--------|----------|------|
-| 图标体系 | Lucide（如 `List`/`RefreshCw`/`ChevronLeft`） | `Icons.*` Material 线性图标 | ⚠️ **全站未像素级还原** |
-| 主色 / 背景 | `#2878F0` / `#F3F4F6` 等 | `lib/ui/theme.dart` 已按稿抄写 | ✅ |
-| 底部导航 | 书架 / 发现 / 我的 + 选中蓝点 | 三项 + 自绘 tab（`Icons.auto_stories`/`explore`/`person`） | ⚠️ 图标非 Lucide；交互对齐 |
-| 顶栏 | `.app-topbar` 圆钮 + 居中标题 | 各页混用 `LargeTitle` / `AppTopBar` | ⚠️ 部分页仍用 `AppBar` 默认样式 |
-| 状态栏壳 | 设计含假 `.statusbar` | 系统状态栏 | ➖ 故意不做 |
+MuMu 补验：在无旧数据的 Android 15 实例中，从同一份书源包导入「玄幻阁」。实际搜索后，《遮天》列出 1,857 章，《我在现代留过学》列出 1,318 章。两本各打开首章后，未点下载，目录缓存计数均从 0 增至 2。该测试验证目录和下一章预取，不代表整书离线或逐屏视觉验收。
 
----
+## 优先复验
 
-## 逐页对照
+1. **搜索范围要限制实际请求。** 现在选中的来源没有传给搜索调度；范围外来源仍可能参与聚合，暂停后的「继续」会重新开始。[范围与搜索](<../lib/ui/screens/search_screen.dart#L113-L134>) · [提交与继续](<../lib/ui/screens/search_screen.dart#L186-L255>)
+2. **分组需要明确是移动还是多归属。** 设计稿是单归属、可移回根书架、可新建并移入；应用的批量入口将书追加到已有分组，不移掉旧归属，也不进入目标组。[稿中流程](<阅读助手_完整设计稿.html#L769-L783>) · [当前批量流程](<../lib/ui/screens/bookshelf_screen.dart#L129-L183>)
+3. **补齐阅读链路断点。** 详情页「目录」不可点击；默认分页阅读不能划词；宋体/黑体只改变设置面板预览，不作用于正文。先修真实操作，再对照间距和动效。[详情](<../lib/ui/components/book_details.dart#L363-L383>) · [阅读器](<../lib/ui/screens/reader_screen.dart>) · [排版设置](<../lib/ui/components/reader_preferences.dart#L165-L184>)
+4. **别把占位控件当成已实现。** 助手「保存到笔记」实际只复制，笔记导出没有文件，通用设置开关和听书控制也有未接入项。建议补功能或改成符合现状的文案。
 
-### 日常入口（home）
+## 逐屏对照
 
-| ID | 设计标题 | App 入口 | 布局/结构 | 图标 | 备注 |
-|----|----------|----------|-----------|------|------|
-| `shelf` | 书架 | `bookshelf_screen.dart` | ✅ | ⚠️ | 大标题、筛选、继续读、三列网格、添加卡、整理模式已有；**分组封面 2×2 拼贴**与稿需肉眼再对间距 |
-| `shelfGroups` | 分组书架 | 书架内分组路由 | ✅ | ⚠️ | 组内网格、返回、更多菜单；页脚「N 本书 · 组名」有 |
-| `shelfOrganize` | 批量分组 | 书架「选择」模式 | ✅ | ⚠️ | 全选/移出/分组到；底部批量条样式接近稿 |
-| `discover` | 发现 | `discover_screen.dart` | ✅ | ⚠️ | 搜索、最近搜索、浏览书源、能力标签；**管理发现来源**为圆钮 |
-| `profile` | 我的 | `profile_screen.dart` | ✅ | ⚠️ | 统计卡、笔记/记录、内容与数据区；头像区文案与稿「阅读者」演示不同（产品名「阅读」） |
+| # | 设计稿页面 | 已有实现 / 主要差异 |
+| --- | --- | --- |
+| 01 | 书架 | 三列、筛选、继续阅读、四封面拼贴已有；新建分组放进管理入口。[书架](<../lib/ui/screens/bookshelf_screen.dart#L325-L415>) |
+| 02 | 分组书架 | 有组名、返回、同样的三列和解散保留书籍；仍是主 Tab 下的视图，更多入口是全局管理，不是当前组的专属菜单。[分组视图](<../lib/ui/screens/bookshelf_screen.dart#L823-L858>) |
+| 03 | 批量分组 | 选中计数、全选和底栏已有；实际是追加归属，不是单归属移动。[批量操作](<../lib/ui/screens/bookshelf_screen.dart#L129-L183>) |
+| 04 | 发现 | 搜索、历史、分类及来源入口已有；「仅搜索此来源」仍受搜索范围未传入调度的问题影响。[发现](<../lib/ui/screens/discover_screen.dart#L275-L321>) |
+| 05 | 我的 | 头像、三项统计及入口层级接近；数字来自本地数据，不照搬演示值。[个人页](<../lib/ui/screens/profile_screen.dart#L47-L139>) |
+| 06 | 搜索 | 范围面板、精确匹配、历史、聚合和进度存在；真实范围及暂停恢复逻辑未对齐。[搜索](<../lib/ui/screens/search_screen.dart#L186-L263>) |
+| 07 | 书籍详情 | 封面、来源、简介、更多等已有；用底部抽屉代替独立页，目录行静态。[页面入口](<../lib/ui/app_shell.dart#L89-L105>) · [目录行](<../lib/ui/components/book_details.dart#L363-L383>) |
+| 08 | 沉浸阅读 | 暖色正文、点击区域与翻页已有；字体切换未接入阅读正文。[阅读器](<../lib/ui/screens/reader_screen.dart>) |
+| 09 | 阅读工具 | 顶栏返回、书签、更多与底栏进度和四项工具已有；本地书禁用换源符合产品逻辑。[阅读器](<../lib/ui/screens/reader_screen.dart>) |
+| 10 | 换源 | 渐进候选、字数和来源信息已有；筛选源名或作者而非章节，默认不按字数，成功后没有直接打开目录校正章节的入口。[筛选](<../lib/ui/components/source_switch_sheet.dart#L228-L255>) · [默认选项](<../lib/domain/change_source_settings.dart#L7-L23>) |
+| 11 | 目录和书签 | 封面、章名搜索、双 Tab、当前行和缓存标识已有。此次增加长列表按需渲染、定位当前章、实时更新缓存状态，并让书签跳到原段落；仍是底部弹层而非独立页。[目录实现](<../lib/ui/components/reader_toc_sheet.dart>) |
+| 12 | 阅读设置 | 字号、行距、背景、翻页等已有，增加了预设、段距等；宋体/黑体及亮度仅改预览，不改变正文。[面板](<../lib/ui/components/reader_preferences.dart#L213-L346>) |
+| 13 | 夜间阅读 | 正文颜色与稿中 `#202225` / `#C3C0B8` 一致；抽屉和控件对比度待实机核对。[色板](<../lib/ui/reader/reader_palette.dart#L46-L54>) |
+| 14 | 划线与想法 | 选词工具已有，但默认分页不支持划词；部分动作共用同一编辑弹层。[阅读器](<../lib/ui/screens/reader_screen.dart>) |
+| 15 | 阅读助手 | 本地回顾和预设问答已有，不接模型符合原型边界；自由问题没有参与回答，「保存到笔记」只是复制，引用不会跳转。[助手](<../lib/ui/components/reading_assistant_sheet.dart#L52-L135>) |
+| 16 | 听书 | 基础系统朗读、封面和目录已有；缺进度拖动、十五秒进退、语速及睡眠定时，暂停无法原处继续。[播放器](<../lib/ui/screens/audio_screen.dart#L45-L145>) |
+| 17 | 读书笔记 | 搜索、引文与章节跳转已有；导出只复制文本，不生成文件。[笔记](<../lib/ui/screens/notes_screen.dart#L109-L170>) |
+| 18 | 阅读记录 | 周切换、七日图与统计已有，使用本机数据并扩展了足迹筛选。[阅读记录](<../lib/ui/screens/reading_history_screen.dart#L158-L228>) |
+| 19 | 导入书籍 | 三入口已有，实际支持 TXT/EPUB；取消或导入失败也会离开导入页。[入口](<../lib/ui/screens/import_screen.dart#L72-L97>) · [结果处理](<../lib/ui/app_shell.dart#L130-L149>) |
+| 20 | 书源管理 | 启停、状态、校验与 JSON 预览已有；预览偏向已选/总数，未按稿展示新增/重复汇总。[导入预览](<../lib/ui/components/source_import_sheet.dart#L321-L359>) |
+| 21 | 通用设置 | 分区及入口层级已有；净化、助手和仅 Wi‑Fi 开关仅是页面临时状态，未接功能。[通用设置](<../lib/ui/screens/app_settings_screen.dart#L26-L116>) |
+| 22 | 备份与同步 | 本机备份和预览恢复已有；无 WebDAV 配置、自动备份；界面写含书源，实际本机导出不含书源。[备份](<../lib/ui/screens/backup_screen.dart#L27-L54>) · [导出](<../lib/data/app_repository.dart#L1065-L1106>) |
+| 23 | 首次打开 | 无登录、品牌标记与双按钮结构已有；两按钮走同一回调，不分别进入普通/示例书架。[欢迎](<../lib/ui/screens/welcome_screen.dart#L41-L98>) · [主壳](<../lib/ui/app_shell.dart#L222-L228>) |
+| 24 | 空书架 | 导入与新建分组文案和稿一致；新建分组会先打开管理入口。[空书架](<../lib/ui/screens/bookshelf_screen.dart#L420-L432>) |
+| 25 | 尚未添加书源 | 搜索、引导添加来源和导入本地都有继续路径。[发现空态](<../lib/ui/screens/discover_screen.dart#L613-L620>) |
+| 26 | 内容加载失败 | 有保留位置、重试与换源；没有按离线、超时或需要登录分别提供对应行动。[稿中错误态](<阅读助手_完整设计稿.html#L1021>) · [阅读器](<../lib/ui/screens/reader_screen.dart>) |
+| 27 | 读完一本书 | 封面、完成文案及笔记、助手、书架都有；顶部关闭替代导出，从此处经笔记回章节的嵌套导航仍待验证。[完成页](<../lib/ui/screens/finish_screen.dart#L46-L114>) |
 
-### 阅读链路（reading）
-
-| ID | 设计标题 | App 入口 | 布局/结构 | 图标 | 备注 |
-|----|----------|----------|-----------|------|------|
-| `search` | 搜索 | `search_screen.dart` | ⚠️ | ⚠️ | 范围/精确/聚合/进度已有；**目录式结果行**与稿的封面比例、标签密度需再对 |
-| `detail` | 书籍详情 | `book_details.dart` | ⚠️ | ⚠️ | 封面头图+指标+导读+双按钮有；**在线书操作**收进更多，与稿一致；部分 metrics 文案非演示数据 |
-| `reader` | 沉浸阅读 | `reader_screen` 沉浸态 | ⚠️ | ⚠️ | 曾去 AppBar 改浮层；**顶 `reader-head`、底 `进度%·页/总页` 右对齐**已修；**分页 inset** 已补；与稿比：head 左为章名非书名 |
-| `readerTools` | 阅读工具 | `reader_screen` 工具态 | ⚠️ | ⚠️ | `reader-tool-top` + `reader-bottom` 叠层有；底栏四工具语义已对，**仍是 Material 图标** |
-| `changeSource` | 换源 | `source_switch_sheet.dart` | ⚠️ | ⚠️ | 书上下文、筛选、进度、字数排序有；**停止/刷新/选项**图标与稿 Lucide 不一致 |
-| `toc` | 目录与书签 | `reader_toc_sheet.dart` | ⚠️ | ⚠️ | 封面块+搜索+双 tab+当前章有；章节行用 `ListTile`，非稿中 `.chapter-row` 双列序号样式 |
-| `readingSettings` | 阅读设置 | `reader_preferences.dart` + 阅读内 sheet | ⚠️ | ⚠️ | 六行排版有；**App 在面板内还含自动翻页/朗读/标注等**，设计稿「设置」仅六行 |
-| `night` | 夜间阅读 | `ReaderTheme.dark` | ✅ | ⚠️ | `#202225` / `#C3C0B8`；层级同阅读页 |
-| `selection` | 划线与想法 | 划词条 `reader-selection-bar` | ⚠️ | ⚠️ | 已改深色四动作条；**无设计稿「笔记 sheet」同屏叠层**的完整形态 |
-| `reader-more`（稿内 sheet） | 阅读工具列表 | `_showReaderMoreSheet` | ⚠️ | ⚠️ | 已有列表 sheet；**未含稿内「查看加载失败状态」**；离线/换源项视书源类型显示 |
-
-### 阅读与积累（companion）
-
-| ID | 设计标题 | App 入口 | 布局/结构 | 图标 | 备注 |
-|----|----------|----------|-----------|------|------|
-| `assistant` | 阅读助手 | `reading_assistant_sheet.dart` | ✅ | ⚠️ | 本地回顾+声明；无模型 |
-| `audio` | 听书 | `audio_screen.dart` | ⚠️ | ⚠️ | 基础 TTS 页有；**睡眠定时/15s 进退**设计标注本版弱化 |
-| `notes` | 读书笔记 | `notes_screen.dart` | ⚠️ | ⚠️ | 搜索+卡片+导出；卡片发丝线与稿需对 |
-| `stats` | 阅读记录 | `reading_history_screen.dart` | ⚠️ | ⚠️ | 周切换+柱状+三项统计；**演示数据 vs 真实活动**混合展示 |
-
-### 内容与数据（manage）
-
-| ID | 设计标题 | App 入口 | 布局/结构 | 图标 | 备注 |
-|----|----------|----------|-----------|------|------|
-| `import` | 导入书籍 | `import_screen.dart` | ⚠️ | ⚠️ | 三选项卡有；EPUB 流程展示、非完整引擎（与稿一致声明） |
-| `sources` | 书源管理 | `sources_screen.dart` | ⚠️ | ⚠️ | 功能多于稿（批量/编辑）；**视觉密度**高于稿示例 |
-| `appSettings` | 通用设置 | `app_settings_screen.dart` | ⚠️ | ⚠️ | 分区列表有；阅读排版跳转阅读设置 |
-| `backup` | 备份与同步 | `backup_screen.dart` | ⚠️ | ⚠️ | 本机备份有；**WebDAV 如实标注未接入**（与稿「演示配置」一致） |
-
-### 开始与结束（states）
-
-| ID | 设计标题 | App 入口 | 布局/结构 | 图标 | 备注 |
-|----|----------|----------|-----------|------|------|
-| `welcome` | 首次打开 | `welcome_screen.dart` | ⚠️ | ⚠️ | 有欢迎流；产品名「阅读」非稿「阅见」 |
-| `empty` | 空书架 | 书架空态 | ✅ | ⚠️ | 引导导入/找书 |
-| `noSources` | 尚未添加书源 | 发现空态 | ✅ | ⚠️ | 有 |
-| `loadError` | 内容加载失败 | `reader_screen` 错误区 | ⚠️ | ⚠️ | 重试/换源有；**非独立全屏态**，与设计独立屏略异 |
-| `finish` | 读完一本书 | `finish_screen.dart` | ⚠️ | ⚠️ | 有读完页；统计数字部分为演示/估算 |
-
----
-
-## 图标对照（阅读核心 · 用户高频反馈）
-
-| 位置 | 设计稿 Lucide | 当前 Material | 判定 |
-|------|---------------|---------------|------|
-| 底栏·目录 | `List` | `Icons.list` | ⚠️ 形体接近，非同一套 |
-| 底栏·换源 | `RefreshCw` | `Icons.refresh` | ⚠️ |
-| 底栏·笔记 | `NotebookPen` | `Icons.edit_note_outlined` | ⚠️ |
-| 底栏·设置 | `Type` | `Icons.title` | ⚠️ |
-| 顶栏·返回 | `ChevronLeft` | `CircleIconButton` + `chevron_left` | ⚠️ 结构已对 |
-| 顶栏·书签 | `Bookmark` | `bookmark_outlined` | ⚠️ |
-| 顶栏·更多 | `Ellipsis` | `more_horiz` | ⚠️ |
-| 划词条 | `Highlighter` 等 | 纯文字四按钮 | ⚠️ 已改深色条，**无 Lucide 图标** |
-| Tab·书架 | 稿为书本类 | `auto_stories_outlined` | ⚠️ |
-| Tab·发现 | `Compass` | `explore_outlined` | ⚠️ |
-| Tab·我的 | 用户轮廓 | `person_outline` | ⚠️ |
-
-**结论：图标层面目前没有任何一页达到设计稿 Lucide 像素级还原**；结构还原度高于图标。
-
----
-
-## 汇总
-
-| 类别 | 数量（约） |
-|------|------------|
-| ✅ 结构基本对齐 | 8 |
-| ⚠️ 部分对齐（含图标/密度/子状态） | 18 |
-| ❌ 明显缺失 | 0（核心屏均在代码中） |
-| ➖ 刻意不做 | 假状态栏等 |
-
-**最大系统性差距**
-
-1. **全站 Material Icons ≠ Lucide**（影响用户说的「图标不一样」）。  
-2. **阅读设置**：设计单面板六行 vs App 合并辅助能力列表。  
-3. **阅读页**：近期改为浮层头/底后曾出现排版重叠，**已通过 `\_readerContentInsets` 修复**，需重装 APK 验收。  
-4. **`fp-docs/settings/frontend.md` 仍写旧色 `#2468DE`**，与 `theme.dart` 不一致（文档滞后，非 UI 回退）。
-
----
-
-## 建议修复顺序（若继续落地）
-
-1. **P0 阅读页**：MuMu 复验沉浸/工具/更多/设置；确认分页与页脚无重叠。  
-2. **P1 图标**：`lib/ui/design_icons.dart` + `lucide_icons_flutter`；已覆盖 Tab、阅读顶栏/底栏四工具、「阅读工具」sheet 主行。
-3. **P2 阅读设置**：底栏「设置」仅 `ReaderPreferences` 六行；自动翻页/朗读/标注等在「阅读工具」→「辅助能力」。
-4. **P3 其余屏**：搜索/详情/目录/换源行的间距与封面比例按稿走查表逐项改。  
-5. **文档**：同步 `frontend.md` token 与 `PROGRESS.md` 阅读页描述（页脚、更多菜单形态）。
-
-验证：MuMu 27 屏走查截图集 + `flutter analyze` + 关键 widget 测试（本机 tester 可用时）。
+实机建议：先用两本已分组的书、两条可搜索来源及一本长目录书跑通上述操作。再按同一设备尺寸截图对照书架、详情、沉浸正文、工具与目录、夜间和失败态。

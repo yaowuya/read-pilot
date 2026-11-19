@@ -224,23 +224,15 @@ class SourceRuleSupport {
       if (rest.isEmpty) return null;
       final second = rest.indexOf('##');
       if (second < 0) {
-        return rest.trim().isEmpty
-            ? null
-            : (pattern: rest, replacement: '');
+        return rest.trim().isEmpty ? null : (pattern: rest, replacement: '');
       }
       final pattern = rest.substring(0, second);
       if (pattern.trim().isEmpty) return null;
-      return (
-        pattern: pattern,
-        replacement: rest.substring(second + 2),
-      );
+      return (pattern: pattern, replacement: rest.substring(second + 2));
     }
     final pattern = rule.substring(0, separator);
     if (pattern.trim().isEmpty) return null;
-    return (
-      pattern: pattern,
-      replacement: rule.substring(separator + 2),
-    );
+    return (pattern: pattern, replacement: rule.substring(separator + 2));
   }
 
   /// Accepts one whole-chapter cleanup rule under the regex limits.

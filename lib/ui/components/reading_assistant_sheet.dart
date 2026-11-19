@@ -330,7 +330,11 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
               ),
             ),
             const SizedBox(width: 4),
-            const Icon(DesignIcons.arrowUpRight, size: 12, color: Color(0xFF7D8DA2)),
+            const Icon(
+              DesignIcons.arrowUpRight,
+              size: 12,
+              color: Color(0xFF7D8DA2),
+            ),
           ],
         ),
       ),

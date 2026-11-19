@@ -50,13 +50,13 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
   /// Panel-local only: the preview family is not part of the saved settings.
   bool _serif = false;
 
-  /// Draft background order: paper-white, cream, eye-care, mist, night.
-  /// 设计稿四色：纸白 / 米色 / 护眼 / 夜间。晨雾映射到护眼，不单独展示。
+  /// Keep the four draft swatches first, followed by the saved mist palette.
   static const _themeOrder = <ReaderTheme>[
     ReaderTheme.light,
     ReaderTheme.paper,
     ReaderTheme.sage,
     ReaderTheme.dark,
+    ReaderTheme.mist,
   ];
 
   /// Draft leading presets keyed for tests.
@@ -361,11 +361,7 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
       children: [
         Row(
           children: [
-            const Icon(
-              DesignIcons.sunDim,
-              size: 18,
-              color: Color(0xFF9DA5AF),
-            ),
+            const Icon(DesignIcons.sunDim, size: 18, color: Color(0xFF9DA5AF)),
             Expanded(
               child: SliderTheme(
                 data: SliderThemeData(
@@ -389,11 +385,7 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
                 ),
               ),
             ),
-            const Icon(
-              DesignIcons.sun,
-              size: 18,
-              color: Color(0xFF9DA5AF),
-            ),
+            const Icon(DesignIcons.sun, size: 18, color: Color(0xFF9DA5AF)),
           ],
         ),
         const Padding(
@@ -470,8 +462,10 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
 
   Widget _themeRow() => _SettingRow(
     label: '背景',
-    child: Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    child: Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      spacing: 12,
+      runSpacing: 8,
       children: [
         for (final theme in _themeOrder)
           _ThemeSwatch(

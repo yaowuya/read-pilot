@@ -369,7 +369,7 @@ class SourceEngine {
     Chapter chapter, {
     Future<void>? abortTrigger,
   }) async {
-    _interpreter.session.clear();
+    final interpreter = _interpreter.withFreshSession();
     if (chapter.url == null) throw const SourceException('章节没有正文地址。');
     final rules = source.contentRules;
     final contentRule = _requiredRule(rules, 'ruleContent', 'content');
@@ -403,7 +403,12 @@ class SourceEngine {
         abortTrigger: abortTrigger,
       );
       final root = _ruleRoot(response.body, rules.values);
-      final extracted = await _extractRule(root, contentRule, source: source);
+      final extracted = await _extractRule(
+        root,
+        contentRule,
+        source: source,
+        interpreter: interpreter,
+      );
       paragraphs.addAll(
         isHtml
             ? _paragraphs(_fragment(extracted))
@@ -417,6 +422,7 @@ class SourceEngine {
           root,
           rules['title'],
           source: source,
+          interpreter: interpreter,
           firstOnly: true,
         );
       }
@@ -424,6 +430,7 @@ class SourceEngine {
         root,
         nextRule,
         source: source,
+        interpreter: interpreter,
         firstOnly: true,
       );
       if (nextValue.isEmpty) break;
@@ -474,10 +481,11 @@ class SourceEngine {
     RuleNode input,
     String? rule, {
     required BookSource source,
+    required RuleInterpreter interpreter,
     bool firstOnly = false,
   }) async {
     try {
-      return await _interpreter.extractWithScripts(
+      return await interpreter.extractWithScripts(
         input,
         rule,
         scriptRuntime: _scriptRuntime,

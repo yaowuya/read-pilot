@@ -157,11 +157,7 @@ class EmptyState extends StatelessWidget {
         children: [
           const Padding(
             padding: EdgeInsets.only(bottom: 16),
-            child: Icon(
-              DesignIcons.bookOpen,
-              size: 36,
-              color: AppColors.muted,
-            ),
+            child: Icon(DesignIcons.bookOpen, size: 36, color: AppColors.muted),
           ),
           Text(title, style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),

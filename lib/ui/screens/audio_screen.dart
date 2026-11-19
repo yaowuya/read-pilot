@@ -58,6 +58,7 @@ class _AudioScreenState extends State<AudioScreen> {
     return AnimatedBuilder(
       animation: widget.readAloud,
       builder: (context, _) {
+        final supported = widget.readAloud.isSupported;
         final speaking = widget.readAloud.isSpeaking;
         return Scaffold(
           backgroundColor: AppColors.background,
@@ -112,18 +113,20 @@ class _AudioScreenState extends State<AudioScreen> {
                     icon: const Icon(Icons.skip_previous, size: 32),
                   ),
                   const SizedBox(width: 18),
-                  FilledButton(
-                    key: const Key('audio-toggle'),
-                    style: FilledButton.styleFrom(
-                      shape: const CircleBorder(),
-                      minimumSize: const Size(72, 72),
+                  if (supported)
+                    FilledButton(
+                      key: const Key('audio-toggle'),
+                      style: FilledButton.styleFrom(
+                        shape: const CircleBorder(),
+                        minimumSize: const Size(72, 72),
+                      ),
+                      onPressed: _toggle,
+                      child: Icon(
+                        speaking ? Icons.pause : Icons.play_arrow,
+                        semanticLabel: speaking ? '停止朗读' : '开始朗读',
+                        size: 36,
+                      ),
                     ),
-                    onPressed: _toggle,
-                    child: Icon(
-                      speaking ? Icons.pause : Icons.play_arrow,
-                      size: 36,
-                    ),
-                  ),
                   const SizedBox(width: 18),
                   IconButton(
                     key: const Key('audio-next'),
@@ -137,7 +140,11 @@ class _AudioScreenState extends State<AudioScreen> {
               ),
               const SizedBox(height: 28),
               Text(
-                speaking ? '正在朗读本章' : '系统朗读 · 点播放开始',
+                !supported
+                    ? '当前平台不支持本机朗读。'
+                    : speaking
+                    ? '正在朗读本章'
+                    : '系统朗读 · 点播放开始',
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 12, color: AppColors.muted),
               ),

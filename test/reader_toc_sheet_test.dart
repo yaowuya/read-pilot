@@ -25,18 +25,23 @@ Book _book() => Book(
 Future<void> _open(
   WidgetTester tester, {
   Book? book,
+  int currentChapterIndex = 1,
   bool descending = false,
   Future<void> Function(bool)? onOrderChanged,
   ValueChanged<int>? onChapterSelected,
+  List<Bookmark> bookmarks = const [],
+  ValueChanged<Bookmark>? onBookmarkSelected,
 }) => tester.pumpWidget(
   MaterialApp(
     home: Scaffold(
       body: ReaderTocSheet(
         book: book ?? _book(),
-        currentChapterIndex: 1,
+        currentChapterIndex: currentChapterIndex,
         descending: descending,
         onOrderChanged: onOrderChanged ?? (_) async {},
         onChapterSelected: onChapterSelected ?? (_) {},
+        bookmarks: bookmarks,
+        onBookmarkSelected: onBookmarkSelected,
       ),
     ),
   ),
@@ -49,7 +54,9 @@ List<String?> _titles(WidgetTester tester) {
       indices.add(i);
     }
   }
-  indices.sort();
+  double top(int index) =>
+      tester.getTopLeft(find.byKey(ValueKey('toc-chapter-$index'))).dy;
+  indices.sort((a, b) => top(a).compareTo(top(b)));
   return [
     for (final index in indices)
       tester
@@ -76,6 +83,28 @@ void _expectCurrentChapter(WidgetTester tester, int index) {
 }
 
 void main() {
+  testWidgets('opening a 10,000 chapter directory builds only visible rows', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      book: _book().copyWith(
+        chapters: [
+          for (var index = 0; index < 10000; index++)
+            Chapter(id: '$index', title: '测试第 $index 章'),
+        ],
+      ),
+    );
+    expect(find.byKey(const ValueKey('toc-chapter-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('toc-chapter-9999')), findsNothing);
+    final builtRows = find.byWidgetPredicate(
+      (widget) =>
+          widget.key is ValueKey<String> &&
+          (widget.key! as ValueKey<String>).value.startsWith('toc-chapter-'),
+    );
+    expect(builtRows.evaluate().length, lessThan(100));
+  });
+
   testWidgets('descending display preserves original indices and markers', (
     tester,
   ) async {
@@ -148,7 +177,7 @@ void main() {
       await tester.pump();
       expect(tester.widget<IconButton>(order).onPressed, isNull);
       expect(
-        tester.widget<ListTile>(find.byType(ListTile).first).onTap,
+        tester.widget<InkWell>(find.byKey(const Key('toc-chapter-0'))).onTap,
         isNull,
       );
       await tester.pumpWidget(const SizedBox());
@@ -170,10 +199,81 @@ void main() {
     tester,
   ) async {
     await _open(tester, book: _book().copyWith(chapters: []));
-    expect(find.byType(ListTile), findsNothing);
+    expect(find.text('还没有章节'), findsOneWidget);
+    expect(
+      tester.widget<InkWell>(find.byKey(const Key('toc-current'))).onTap,
+      isNull,
+    );
     await tester.tap(find.byKey(const Key('reader-toc-order')));
     await tester.pumpAndSettle();
-    expect(find.byType(ListTile), findsNothing);
+    expect(find.text('还没有章节'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('bookmarks show only this book and retain the paragraph anchor', (
+    tester,
+  ) async {
+    final book = _book().copyWith(
+      chapters: [
+        Chapter(id: 'one', title: '章节', paragraphs: ['一', '二', '三']),
+      ],
+    );
+    Bookmark mark(String bookId) => Bookmark(
+      id: 'mark-$bookId',
+      bookId: bookId,
+      chapterIndex: 0,
+      paragraphIndex: 2,
+      quote: '三',
+      note: '笔记：$bookId',
+      createdAt: DateTime.utc(2026),
+    );
+    Bookmark? selected;
+    await _open(
+      tester,
+      book: book,
+      currentChapterIndex: 0,
+      bookmarks: [mark('other'), mark(book.id)],
+      onChapterSelected: (_) =>
+          fail('A bookmark must not reset to the first paragraph'),
+      onBookmarkSelected: (value) => selected = value,
+    );
+    await tester.tap(find.byKey(const Key('toc-tab-bookmarks')));
+    await tester.pumpAndSettle();
+    expect(find.text('笔记：other'), findsNothing);
+    await tester.tap(find.text('笔记：${book.id}'));
+    expect(selected?.bookId, book.id);
+    expect(selected?.chapterIndex, 0);
+    expect(selected?.paragraphIndex, 2);
+  });
+
+  testWidgets('opens near the current chapter and searches all titles', (
+    tester,
+  ) async {
+    int? chosen;
+    await _open(
+      tester,
+      currentChapterIndex: 8000,
+      book: _book().copyWith(
+        chapters: [
+          for (var index = 0; index < 10000; index++)
+            Chapter(id: '$index', title: 'Chapter $index'),
+        ],
+      ),
+      onChapterSelected: (index) => chosen = index,
+    );
+    final current = find.byKey(const Key('toc-chapter-8000'));
+    expect(current.hitTestable(), findsOneWidget);
+    _expectCurrentChapter(tester, 8000);
+    expect(find.byKey(const Key('toc-chapter-0')), findsNothing);
+    await tester.enterText(
+      find.byKey(const Key('toc-search-field')),
+      '  CHAPTER 9999 ',
+    );
+    await tester.pumpAndSettle();
+    final result = find.byKey(const Key('toc-chapter-9999'));
+    expect(result.hitTestable(), findsOneWidget);
+    expect(current, findsNothing);
+    await tester.tap(result);
+    expect(chosen, 9999);
   });
 }

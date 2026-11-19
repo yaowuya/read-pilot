@@ -68,9 +68,6 @@ void main() {
   });
 
   test('accepts ##pattern##replacement form', () {
-    expect(
-      const ContentReplacement().apply('第12章广告', r'##广告##'),
-      '第12章',
-    );
+    expect(const ContentReplacement().apply('第12章广告', r'##广告##'), '第12章');
   });
 }

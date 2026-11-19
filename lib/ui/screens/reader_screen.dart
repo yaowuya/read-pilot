@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show precisionErrorTolerance;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -37,14 +38,11 @@ import 'notes_screen.dart';
 /// 沉浸态 `.reader-head` 固定高度（与 CSS 一致）。
 const double _immersiveHeadHeight = 36;
 
-/// 工具顶栏 `.reader-tool-top` 大致占用（含少量内边距）。
-const double _toolTopHeight = 48;
+/// Reading line inside the scroll viewport, below the immersive heading.
+const double _scrollReadingLine = 20;
 
-/// 沉浸页脚 + 底边距（10px 字高 + 29px 边距）。
-const double _immersiveFooterReserve = 34;
-
-/// 底栏工具区叠层占用的大致高度（进度条 + 四宫格 + 内边距）。
-const double _toolBottomReserve = 168;
+/// Extra margin inside the viewport between the running head and footer.
+const double _pageMargin = 12;
 
 /// Space between the chapter title and the first line of body text.
 const double _titleBodyGap = 16;
@@ -88,6 +86,8 @@ class _ReaderScreenState extends State<ReaderScreen>
   String? _error;
   String? _saveError;
   Timer? _saveTimer;
+  Timer? _prefetchTimer;
+  Future<void>? _prefetchInFlight;
   Timer? _autoReadTimer;
   int? _autoReadSeconds;
   double _lastWidth = 0;
@@ -223,10 +223,8 @@ class _ReaderScreenState extends State<ReaderScreen>
           color: _markColor(mark.color).withValues(alpha: .26),
           borderRadius: BorderRadius.circular(4),
         ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2),
-          child: child,
-        ),
+        // 标注只着色，不能缩窄段落导致测量好的分页重新换行。
+        child: child,
       ),
     );
   }
@@ -445,11 +443,34 @@ class _ReaderScreenState extends State<ReaderScreen>
     });
   }
 
+  void _scheduleChapterPrefetch(int generation) {
+    if (!book.isRemote || _chapterIndex + 1 >= book.chapters.length) return;
+    // Give the current page and rapid chapter jumps priority. An in-flight
+    // request can finish (or be used by a foreground read); never queue a range.
+    _prefetchTimer = Timer(const Duration(milliseconds: 600), () async {
+      await _prefetchInFlight;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (!_canUseLoad(generation) ||
+          _leaving ||
+          (lifecycle != null && lifecycle != AppLifecycleState.resumed)) {
+        return;
+      }
+      final pending = controller.prefetchNextChapter(
+        widget.bookId,
+        _chapterIndex,
+      );
+      _prefetchInFlight = pending;
+      await pending;
+      if (identical(_prefetchInFlight, pending)) _prefetchInFlight = null;
+    });
+  }
+
   Future<void> _load(int index, int paragraph) async {
     // 较早发起的请求可能较晚完成，不能覆盖用户后来选择的章节。
     final generation = ++_generation;
     final current = book;
     _saveTimer?.cancel();
+    _prefetchTimer?.cancel();
     setState(() {
       _bindingSourceId = current.sourceId;
       _bindingChapterId = index >= 0 && index < current.chapters.length
@@ -481,6 +502,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         );
       });
       _recordChapterActivity(generation, current, index);
+      _scheduleChapterPrefetch(generation);
       // 段落偏移依赖本轮布局；字号或视口变化后也要重新定位。
       _scheduleRestore(_paragraphIndex);
     } catch (error) {
@@ -513,7 +535,12 @@ class _ReaderScreenState extends State<ReaderScreen>
       final offset = RenderAbstractViewport.of(
         target,
       ).getOffsetToReveal(target, 0).offset;
-      _scroll.jumpTo(offset.clamp(0, _scroll.position.maxScrollExtent));
+      _scroll.jumpTo(
+        (offset - _scrollReadingLine).clamp(
+          0,
+          _scroll.position.maxScrollExtent,
+        ),
+      );
     }
     _paragraphIndex = index;
     _restoring = false;
@@ -532,7 +559,8 @@ class _ReaderScreenState extends State<ReaderScreen>
       final offset = RenderAbstractViewport.of(
         target,
       ).getOffsetToReveal(target, 0).offset;
-      if (offset <= _scroll.offset + 12) {
+      if (offset <=
+          _scroll.offset + _scrollReadingLine + precisionErrorTolerance) {
         visible = index;
       } else {
         break;
@@ -687,6 +715,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       unawaited(_readAloud.stop());
     }
     _saveTimer?.cancel();
+    _prefetchTimer?.cancel();
     _autoReadTimer?.cancel();
     _scroll.dispose();
     _pageController?.dispose();
@@ -741,7 +770,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     },
     child: Builder(
       builder: (context) {
-        final insets = _readerContentInsets(context, width);
+        final horizontal = _chapterSideMargin(width);
         return SingleChildScrollView(
           key: const Key('reader-scrolling-view'),
           controller: _scroll,
@@ -751,76 +780,82 @@ class _ReaderScreenState extends State<ReaderScreen>
               constraints: const BoxConstraints(maxWidth: 760),
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
-                  insets.horizontal,
-                  insets.top,
-                  insets.horizontal,
-                  insets.bottom + 56,
+                  horizontal,
+                  _scrollReadingLine,
+                  horizontal,
+                  56,
                 ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  chapter.title,
-                  textScaler: TextScaler.noScaling,
-                  style: TextStyle(
-                    fontSize: 26,
-                    height: 1.6,
-                    fontWeight: FontWeight.w600,
-                    color: ink,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  book.isExcerpt ? '公版原文节选 · 已保存在本机' : '本章已缓存 · 可离线阅读',
-                  style: TextStyle(fontSize: 12, color: muted),
-                ),
-                const SizedBox(height: 36),
-                for (var index = 0; index < chapter.paragraphs.length; index++)
-                  Padding(
-                    key: _paragraphKeys[index],
-                    padding: EdgeInsets.only(bottom: settings.paragraphSpacing),
-                    child: _markedParagraph(
-                      index,
-                      _chapter!.paragraphs[index],
-                      ReaderParagraph(
-                        text: chapter.paragraphs[index],
-                        selectable: !_hasActiveDisplayRules,
-                        highlights: _hasActiveDisplayRules
-                            ? const []
-                            : _rangeHighlights(
-                                index,
-                                _chapter!.paragraphs[index],
-                              ),
-                        onSelectionChanged: _hasActiveDisplayRules
-                            ? null
-                            : (text) => _onParagraphSelection(index, text),
-                        style: TextStyle(
-                          inherit: false,
-                          fontWeight: settings.boldText
-                              ? FontWeight.bold
-                              : FontWeight.w400,
-                          fontFamily: 'NotoSansSC',
-                          fontSize: settings.fontSize,
-                          height: settings.lineHeight,
-                          color: ink,
-                        ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      chapter.title,
+                      textScaler: TextScaler.noScaling,
+                      style: TextStyle(
+                        fontSize: 26,
+                        height: 1.6,
+                        fontWeight: FontWeight.w600,
+                        color: ink,
                       ),
                     ),
-                  ),
-                const SizedBox(height: 32),
-                Center(
-                  child: Text(
-                    _chapterIndex + 1 == book.chapters.length
-                        ? (book.isExcerpt ? '本书节选至此，感谢阅读。' : '全文完。')
-                        : '本章结束，继续下一章。',
-                    style: TextStyle(fontSize: 13, color: muted),
-                  ),
+                    const SizedBox(height: 12),
+                    Text(
+                      book.isExcerpt ? '公版原文节选 · 已保存在本机' : '本章已缓存 · 可离线阅读',
+                      style: TextStyle(fontSize: 12, color: muted),
+                    ),
+                    const SizedBox(height: 36),
+                    for (
+                      var index = 0;
+                      index < chapter.paragraphs.length;
+                      index++
+                    )
+                      Padding(
+                        key: _paragraphKeys[index],
+                        padding: EdgeInsets.only(
+                          bottom: settings.paragraphSpacing,
+                        ),
+                        child: _markedParagraph(
+                          index,
+                          _chapter!.paragraphs[index],
+                          ReaderParagraph(
+                            text: chapter.paragraphs[index],
+                            selectable: !_hasActiveDisplayRules,
+                            highlights: _hasActiveDisplayRules
+                                ? const []
+                                : _rangeHighlights(
+                                    index,
+                                    _chapter!.paragraphs[index],
+                                  ),
+                            onSelectionChanged: _hasActiveDisplayRules
+                                ? null
+                                : (text) => _onParagraphSelection(index, text),
+                            style: TextStyle(
+                              inherit: false,
+                              fontWeight: settings.boldText
+                                  ? FontWeight.bold
+                                  : FontWeight.w400,
+                              fontFamily: 'NotoSansSC',
+                              fontSize: settings.fontSize,
+                              height: settings.lineHeight,
+                              color: ink,
+                            ),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 32),
+                    Center(
+                      child: Text(
+                        _chapterIndex + 1 == book.chapters.length
+                            ? (book.isExcerpt ? '本书节选至此，感谢阅读。' : '全文完。')
+                            : '本章结束，继续下一章。',
+                        style: TextStyle(fontSize: 13, color: muted),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
-        ),
-      ),
         );
       },
     ),
@@ -976,17 +1011,15 @@ class _ReaderScreenState extends State<ReaderScreen>
     await _turnPage(1, itemCount);
   }
 
-  void _toggleChrome() => setState(() {
-    _chromeVisible = !_chromeVisible;
-    _pageLayoutKey = null;
-  });
+  void _toggleChrome() => setState(() => _chromeVisible = !_chromeVisible);
 
   /// 设计稿 `reader-footer` 右侧：`进度% · 页/总页`；顶部已有章名时不重复展示。
   double _liveReadingProgress(ReaderSettings settings) {
     final chapters = book.chapters.length;
     if (chapters == 0) return book.progress;
     if (book.finished) return 1;
-    final inChapter = settings.flow == ReaderFlow.paged &&
+    final inChapter =
+        settings.flow == ReaderFlow.paged &&
             !_pagedFallback &&
             _pageLayout != null
         ? (_visiblePage + 1) / math.max(1, _pageLayout!.pages.length)
@@ -998,26 +1031,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     return ((_chapterIndex + inChapter.clamp(0, 1)) / chapters).clamp(0, 1);
   }
 
-  /// 浮层不占 AppBar 后，分页必须按顶/底叠层预留高度，否则会与正文抢同一行。
-  ({double top, double bottom, double horizontal}) _readerContentInsets(
-    BuildContext context,
-    double width,
-  ) {
-    final safe = MediaQuery.paddingOf(context);
-    final horizontal = width < 650 ? 29.0 : 48.0;
-    if (_chromeVisible) {
-      return (
-        top: safe.top + _toolTopHeight,
-        bottom: safe.bottom + _toolBottomReserve,
-        horizontal: horizontal,
-      );
-    }
-    return (
-      top: safe.top + _immersiveHeadHeight,
-      bottom: safe.bottom + _immersiveFooterReserve,
-      horizontal: horizontal,
-    );
-  }
+  double _chapterSideMargin(double width) => width < 650 ? 29 : 48;
 
   String _immersiveFooterLabel(ReaderSettings settings) {
     final percent = (_liveReadingProgress(settings) * 100).round();
@@ -1064,127 +1078,119 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   /// 设计稿 `reader-more`：离线/换源/搜索/笔记/读完等；自动翻页与标注等不在「阅读设置」里。
   List<Widget> _readerAuxiliaryToolRows(BuildContext sheetContext) => [
-        const SectionLabel('辅助能力'),
-        ListTile(
-          key: const Key('reader-auto-read'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('自动翻页'),
-          subtitle: Text(
-            _autoReadActive ? '当前每 ${_autoReadSeconds!} 秒翻一页' : '仅支持分页阅读',
-          ),
-          trailing: Icon(
-            _autoReadActive
-                ? DesignIcons.pause
-                : DesignIcons.timer,
-          ),
-          enabled: _autoReadActive || _canStartAutoRead,
-          onTap: _autoReadActive || _canStartAutoRead
-              ? () {
-                  Navigator.pop(sheetContext);
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) _showAutoReadControls();
-                  });
-                }
-              : null,
-        ),
-        ListTile(
-          key: const Key('reader-read-aloud'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('设备朗读'),
-          subtitle: Text(
-            _readAloud.isSpeaking
-                ? '正在朗读当前章节'
-                : (_readAloud.isSupported
-                      ? '使用设备已安装的中文语音'
-                      : '仅 Android 设备可用'),
-          ),
-          trailing: Icon(
-            _readAloud.isSpeaking
-                ? DesignIcons.stopCircle
-                : DesignIcons.volume,
-          ),
-          onTap: () {
-            Navigator.pop(sheetContext);
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) _openAudio();
-            });
-          },
-        ),
-        ListTile(
-          key: const Key('reader-mark'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('段落标注'),
-          subtitle: const Text('标注当前显示段落，可添加本地备注'),
-          trailing: const Icon(DesignIcons.highlighter),
-          onTap: () {
-            Navigator.pop(sheetContext);
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) _showMarkSheet();
-            });
-          },
-        ),
-        ListTile(
-          key: const Key('reader-selected-text-mark'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('选中文字标注'),
-          subtitle: Text(
-            _hasActiveDisplayRules
-                ? '正文显示替换启用时不可使用'
-                : controller.settings.flow != ReaderFlow.scrolling
-                ? '切换到上下滚动后可选择文字'
-                : _canMarkSelectedText
-                ? '已选择唯一文字片段'
-                : '长按并拖动选择当前段落文字',
-          ),
-          trailing: const Icon(DesignIcons.type),
-          enabled: _canMarkSelectedText,
-          onTap: !_canMarkSelectedText
-              ? null
-              : () {
-                  Navigator.pop(sheetContext);
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) _showSelectedTextMarkSheet();
-                  });
-                },
-        ),
-        ListTile(
-          key: const Key('reader-selected-explain'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('解释这段文字'),
-          subtitle: Text(
-            _canExplainSelection
-                ? '用本机已读内容回顾这一段，不连接模型'
-                : controller.settings.flow != ReaderFlow.scrolling
-                ? '切换到上下滚动后可选择文字'
-                : '长按并拖动选择当前段落文字',
-          ),
-          trailing: const Icon(DesignIcons.sparkles),
-          enabled: _canExplainSelection,
-          onTap: !_canExplainSelection
-              ? null
-              : () {
-                  Navigator.pop(sheetContext);
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) _openSelectionAssistant();
-                  });
-                },
-        ),
-        ListTile(
-          key: const Key('reader-mark-manager'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('段落标注管理'),
-          subtitle: Text(
-            '本书已保存 ${controller.readerMarks(widget.bookId).length} 条本地标注',
-          ),
-          trailing: const Icon(DesignIcons.bookmark),
-          onTap: () {
-            Navigator.pop(sheetContext);
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) unawaited(_showMarkManager());
-            });
-          },
-        ),
-      ];
+    const SectionLabel('辅助能力'),
+    ListTile(
+      key: const Key('reader-auto-read'),
+      contentPadding: EdgeInsets.zero,
+      title: const Text('自动翻页'),
+      subtitle: Text(
+        _autoReadActive ? '当前每 ${_autoReadSeconds!} 秒翻一页' : '仅支持分页阅读',
+      ),
+      trailing: Icon(_autoReadActive ? DesignIcons.pause : DesignIcons.timer),
+      enabled: _autoReadActive || _canStartAutoRead,
+      onTap: _autoReadActive || _canStartAutoRead
+          ? () {
+              Navigator.pop(sheetContext);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _showAutoReadControls();
+              });
+            }
+          : null,
+    ),
+    ListTile(
+      key: const Key('reader-read-aloud'),
+      contentPadding: EdgeInsets.zero,
+      title: const Text('设备朗读'),
+      subtitle: Text(
+        _readAloud.isSpeaking
+            ? '正在朗读当前章节'
+            : (_readAloud.isSupported ? '使用设备已安装的中文语音' : '仅 Android 设备可用'),
+      ),
+      trailing: Icon(
+        _readAloud.isSpeaking ? DesignIcons.stopCircle : DesignIcons.volume,
+      ),
+      onTap: () {
+        Navigator.pop(sheetContext);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _openAudio();
+        });
+      },
+    ),
+    ListTile(
+      key: const Key('reader-mark'),
+      contentPadding: EdgeInsets.zero,
+      title: const Text('段落标注'),
+      subtitle: const Text('标注当前显示段落，可添加本地备注'),
+      trailing: const Icon(DesignIcons.highlighter),
+      onTap: () {
+        Navigator.pop(sheetContext);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _showMarkSheet();
+        });
+      },
+    ),
+    ListTile(
+      key: const Key('reader-selected-text-mark'),
+      contentPadding: EdgeInsets.zero,
+      title: const Text('选中文字标注'),
+      subtitle: Text(
+        _hasActiveDisplayRules
+            ? '正文显示替换启用时不可使用'
+            : controller.settings.flow != ReaderFlow.scrolling
+            ? '切换到上下滚动后可选择文字'
+            : _canMarkSelectedText
+            ? '已选择唯一文字片段'
+            : '长按并拖动选择当前段落文字',
+      ),
+      trailing: const Icon(DesignIcons.type),
+      enabled: _canMarkSelectedText,
+      onTap: !_canMarkSelectedText
+          ? null
+          : () {
+              Navigator.pop(sheetContext);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _showSelectedTextMarkSheet();
+              });
+            },
+    ),
+    ListTile(
+      key: const Key('reader-selected-explain'),
+      contentPadding: EdgeInsets.zero,
+      title: const Text('解释这段文字'),
+      subtitle: Text(
+        _canExplainSelection
+            ? '用本机已读内容回顾这一段，不连接模型'
+            : controller.settings.flow != ReaderFlow.scrolling
+            ? '切换到上下滚动后可选择文字'
+            : '长按并拖动选择当前段落文字',
+      ),
+      trailing: const Icon(DesignIcons.sparkles),
+      enabled: _canExplainSelection,
+      onTap: !_canExplainSelection
+          ? null
+          : () {
+              Navigator.pop(sheetContext);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _openSelectionAssistant();
+              });
+            },
+    ),
+    ListTile(
+      key: const Key('reader-mark-manager'),
+      contentPadding: EdgeInsets.zero,
+      title: const Text('段落标注管理'),
+      subtitle: Text(
+        '本书已保存 ${controller.readerMarks(widget.bookId).length} 条本地标注',
+      ),
+      trailing: const Icon(DesignIcons.bookmark),
+      onTap: () {
+        Navigator.pop(sheetContext);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_showMarkManager());
+        });
+      },
+    ),
+  ];
 
   void _showReaderMoreSheet() {
     final dark = ReaderPalette.of(controller.settings.theme).isDark;
@@ -1324,9 +1330,7 @@ class _ReaderScreenState extends State<ReaderScreen>
               KeyedSubtree(
                 key: const Key('reader-tool-theme'),
                 child: ListRow(
-                  icon: dark
-                      ? DesignIcons.sun
-                      : DesignIcons.moon,
+                  icon: dark ? DesignIcons.sun : DesignIcons.moon,
                   title: dark ? '切换到日间' : '切换到夜间',
                   onTap: () {
                     Navigator.pop(sheetContext);
@@ -1366,8 +1370,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     required Color muted,
   }) => LayoutBuilder(
     builder: (context, constraints) {
-      final insets = _readerContentInsets(context, constraints.maxWidth);
-      final horizontalPadding = insets.horizontal;
+      final horizontalPadding = _chapterSideMargin(constraints.maxWidth);
       final contentWidth = math.max(
         1.0,
         math.min(760.0, constraints.maxWidth) - horizontalPadding * 2,
@@ -1375,7 +1378,7 @@ class _ReaderScreenState extends State<ReaderScreen>
 
       final contentHeight = math.max(
         1.0,
-        constraints.maxHeight - insets.top - insets.bottom,
+        constraints.maxHeight - 2 * _pageMargin,
       );
       final bodyStyle = TextStyle(
         inherit: false,
@@ -1397,10 +1400,12 @@ class _ReaderScreenState extends State<ReaderScreen>
         text: TextSpan(text: chapter.title, style: titleStyle),
         textDirection: TextDirection.ltr,
       )..layout(maxWidth: contentWidth);
+      // A page needs room for the chapter title and a few lines to read;
+      // a one-line first page is better presented as a continuous scroll.
       final minimumHeight =
           titleMeasurement.height +
           _titleBodyGap +
-          settings.fontSize * settings.lineHeight;
+          3 * settings.fontSize * settings.lineHeight;
       titleMeasurement.dispose();
       // Landscape and large accessibility text must remain readable, not crash.
       if (contentHeight < minimumHeight) {
@@ -1419,7 +1424,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       if (_pagedFallback) _pageLayoutKey = null;
       _pagedFallback = false;
       final layoutKey =
-          '${chapter.id}|$_displayRulesRevision|$_chromeVisible|'
+          '${chapter.id}|$_displayRulesRevision|'
           '${contentWidth.toStringAsFixed(1)}|${contentHeight.toStringAsFixed(1)}|'
           '${settings.fontSize}|${settings.lineHeight}|'
           '${settings.paragraphSpacing}|${settings.boldText}';
@@ -1500,11 +1505,9 @@ class _ReaderScreenState extends State<ReaderScreen>
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 760),
                       child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          horizontalPadding,
-                          insets.top,
-                          horizontalPadding,
-                          insets.bottom,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: horizontalPadding,
+                          vertical: _pageMargin,
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1642,52 +1645,37 @@ class _ReaderScreenState extends State<ReaderScreen>
                 if (_loading || bindingChanged) {
                   return const Center(child: CircularProgressIndicator());
                 }
+                final top = _chromeVisible
+                    ? _readerToolTop(
+                        background: background,
+                        ink: ink,
+                        bindingChanged: bindingChanged,
+                      )
+                    : _readerImmersiveHead(book: book, muted: muted);
+                final tools = _chromeVisible
+                    ? _readerToolChrome(
+                        book: book,
+                        settings: settings,
+                        background: background,
+                        ink: ink,
+                        muted: muted,
+                        nextDisabled: nextDisabled,
+                      )
+                    : null;
                 if (_error != null) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(32),
+                  // Keep navigation and recovery actions reachable even when the
+                  // landscape viewport cannot fit both toolbars and the error.
+                  return SingleChildScrollView(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: constraints.maxHeight,
+                      ),
                       child: Column(
-                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Icon(
-                            DesignIcons.cloudOff,
-                            size: 36,
-                            color: muted,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            '这一章，暂时没有加载出来',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w600,
-                              color: ink,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            _error!,
-                            style: TextStyle(color: muted, height: 1.6),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            '阅读进度已为你保留。',
-                            style: TextStyle(fontSize: 12, color: muted),
-                          ),
-                          const SizedBox(height: 22),
-                          FilledButton(
-                            key: const Key('reader-error-retry'),
-                            onPressed: () =>
-                                _load(_chapterIndex, _requestedParagraphIndex),
-                            child: const Text('重新加载'),
-                          ),
-                          if (book.isRemote)
-                            TextButton(
-                              key: const Key('reader-error-change-source'),
-                              onPressed: _changeSource,
-                              child: const Text('换个来源试试'),
-                            ),
+                          top,
+                          _chapterLoadError(_error!, ink: ink, muted: muted),
+                          ?tools,
                         ],
                       ),
                     ),
@@ -1699,38 +1687,10 @@ class _ReaderScreenState extends State<ReaderScreen>
                   children: [
                     Column(
                       children: [
-                        if (_saveError != null)
-                          Container(
-                            width: double.infinity,
-                            color: palette.errorBackground,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 10,
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    _saveError!,
-                                    style: TextStyle(
-                                      color: palette.errorInk,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                                TextButton(
-                                  key: const Key('reader-save-retry'),
-                                  onPressed: _retrySave,
-                                  child: const Text('重试保存'),
-                                ),
-                                TextButton(
-                                  key: const Key('reader-discard-progress'),
-                                  onPressed: _discardAndLeave,
-                                  child: const Text('不保存退出'),
-                                ),
-                              ],
-                            ),
-                          ),
+                        const SafeArea(
+                          bottom: false,
+                          child: SizedBox(height: _immersiveHeadHeight),
+                        ),
                         Expanded(
                           child: settings.flow == ReaderFlow.scrolling
                               ? _buildScrollingChapter(
@@ -1747,72 +1707,40 @@ class _ReaderScreenState extends State<ReaderScreen>
                                   muted: muted,
                                 ),
                         ),
-                      ],
-                    ),
-                    if (_chromeVisible)
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: _readerToolTop(
-                          background: background,
-                          ink: ink,
-                          bindingChanged: bindingChanged,
-                        ),
-                      )
-                    else
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: _readerImmersiveHead(
-                          book: book,
-                          muted: muted,
-                        ),
-                      ),
-                    if (!_chromeVisible)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        child: SafeArea(
-                          top: false,
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(29, 0, 29, 29),
-                            child: Align(
-                              alignment: Alignment.centerRight,
-                              child: KeyedSubtree(
-                                key: const Key('reader-footer-progress'),
-                                child: Text(
-                                  _immersiveFooterLabel(settings),
-                                  key: const Key('reader-reading-progress'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.right,
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    color: muted,
+                        // Keep the real footer's size even under the tool overlay.
+                        Visibility(
+                          visible: !_chromeVisible,
+                          maintainSize: true,
+                          maintainState: true,
+                          maintainAnimation: true,
+                          child: SafeArea(
+                            top: false,
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(29, 0, 29, 29),
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: KeyedSubtree(
+                                  key: const Key('reader-footer-progress'),
+                                  child: Text(
+                                    _immersiveFooterLabel(settings),
+                                    key: const Key('reader-reading-progress'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.right,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      color: muted,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    if (_chromeVisible)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        child: _readerToolChrome(
-                          book: book,
-                          settings: settings,
-                          background: background,
-                          ink: ink,
-                          muted: muted,
-                          nextDisabled: nextDisabled,
-                        ),
-                      ),
+                      ],
+                    ),
+                    if (tools != null)
+                      Positioned(left: 0, right: 0, bottom: 0, child: tools),
                     if (_selectedText != null)
                       Positioned(
                         left: 16,
@@ -1824,6 +1752,18 @@ class _ReaderScreenState extends State<ReaderScreen>
                           background: background,
                         ),
                       ),
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: Column(
+                        children: [
+                          top,
+                          if (_saveError != null)
+                            _saveFailureBanner(_saveError!, palette),
+                        ],
+                      ),
+                    ),
                   ],
                 );
               },
@@ -1832,6 +1772,76 @@ class _ReaderScreenState extends State<ReaderScreen>
         ),
       );
     },
+  );
+
+  Widget _chapterLoadError(
+    String error, {
+    required Color ink,
+    required Color muted,
+  }) => Padding(
+    padding: const EdgeInsets.all(24),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(DesignIcons.cloudOff, size: 36, color: muted),
+        const SizedBox(height: 16),
+        Text(
+          '这一章，暂时没有加载出来',
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+            color: ink,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 10),
+        Text(
+          error,
+          style: TextStyle(color: muted, height: 1.6),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 8),
+        Text('阅读进度已为你保留。', style: TextStyle(fontSize: 12, color: muted)),
+        const SizedBox(height: 22),
+        FilledButton(
+          key: const Key('reader-error-retry'),
+          onPressed: () => _load(_chapterIndex, _requestedParagraphIndex),
+          child: const Text('重新加载'),
+        ),
+        if (book.isRemote)
+          TextButton(
+            key: const Key('reader-error-change-source'),
+            onPressed: _changeSource,
+            child: const Text('换个来源试试'),
+          ),
+      ],
+    ),
+  );
+
+  Widget _saveFailureBanner(String error, ReaderPalette palette) => Container(
+    width: double.infinity,
+    color: palette.errorBackground,
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            error,
+            style: TextStyle(color: palette.errorInk, fontSize: 12),
+          ),
+        ),
+        TextButton(
+          key: const Key('reader-save-retry'),
+          onPressed: _retrySave,
+          child: const Text('重试保存'),
+        ),
+        TextButton(
+          key: const Key('reader-discard-progress'),
+          onPressed: _discardAndLeave,
+          child: const Text('不保存退出'),
+        ),
+      ],
+    ),
   );
 
   /// 设计稿 `.reader-tool-top`：仅返回、书签与更多，不占用书名位。
@@ -1864,7 +1874,9 @@ class _ReaderScreenState extends State<ReaderScreen>
                   key: const Key('reader-bookmark'),
                   icon: DesignIcons.readerBookmark,
                   tooltip: '添加书签笔记',
-                  onPressed: _chapter == null || bindingChanged ? null : _addNote,
+                  onPressed: _chapter == null || bindingChanged
+                      ? null
+                      : _addNote,
                 ),
                 const SizedBox(width: 4),
                 CircleIconButton(
@@ -1888,7 +1900,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         child: SafeArea(
           bottom: false,
           child: SizedBox(
-            height: 36,
+            height: _immersiveHeadHeight,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 29),
               child: Row(
@@ -1974,7 +1986,9 @@ class _ReaderScreenState extends State<ReaderScreen>
                 label,
                 style: TextStyle(
                   fontSize: 10,
-                  color: onPressed == null ? muted.withValues(alpha: .45) : muted,
+                  color: onPressed == null
+                      ? muted.withValues(alpha: .45)
+                      : muted,
                 ),
               ),
             ],
@@ -2014,84 +2028,84 @@ class _ReaderScreenState extends State<ReaderScreen>
                           ),
                         ),
                       ),
-                    Expanded(
-                      child: Slider(
-                        key: const Key('reader-progress-slider'),
-                        min: 1,
-                        max: progressMax,
-                        divisions: progressMax > 1
-                            ? progressMax.round() - 1
-                            : null,
-                        value: progressValue,
-                        onChanged: _loading
+                      Expanded(
+                        child: Slider(
+                          key: const Key('reader-progress-slider'),
+                          min: 1,
+                          max: progressMax,
+                          divisions: progressMax > 1
+                              ? progressMax.round() - 1
+                              : null,
+                          value: progressValue,
+                          onChanged: _loading
+                              ? null
+                              : (value) {
+                                  final next = value.round() - 1;
+                                  if (usePages) {
+                                    unawaited(_goToPage(next));
+                                  } else if (next != _chapterIndex) {
+                                    unawaited(_jump(next));
+                                  }
+                                },
+                        ),
+                      ),
+                      TextButton(
+                        key: const Key('reader-next'),
+                        onPressed: nextDisabled
                             ? null
-                            : (value) {
-                                final next = value.round() - 1;
-                                if (usePages) {
-                                  unawaited(_goToPage(next));
-                                } else if (next != _chapterIndex) {
-                                  unawaited(_jump(next));
+                            : () async {
+                                if (_chapterIndex + 1 < book.chapters.length) {
+                                  await _jump(_chapterIndex + 1);
+                                } else {
+                                  await _markFinished();
                                 }
                               },
+                        child: Text(
+                          _chapterIndex + 1 < book.chapters.length
+                              ? '下一章'
+                              : (book.finished ? '已读完' : '标记读完'),
+                          style: TextStyle(fontSize: 11, color: ink),
+                        ),
                       ),
-                    ),
-                    TextButton(
-                      key: const Key('reader-next'),
-                      onPressed: nextDisabled
-                          ? null
-                          : () async {
-                              if (_chapterIndex + 1 < book.chapters.length) {
-                                await _jump(_chapterIndex + 1);
-                              } else {
-                                await _markFinished();
-                              }
-                            },
-                      child: Text(
-                        _chapterIndex + 1 < book.chapters.length
-                            ? '下一章'
-                            : (book.finished ? '已读完' : '标记读完'),
-                        style: TextStyle(fontSize: 11, color: ink),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      tool(
+                        key: const Key('reader-tool-toc'),
+                        icon: DesignIcons.toolToc,
+                        label: '目录',
+                        onPressed: _showToc,
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-                Row(
-                  children: [
-                    tool(
-                      key: const Key('reader-tool-toc'),
-                      icon: DesignIcons.toolToc,
-                      label: '目录',
-                      onPressed: _showToc,
-                    ),
-                    KeyedSubtree(
-                      key: const Key('reader-change-source'),
-                      child: tool(
-                        key: const Key('reader-tool-source'),
-                        icon: DesignIcons.toolSource,
-                        label: '换源',
-                        onPressed: _loading || !book.isRemote
-                            ? null
-                            : _changeSource,
+                      KeyedSubtree(
+                        key: const Key('reader-change-source'),
+                        child: tool(
+                          key: const Key('reader-tool-source'),
+                          icon: DesignIcons.toolSource,
+                          label: '换源',
+                          onPressed: _loading || !book.isRemote
+                              ? null
+                              : _changeSource,
+                        ),
                       ),
-                    ),
-                    tool(
-                      key: const Key('reader-tool-notes'),
-                      icon: DesignIcons.toolNotes,
-                      label: '笔记',
-                      onPressed: () => _openNotes(book),
-                    ),
-                    KeyedSubtree(
-                      key: const Key('reader-settings'),
-                      child: tool(
-                        key: const Key('reader-tool-settings'),
-                        icon: DesignIcons.toolSettings,
-                        label: '设置',
-                        onPressed: _showSettings,
+                      tool(
+                        key: const Key('reader-tool-notes'),
+                        icon: DesignIcons.toolNotes,
+                        label: '笔记',
+                        onPressed: () => _openNotes(book),
                       ),
-                    ),
-                  ],
-                ),
+                      KeyedSubtree(
+                        key: const Key('reader-settings'),
+                        child: tool(
+                          key: const Key('reader-tool-settings'),
+                          icon: DesignIcons.toolSettings,
+                          label: '设置',
+                          onPressed: _showSettings,
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -2115,10 +2129,8 @@ class _ReaderScreenState extends State<ReaderScreen>
 
     const menuInk = Colors.white;
     const menuMuted = Color(0xBFFFFFFF);
-    TextStyle actionStyle(bool enabled) => TextStyle(
-      fontSize: 13,
-      color: enabled ? menuInk : menuMuted,
-    );
+    TextStyle actionStyle(bool enabled) =>
+        TextStyle(fontSize: 13, color: enabled ? menuInk : menuMuted);
     Widget action({
       required Key key,
       required String label,
@@ -2152,15 +2164,17 @@ class _ReaderScreenState extends State<ReaderScreen>
             action(
               key: const Key('reader-selected-mark'),
               label: '划线',
-              onPressed:
-                  _canMarkSelectedText ? _showSelectedTextMarkSheet : null,
+              onPressed: _canMarkSelectedText
+                  ? _showSelectedTextMarkSheet
+                  : null,
             ),
             divider(),
             action(
               key: const Key('reader-selected-note'),
               label: '笔记',
-              onPressed:
-                  _canMarkSelectedText ? _showSelectedTextMarkSheet : null,
+              onPressed: _canMarkSelectedText
+                  ? _showSelectedTextMarkSheet
+                  : null,
             ),
             divider(),
             action(
@@ -2239,9 +2253,9 @@ class _ReaderScreenState extends State<ReaderScreen>
       backgroundColor: _readerSheetColor,
       constraints: const BoxConstraints(maxWidth: 600),
       builder: (_) => Theme(
-      data: _readerSheetTheme(),
-      child: SourceSwitchSheet(controller: controller, book: book),
-    ),
+        data: _readerSheetTheme(),
+        child: SourceSwitchSheet(controller: controller, book: book),
+      ),
     );
     if (switched != null && mounted) {
       showMessage(context, '已切换到 ${switched.sourceLabel}。');
@@ -2254,20 +2268,36 @@ class _ReaderScreenState extends State<ReaderScreen>
     backgroundColor: _readerSheetColor,
     showDragHandle: true,
     constraints: const BoxConstraints(maxWidth: 640),
-    builder: (context) => Theme(
+    builder: (sheetContext) => Theme(
       data: _readerSheetTheme(),
-      child: ReaderTocSheet(
-      book: book,
-      currentChapterIndex: _chapterIndex,
-      descending: controller.settings.tocDescending,
-      onOrderChanged: (descending) => controller.updateSettings(
-        controller.settings.copyWith(tocDescending: descending),
+      child: ListenableBuilder(
+        listenable: controller,
+        builder: (context, _) {
+          final current = controller.book(widget.bookId);
+          if (current == null) return const SizedBox.shrink();
+          void select(int index, [int paragraph = 0]) {
+            Navigator.pop(sheetContext);
+            if (!mounted || index < 0 || index >= current.chapters.length) {
+              return;
+            }
+            unawaited(_jump(index, paragraph));
+          }
+
+          return ReaderTocSheet(
+            key: ValueKey((current.sourceId, current.url)),
+            book: current,
+            currentChapterIndex: _chapterIndex,
+            descending: controller.settings.tocDescending,
+            bookmarks: controller.bookmarks,
+            onOrderChanged: (descending) => controller.updateSettings(
+              controller.settings.copyWith(tocDescending: descending),
+            ),
+            onChapterSelected: select,
+            onBookmarkSelected: (bookmark) =>
+                select(bookmark.chapterIndex, bookmark.paragraphIndex),
+          );
+        },
       ),
-      onChapterSelected: (index) {
-        Navigator.pop(context);
-        unawaited(_jump(index));
-      },
-    ),
     ),
   );
 

@@ -275,11 +275,21 @@ void main() {
   testWidgets('local palette choices wrap on a narrow phone', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 640));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await _open(tester, onChanged: (_) async {});
+    ReaderTheme? savedTheme;
+    await _open(tester, onChanged: (value) async => savedTheme = value.theme);
 
     for (final theme in ReaderTheme.values) {
-      expect(find.byKey(Key('reader-theme-${theme.name}')), findsOneWidget);
+      final swatch = find.byKey(Key('reader-theme-${theme.name}'));
+      expect(swatch, findsOneWidget);
+      await tester.ensureVisible(swatch);
+      await tester.tap(swatch);
+      await tester.pumpAndSettle();
+      expect(savedTheme, theme);
     }
+    expect(
+      tester.getTopLeft(find.text('晨雾')).dy,
+      greaterThan(tester.getTopLeft(find.text('明亮')).dy),
+    );
     expect(tester.takeException(), isNull);
   });
 }

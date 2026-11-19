@@ -26,85 +26,76 @@ void main() {
     await database.close();
   });
 
-  // 阅读页默认沉浸式，操作顶栏/底栏前需先点正文中部唤出工具栏。
-  Future<void> showChrome(WidgetTester tester) async {
-    if (find.byKey(const Key('reader-settings')).evaluate().isNotEmpty) return;
-    final paged = find.byKey(const Key('reader-paged-view'));
-    final body = paged.evaluate().isNotEmpty
-        ? paged
-        : find.byKey(const Key('reader-scrolling-view'));
-    await tester.tapAt(tester.getRect(body).center);
+  Future<void> openPagedReader(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      ReadPilotApp(
+        controller: controller,
+        initialRoute: '/read/public-fusheng',
+      ),
+    );
+    await tester.pumpAndSettle();
+    await showReaderToolChrome(tester);
+  }
+
+  double currentPage(WidgetTester tester) => tester
+      .widget<Slider>(
+        find.byKey(const Key('reader-progress-slider')).hitTestable(),
+      )
+      .value;
+
+  Future<void> openAutoReadControls(WidgetTester tester) async {
+    await openReaderMoreSheet(tester);
+    final entry = find.byKey(const Key('reader-auto-read'));
+    await tester.ensureVisible(entry);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> startFiveSecondTimer(WidgetTester tester) async {
+    await openAutoReadControls(tester);
+    await tester.tap(find.text('5 秒 / 页'));
     await tester.pumpAndSettle();
   }
 
   testWidgets('explicit auto read advances one paged reader and can stop', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(
-      ReadPilotApp(
-        controller: controller,
-        initialRoute: '/read/public-fusheng',
-      ),
-    );
+    await openPagedReader(tester);
+    final before = currentPage(tester);
+    await startFiveSecondTimer(tester);
+    await tester.pump(const Duration(seconds: 4));
+    expect(currentPage(tester), before);
+    await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
+    expect(currentPage(tester), before + 1);
 
-    // 页码指示器只随工具栏显示，先唤出工具栏再读取当前页。
-    await showChrome(tester);
-    final indicator = find.byKey(const Key('reader-page-indicator'));
-    expect(indicator, findsOneWidget);
-    final before = tester.widget<Text>(indicator).data;
-
-    await openReaderMoreSheet(tester);
-    await tester.tap(find.byKey(const Key('reader-auto-read')));
+    await openAutoReadControls(tester);
+    await tester.tap(find.text('停止自动翻页'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('5 秒 / 页'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pump(const Duration(milliseconds: 300));
-
-    expect(tester.widget<Text>(indicator).data, isNot(before));
-    await showChrome(tester);
-    await openReaderMoreSheet(tester);
-    await tester.tap(find.byKey(const Key('reader-auto-read')));
+    await tester.pump(const Duration(seconds: 6));
     await tester.pumpAndSettle();
-    expect(find.text('停止自动翻页'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('reader-auto-read-stop')));
-    await tester.pump(const Duration(milliseconds: 300));
+    expect(currentPage(tester), before + 1);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('automatic page turns stop when the reader becomes inactive', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(
-      ReadPilotApp(
-        controller: controller,
-        initialRoute: '/read/public-fusheng',
-      ),
-    );
-    await tester.pumpAndSettle();
-    await showChrome(tester);
-    final indicator = find.byKey(const Key('reader-page-indicator'));
-    final before = tester.widget<Text>(indicator).data;
-
-    await openReaderMoreSheet(tester);
-    await tester.tap(find.byKey(const Key('reader-auto-read')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('5 秒 / 页'));
-    await tester.pump(const Duration(milliseconds: 300));
+    await openPagedReader(tester);
+    final before = currentPage(tester);
+    await startFiveSecondTimer(tester);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    await tester.pump();
     await tester.pump(const Duration(seconds: 6));
-
-    expect(tester.widget<Text>(indicator).data, before);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(currentPage(tester), before);
+    await openAutoReadControls(tester);
+    expect(find.text('5 秒 / 页'), findsOneWidget);
+    expect(find.text('停止自动翻页'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }
