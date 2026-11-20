@@ -176,7 +176,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('source-edit-url')), 'ftp://x');
     await save(tester);
 
-    expect(find.byKey(const Key('source-edit-error')), findsOneWidget);
+    expect(find.byTooltip('关闭错误提示').hitTestable(), findsOneWidget);
     expect(find.text('bookSourceUrl 必须是无账号密码的 HTTP(S) 地址。'), findsOneWidget);
     expect(find.byKey(const Key('source-edit-save')), findsOneWidget);
     expect(controller.sources.single.id, 'https://books.example');
@@ -190,7 +190,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('source-edit-name')), '   ');
     await save(tester);
 
-    expect(find.byKey(const Key('source-edit-error')), findsOneWidget);
+    expect(find.byTooltip('关闭错误提示').hitTestable(), findsOneWidget);
     expect(controller.sources.single.name, '示例书源');
   });
 

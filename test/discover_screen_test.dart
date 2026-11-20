@@ -165,14 +165,19 @@ class _ExploreController extends AppController {
   @override
   Future<List<SourceSearchGroup>> searchSources(
     String keyword, {
+    Set<String>? sourceIds,
     int page = 1,
     Future<void>? abortTrigger,
     void Function(int processed, int total)? onProgress,
     FutureOr<void> Function(SourceSearchGroup group, int processed, int total)?
     onResult,
   }) async {
-    final group = SourceSearchGroup(_installed.first, [
-      _book(id: 'found-book', title: '搜到的书', source: _installed.first),
+    final source = _installed
+        .where((s) => s.enabled && (sourceIds?.contains(s.id) ?? true))
+        .firstOrNull;
+    if (source == null) return [];
+    final group = SourceSearchGroup(source, [
+      _book(id: 'found-book', title: '搜到的书', source: source),
     ]);
     onResult?.call(group, 1, 1);
     return [group];

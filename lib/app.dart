@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'application/app_controller.dart';
@@ -30,7 +31,13 @@ class ReadPilotApp extends StatelessWidget {
     return MaterialApp(
       title: '阅读',
       debugShowCheckedModeBanner: false,
+      themeMode: ThemeMode.system,
       theme: appTheme(),
+      darkTheme: appTheme(Brightness.dark),
+      builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+        value: appSystemBars(Theme.of(context).brightness),
+        child: child!,
+      ),
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../application/app_controller.dart';
+import '../../domain/reading_statistics.dart';
 import '../components/design.dart';
 import '../design_icons.dart';
 import '../theme.dart';
@@ -29,31 +30,18 @@ class ProfileScreen extends StatelessWidget {
   final VoidCallback onBackup;
   final VoidCallback onSettings;
 
-  /// 与阅读记录页同一口径：相邻足迹间隔累加，单段最多半小时。
-  Duration _totalReadingDuration() {
-    const sessionCap = Duration(minutes: 30);
-    final activities = [...controller.readingActivities]
-      ..sort((a, b) => a.occurredAt.compareTo(b.occurredAt));
-    var total = Duration.zero;
-    for (var i = 1; i < activities.length; i++) {
-      final gap = activities[i].occurredAt.difference(
-        activities[i - 1].occurredAt,
-      );
-      if (gap > Duration.zero && gap <= sessionCap) total += gap;
-    }
-    return total;
-  }
-
   @override
   Widget build(BuildContext context) {
     final books = controller.books;
     final finished = books.where((book) => book.finished).length;
-    final markNotes = books.fold<int>(
-      0,
-      (sum, book) => sum + controller.readerMarks(book.id).length,
+    final notes = controller.noteDates.length;
+    final stats = ReadingStatistics(controller.readingActivities);
+    final start = ReadingStatistics.weekOf(DateTime.now());
+    final week = stats.duration(
+      from: start,
+      until: ReadingStatistics.dayAfter(start, 7),
     );
-    final notes = markNotes > 0 ? markNotes : controller.bookmarks.length;
-    final duration = _totalReadingDuration();
+    final duration = stats.duration();
     final hours = duration.inMinutes ~/ 60;
     final minutes = duration.inMinutes % 60;
     final enabledSources = controller.sources
@@ -91,15 +79,13 @@ class ProfileScreen extends StatelessWidget {
                 ListRow(
                   icon: DesignIcons.notebookPen,
                   title: '读书笔记',
-                  trailingText: notes == 0 ? '暂无' : '$notes 条',
                   onTap: onNotes,
                 ),
                 ListRow(
                   icon: DesignIcons.chart,
                   title: '阅读记录',
-                  trailingText: controller.readingActivities.isEmpty
-                      ? '暂无'
-                      : '${controller.readingActivities.length} 条',
+                  trailingText:
+                      '本周 ${week.inHours > 0 ? '${week.inHours} 小时 ${week.inMinutes % 60} 分钟' : '${week.inMinutes} 分钟'}',
                   onTap: onHistory,
                 ),
               ],
@@ -133,19 +119,19 @@ class ProfileScreen extends StatelessWidget {
                 ListRow(
                   icon: DesignIcons.settings,
                   title: '通用设置',
-                  subtitle: '阅读排版、正文净化与下载偏好',
                   onTap: onSettings,
                 ),
               ],
             ),
             const SizedBox(height: 30),
-            const Center(
+            Center(
               child: Text(
                 '读得慢一点，也没有关系。',
                 style: TextStyle(
                   fontSize: 13,
+                  fontFamily: 'NotoSerifSC',
                   height: 2.2,
-                  color: AppColors.muted,
+                  color: context.appColors.muted,
                 ),
               ),
             ),
@@ -158,28 +144,49 @@ class ProfileScreen extends StatelessWidget {
 
   Widget _header(BuildContext context) => Row(
     children: [
-      ClipOval(
-        child: Image.asset(
-          'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png',
-          width: 57,
-          height: 57,
-          fit: BoxFit.cover,
-          filterQuality: FilterQuality.high,
+      ExcludeSemantics(
+        child: CircleAvatar(
+          radius: 28.5,
+          backgroundColor: context.appTone(
+            const Color(0xFFEDF4FB),
+            context.appColors.softBlue,
+          ),
+          child: Text(
+            '阅',
+            style: TextStyle(
+              fontFamily: 'NotoSerifSC',
+              fontSize: 23,
+              height: 1.2,
+              fontWeight: FontWeight.w400,
+              color: context.appTone(
+                const Color(0xFF7E9ABB),
+                context.appColors.blue,
+              ),
+            ),
+          ),
         ),
       ),
       const SizedBox(width: 16),
-      const Expanded(
+      Expanded(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               '阅读者',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontSize: 22,
+                height: 1.2,
+                fontWeight: FontWeight.w500,
+              ),
             ),
             SizedBox(height: 8),
             Text(
               '给生活留一页空白',
-              style: TextStyle(fontSize: 11, color: AppColors.muted),
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.2,
+                color: context.appColors.muted,
+              ),
             ),
           ],
         ),
@@ -189,7 +196,7 @@ class ProfileScreen extends StatelessWidget {
         tooltip: '设置',
         onPressed: onSettings,
         icon: const Icon(DesignIcons.settings, size: 21),
-        color: AppColors.muted,
+        color: context.appColors.muted,
       ),
     ],
   );
@@ -203,112 +210,172 @@ class ProfileScreen extends StatelessWidget {
   }) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 23),
     decoration: BoxDecoration(
-      color: AppColors.panel,
+      color: context.appColors.panel,
       borderRadius: BorderRadius.circular(AppRadii.card),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Row(
+        Row(
           children: [
             Expanded(
               child: Text(
                 '与书相伴的日子',
                 style: TextStyle(
                   fontSize: 10,
+                  height: 1.2,
                   letterSpacing: 1,
-                  color: Color(0xFF929BA7),
+                  color: context.appTone(
+                    const Color(0xFF929BA7),
+                    context.appColors.muted,
+                  ),
                 ),
               ),
             ),
-            Icon(DesignIcons.chevronRight, size: 18, color: Color(0xFFB0B7C1)),
+            Icon(
+              DesignIcons.chevronRight,
+              size: 18,
+              color: context.appTone(
+                const Color(0xFFB0B7C1),
+                context.appColors.muted,
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 16),
         Row(
           children: [
-            _durationStat(hours, minutes),
-            _stat('$finished', '本', '读完的书'),
-            _stat('$notes', '条', '读书笔记'),
+            _durationStat(context, hours, minutes),
+            _stat(context, '$finished', '本', '读完的书'),
+            _stat(context, '$notes', '条', '读书笔记'),
           ],
         ),
       ],
     ),
   );
 
-  Widget _durationStat(int hours, int minutes) => Expanded(
-    child: Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
+  Widget _durationStat(BuildContext context, int hours, int minutes) =>
+      Expanded(
+        child: Column(
           children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  '$hours',
+                  style: TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w400,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF3B4656),
+                      context.appColors.ink,
+                    ),
+                  ),
+                ),
+                Text(
+                  '时',
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF9FA7B2),
+                      context.appColors.muted,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Text(
+                  '$minutes',
+                  style: TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w400,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF3B4656),
+                      context.appColors.ink,
+                    ),
+                  ),
+                ),
+                Text(
+                  '分',
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF9FA7B2),
+                      context.appColors.muted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             Text(
-              '$hours',
-              style: const TextStyle(
-                fontSize: 23,
-                fontWeight: FontWeight.w500,
-                color: Color(0xFF3B4656),
+              '累计阅读',
+              style: TextStyle(
+                fontSize: 10,
+                height: 1.2,
+                color: context.appTone(
+                  const Color(0xFF9DA5B1),
+                  context.appColors.muted,
+                ),
               ),
-            ),
-            const Text(
-              '时',
-              style: TextStyle(fontSize: 11, color: Color(0xFF9FA7B2)),
-            ),
-            const SizedBox(width: 2),
-            Text(
-              '$minutes',
-              style: const TextStyle(
-                fontSize: 23,
-                fontWeight: FontWeight.w500,
-                color: Color(0xFF3B4656),
-              ),
-            ),
-            const Text(
-              '分',
-              style: TextStyle(fontSize: 11, color: Color(0xFF9FA7B2)),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        const Text(
-          '累计阅读',
-          style: TextStyle(fontSize: 10, color: Color(0xFF9DA5B1)),
-        ),
-      ],
-    ),
-  );
+      );
 
-  Widget _stat(String value, String unit, String label) => Expanded(
-    child: Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
+  Widget _stat(BuildContext context, String value, String unit, String label) =>
+      Expanded(
+        child: Column(
           children: [
-            Text(
-              value,
-              style: const TextStyle(
-                fontSize: 23,
-                fontWeight: FontWeight.w500,
-                color: Color(0xFF3B4656),
-              ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w400,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF3B4656),
+                      context.appColors.ink,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 3),
+                Text(
+                  unit,
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF9FA7B2),
+                      context.appColors.muted,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 3),
+            const SizedBox(height: 8),
             Text(
-              unit,
-              style: const TextStyle(fontSize: 11, color: Color(0xFF9FA7B2)),
+              label,
+              style: TextStyle(
+                fontSize: 10,
+                height: 1.2,
+                color: context.appTone(
+                  const Color(0xFF9DA5B1),
+                  context.appColors.muted,
+                ),
+              ),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        Text(
-          label,
-          style: const TextStyle(fontSize: 10, color: Color(0xFF9DA5B1)),
-        ),
-      ],
-    ),
-  );
+      );
 }

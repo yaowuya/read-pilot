@@ -13,17 +13,22 @@ import 'common.dart';
 typedef BackupFilePicker = Future<Uint8List?> Function();
 typedef BackupFileSaver = Future<bool> Function(Uint8List bytes, String name);
 
+/// Local-only export and restore controls, including preview before import.
 class LocalBackupPanel extends StatefulWidget {
   const LocalBackupPanel({
     super.key,
     required this.controller,
     this.pickFile,
     this.saveFile,
+    this.syncOptions,
   });
 
   final AppController controller;
   final BackupFilePicker? pickFile;
   final BackupFileSaver? saveFile;
+
+  /// 完整备份页在本机导出卡与独立的「恢复」入口之间展示本机同步偏好。
+  final Widget? syncOptions;
 
   @override
   State<LocalBackupPanel> createState() => _LocalBackupPanelState();
@@ -31,8 +36,18 @@ class LocalBackupPanel extends StatefulWidget {
 
 class _LocalBackupPanelState extends State<LocalBackupPanel> {
   bool _busy = false;
-  String? _error;
   String? _message;
+  late var _initialOptions = widget.controller.repository.localBackupOptions();
+
+  Future<void> _recordExport(AppController controller, String message) async {
+    try {
+      await controller.repository.recordBackupExportRequest();
+      if (mounted) _initialOptions = controller.repository.localBackupOptions();
+    } catch (_) {
+      message += ' 本机未能记录本次导出时间。';
+    }
+    if (mounted) setState(() => _message = message);
+  }
 
   static Future<Uint8List?> _pickFile() async {
     final result = await FilePicker.platform.pickFiles(
@@ -85,7 +100,6 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _error = null;
       _message = null;
     });
     try {
@@ -95,15 +109,16 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
           .toIso8601String()
           .substring(0, 10)
           .replaceAll('-', '');
+      final controller = widget.controller;
       final saved = await (widget.saveFile ?? _saveFile)(
         bytes,
         'read-pilot-local-$date.json',
       );
-      if (mounted && saved) {
-        setState(() => _message = '已发起备份保存；请确认文件实际存在，并妥善保管未加密的文件。');
+      if (saved) {
+        await _recordExport(controller, '已发起备份保存；请确认文件实际存在，并妥善保管未加密的文件。');
       }
     } catch (error) {
-      if (mounted) setState(() => _error = errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -115,7 +130,6 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
     if (!mounted || password == null) return;
     setState(() {
       _busy = true;
-      _error = null;
       _message = null;
     });
     try {
@@ -127,15 +141,16 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
           .toIso8601String()
           .substring(0, 10)
           .replaceAll('-', '');
+      final controller = widget.controller;
       final saved = await (widget.saveFile ?? _saveFile)(
         bytes,
         'read-pilot-local-$date.encrypted.json',
       );
-      if (mounted && saved) {
-        setState(() => _message = '已发起加密备份保存；密码不会被保存，遗失后无法恢复文件。');
+      if (saved) {
+        await _recordExport(controller, '已发起加密备份保存；密码不会被保存，遗失后无法恢复文件。');
       }
     } catch (error) {
-      if (mounted) setState(() => _error = errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -145,7 +160,6 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _error = null;
       _message = null;
     });
     try {
@@ -184,9 +198,9 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
               children: [
                 Text('新增 ${plan.newBooks} 本 · 跳过 ${plan.skippedBooks} 本'),
                 const SizedBox(height: 12),
-                const Text(
+                Text(
                   '只恢复新增书籍及对应笔记和显示规则；同名分组会加入这些新书。现有书籍、网络书源和远程缓存不会被覆盖。',
-                  style: TextStyle(color: AppColors.muted),
+                  style: TextStyle(color: context.appColors.muted),
                 ),
                 const SizedBox(height: 12),
                 CheckboxListTile(
@@ -201,7 +215,10 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
                   encrypted
                       ? '已在本机验证密码并解密；密码不会被保存。备份仅含本地书籍，不含书源或网络书。'
                       : '备份仅含本地书籍，不含书源或网络书。文件未加密；确认前请核对来源。',
-                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: context.appColors.muted,
+                  ),
                 ),
               ],
             ),
@@ -232,60 +249,107 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
         );
       }
     } catch (error) {
-      if (mounted) setState(() => _error = errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  Widget _encryptedOption() => _BackupOption(
+    key: const Key('backup-export-encrypted'),
+    icon: Icons.lock_outline,
+    title: '导出加密备份',
+    description: '使用仅你知晓的密码加密本机文件。',
+    onTap: _busy ? null : _exportEncrypted,
+  );
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Row(
-        children: [
-          const Expanded(
-            child: Text(
-              '本机备份',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          border: Border.all(color: context.appColors.line),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '本机备份',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                  ),
+                ),
+                TextButton(
+                  key: const Key('backup-export'),
+                  onPressed: _busy ? null : _export,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    foregroundColor: context.appTone(
+                      const Color(0xFF6D94CA),
+                      context.appColors.blue,
+                    ),
+                    backgroundColor: context.appTone(
+                      const Color(0xFFEFF5FE),
+                      context.appColors.softBlue,
+                    ),
+                    textStyle: const TextStyle(
+                      fontFamily: 'NotoSansSC',
+                      fontSize: 11,
+                    ),
+                  ),
+                  child: const Text('立即备份'),
+                ),
+              ],
             ),
-          ),
-          TextButton(
-            key: const Key('backup-export'),
-            onPressed: _busy ? null : _export,
-            style: TextButton.styleFrom(
-              minimumSize: const Size(0, 34),
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              foregroundColor: const Color(0xFF6D94CA),
-              backgroundColor: const Color(0xFFEFF5FE),
-              textStyle: const TextStyle(fontSize: 11),
+            const SizedBox(height: 6),
+            FutureBuilder(
+              future: _initialOptions,
+              builder: (context, snapshot) {
+                final time = snapshot.data?.lastExportRequest?.toLocal();
+                final status = time != null
+                    ? '最近发起导出：${time.toString().substring(0, 16)}'
+                    : snapshot.hasError
+                    ? '暂时无法读取导出记录'
+                    : snapshot.hasData
+                    ? '尚未导出备份'
+                    : '正在读取导出记录…';
+                return Text(
+                  _message ?? status,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: context.appColors.muted,
+                    height: 1.8,
+                  ),
+                );
+              },
             ),
-            child: const Text('立即备份'),
-          ),
-        ],
-      ),
-      const SizedBox(height: 6),
-      Text(
-        _message ?? '尚未导出备份',
-        style: const TextStyle(
-          fontSize: 11,
-          color: Color(0xFFA2ADBC),
-          height: 1.8,
+            const SizedBox(height: 4),
+            Text(
+              '包含本地书籍正文、进度、笔记、分组、显示规则与阅读排版；不包含网络书籍、书源或凭据。',
+              style: TextStyle(
+                fontSize: 11,
+                color: context.appTone(
+                  const Color(0xFFA2ADBC),
+                  context.appColors.muted,
+                ),
+                height: 1.8,
+              ),
+            ),
+            if (widget.syncOptions == null) ...[
+              const SizedBox(height: 10),
+              _encryptedOption(),
+            ],
+          ],
         ),
       ),
-      const SizedBox(height: 4),
-      const Text(
-        '包含书架、进度、笔记、书源和阅读设置；不包含网络书籍、书源凭据或远程缓存。',
-        style: TextStyle(fontSize: 11, color: Color(0xFFA2ADBC), height: 1.8),
-      ),
-      const SizedBox(height: 10),
-      _BackupOption(
-        key: const Key('backup-export-encrypted'),
-        icon: Icons.lock_outline,
-        title: '导出加密备份',
-        description: '给备份加一道本机密码，只有你能打开。',
-        onTap: _busy ? null : _exportEncrypted,
-      ),
+      const SizedBox(height: 12),
+      ?widget.syncOptions,
       _BackupOption(
         key: const Key('backup-import'),
         icon: Icons.archive_outlined,
@@ -293,18 +357,7 @@ class _LocalBackupPanelState extends State<LocalBackupPanel> {
         description: '先预览新增与跳过的数量，再决定是否恢复。',
         onTap: _busy ? null : _import,
       ),
-      if (_error != null)
-        Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: Semantics(
-            liveRegion: true,
-            child: Text(
-              _error!,
-              key: const Key('backup-error'),
-              style: const TextStyle(color: Color(0xFFB54444)),
-            ),
-          ),
-        ),
+      if (widget.syncOptions != null) _encryptedOption(),
     ],
   );
 }
@@ -327,7 +380,7 @@ class _BackupOption extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 10),
     child: Material(
-      color: Colors.white,
+      color: context.appColors.surface,
       borderRadius: BorderRadius.circular(10),
       child: InkWell(
         onTap: onTap,
@@ -335,12 +388,24 @@ class _BackupOption extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
           decoration: BoxDecoration(
-            border: Border.all(color: const Color(0xFFE9EDF3)),
+            border: Border.all(
+              color: context.appTone(
+                const Color(0xFFE9EDF3),
+                context.appColors.line,
+              ),
+            ),
             borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
             children: [
-              Icon(icon, size: 21, color: const Color(0xFF93A0B4)),
+              Icon(
+                icon,
+                size: 21,
+                color: context.appTone(
+                  const Color(0xFF93A0B4),
+                  context.appColors.muted,
+                ),
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -348,18 +413,21 @@ class _BackupOption extends StatelessWidget {
                   children: [
                     Text(
                       title,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w500,
-                        color: AppColors.ink,
+                        color: context.appColors.ink,
                       ),
                     ),
                     const SizedBox(height: 3),
                     Text(
                       description,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 10.5,
-                        color: Color(0xFFA3ADBA),
+                        color: context.appTone(
+                          const Color(0xFFA3ADBA),
+                          context.appColors.muted,
+                        ),
                         height: 1.7,
                       ),
                     ),
@@ -367,10 +435,13 @@ class _BackupOption extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              const Icon(
+              Icon(
                 Icons.chevron_right,
                 size: 17,
-                color: Color(0xFFB0B8C3),
+                color: context.appTone(
+                  const Color(0xFFB0B8C3),
+                  context.appColors.muted,
+                ),
               ),
             ],
           ),
@@ -422,9 +493,9 @@ class _BackupPasswordDialogState extends State<_BackupPasswordDialog> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
+        Text(
           '密码不会被保存，遗失后无法恢复加密备份。密码需为 12–128 个字符。',
-          style: TextStyle(color: AppColors.muted, height: 1.6),
+          style: TextStyle(color: context.appColors.muted, height: 1.6),
         ),
         const SizedBox(height: 16),
         TextField(
@@ -451,7 +522,7 @@ class _BackupPasswordDialogState extends State<_BackupPasswordDialog> {
             padding: const EdgeInsets.only(top: 12),
             child: Text(
               _error!,
-              style: const TextStyle(color: Color(0xFFB54444)),
+              style: TextStyle(color: context.appColors.danger),
             ),
           ),
       ],

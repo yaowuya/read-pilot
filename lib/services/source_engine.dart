@@ -18,9 +18,12 @@ import 'source_runtime/rule_interpreter.dart';
 import 'source_runtime/script_runtime.dart';
 import 'source_runtime/source_transport.dart';
 
+enum SourceFailureKind { other, timeout, offline, loginRequired }
+
 class SourceException implements Exception {
-  const SourceException(this.message);
+  const SourceException(this.message, {this.kind = SourceFailureKind.other});
   final String message;
+  final SourceFailureKind kind;
   @override
   String toString() => message;
 }
@@ -578,13 +581,24 @@ class SourceEngine {
     } on SourceRuntimeException catch (error) {
       throw SourceException(error.message);
     } on SourceTransportException catch (error) {
+      final kind = switch ((error.kind, error.statusCode)) {
+        (SourceTransportErrorKind.timeout, _) ||
+        (
+          SourceTransportErrorKind.httpStatus,
+          408 || 504,
+        ) => SourceFailureKind.timeout,
+        (SourceTransportErrorKind.offline, _) => SourceFailureKind.offline,
+        (SourceTransportErrorKind.httpStatus, 401) =>
+          SourceFailureKind.loginRequired,
+        _ => SourceFailureKind.other,
+      };
       throw SourceException(switch (error.kind) {
         SourceTransportErrorKind.timeout => '书源响应超时，请稍后重试。离线书籍仍可阅读。',
         SourceTransportErrorKind.invalidEncoding => '书源返回的正文不是 UTF-8，请更换来源。',
         SourceTransportErrorKind.network =>
           '无法连接书源。请检查网络；Web 版还需要来源允许跨域访问（CORS）。',
         _ => error.message,
-      });
+      }, kind: kind);
     } on FormatException {
       throw const SourceException('书源请求地址或选项格式无效。');
     }

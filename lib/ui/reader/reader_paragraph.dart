@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 final class ReaderTextHighlight {
   const ReaderTextHighlight({required this.text, required this.color});
@@ -7,15 +8,21 @@ final class ReaderTextHighlight {
   final Color color;
 }
 
-/// Shares a measured two-em first-line indent between paged and scrolling text.
+/// Context for painting a soft page break. Only `visibleLines` belong to this
+/// page; `lookahead` lets the shaper see why the last visible line wrapped.
+typedef ReaderPageBreak = ({int visibleLines, String lookahead});
+
+/// Indents natural paragraphs (not continuation slices) by two em. A paged
+/// slice preserves the original line wrapping without selecting its lookahead.
 class ReaderParagraph extends StatelessWidget {
   const ReaderParagraph({
     super.key,
     required this.text,
     required this.style,
     this.isContinuation = false,
-    this.indent,
+    this.pageBreak,
     this.selectable = false,
+    this.selectOnHold = false,
     this.highlights = const [],
     this.onSelectionChanged,
   });
@@ -24,9 +31,9 @@ class ReaderParagraph extends StatelessWidget {
   final TextStyle style;
   final bool isContinuation;
 
-  /// 首行缩进开关。null 时由 [isContinuation] 推导：完整段落缩进两字，续段不缩进。
-  final bool? indent;
+  final ReaderPageBreak? pageBreak;
   final bool selectable;
+  final bool selectOnHold;
   final List<ReaderTextHighlight> highlights;
   final ValueChanged<String?>? onSelectionChanged;
 
@@ -40,6 +47,7 @@ class ReaderParagraph extends StatelessWidget {
     TextStyle style, {
     required bool indent,
     Iterable<ReaderTextHighlight> highlights = const [],
+    String lookahead = '',
   }) {
     final visibleText = indent ? withoutSourceIndent(text) : text;
     return TextSpan(
@@ -51,6 +59,7 @@ class ReaderParagraph extends StatelessWidget {
             child: SizedBox(width: indentWidth(style), height: 0),
           ),
         ..._highlightedTextSpans(visibleText, style, highlights),
+        if (lookahead.isNotEmpty) TextSpan(text: lookahead),
       ],
     );
   }
@@ -124,20 +133,104 @@ class ReaderParagraph extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final indented = indent ?? !isContinuation;
+    final indented = !isContinuation;
+    // Only a true paragraph start normalizes whitespace; a continuation may
+    // legitimately start with a space that belongs to the source text.
+    final visible = indented ? withoutSourceIndent(text) : text;
     final paragraph = Text.rich(
-      textSpan(text, style, indent: indented, highlights: highlights),
+      textSpan(
+        visible,
+        style,
+        indent: indented,
+        highlights: highlights,
+        lookahead: pageBreak?.lookahead ?? '',
+      ),
+      maxLines: pageBreak?.visibleLines,
+      overflow: TextOverflow.clip,
       style: style,
       textAlign: TextAlign.justify,
       textScaler: TextScaler.noScaling,
-      semanticsLabel: indented ? withoutSourceIndent(text) : text,
+      semanticsLabel: visible,
     );
+    if (selectOnHold) {
+      return _HoldSelection(
+        text: visible,
+        indent: indented,
+        onSelectionChanged: onSelectionChanged,
+        child: paragraph,
+      );
+    }
     return selectable
         ? SelectionArea(
+            // The reader owns the four-action menu; keep the native handles.
+            contextMenuBuilder: (_, _) => const SizedBox.shrink(),
             onSelectionChanged: (content) =>
                 onSelectionChanged?.call(content?.plainText),
             child: paragraph,
           )
         : paragraph;
   }
+}
+
+/// SelectionArea also claims horizontal drags and can reveal a different page
+/// by focusing it. In a paged viewport only a *completed hold* may select;
+/// dragging after the hold extends that word within this measured fragment.
+class _HoldSelection extends StatefulWidget {
+  const _HoldSelection({
+    required this.text,
+    required this.indent,
+    required this.onSelectionChanged,
+    required this.child,
+  });
+  final String text;
+  final bool indent;
+  final ValueChanged<String?>? onSelectionChanged;
+  final Widget child;
+  @override
+  State<_HoldSelection> createState() => _HoldSelectionState();
+}
+
+class _HoldSelectionState extends State<_HoldSelection> {
+  final _paragraphKey = GlobalKey();
+  TextRange? _origin;
+
+  void _select(Offset position, {required bool start}) {
+    RenderParagraph? findText(RenderObject? object) {
+      if (object is RenderParagraph) return object;
+      RenderParagraph? result;
+      object?.visitChildren((child) => result ??= findText(child));
+      return result;
+    }
+
+    final paragraph = findText(
+      _paragraphKey.currentContext?.findRenderObject(),
+    );
+    if (paragraph == null || widget.text.isEmpty) return;
+    final caret = paragraph.getPositionForOffset(
+      paragraph.globalToLocal(position),
+    );
+    final word = paragraph.getWordBoundary(caret);
+    if (start) _origin = word;
+    final origin = _origin;
+    if (origin == null || !word.isValid) return;
+    // The first-line indent is a WidgetSpan: it occupies one text offset but
+    // is not part of the raw text (and must never enter a fingerprint).
+    final indent = widget.indent ? 1 : 0;
+    final left =
+        ((word.start < origin.start ? word.start : origin.start) - indent)
+            .clamp(0, widget.text.length);
+    final right = ((word.end > origin.end ? word.end : origin.end) - indent)
+        .clamp(left, widget.text.length);
+    widget.onSelectionChanged?.call(widget.text.substring(left, right));
+  }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onLongPressStart: (details) => _select(details.globalPosition, start: true),
+    onLongPressMoveUpdate: (details) =>
+        _select(details.globalPosition, start: false),
+    onLongPressEnd: (_) => _origin = null,
+    child: KeyedSubtree(key: _paragraphKey, child: widget.child),
+  );
 }

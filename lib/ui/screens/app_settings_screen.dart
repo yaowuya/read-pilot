@@ -1,15 +1,20 @@
 import 'package:flutter/material.dart';
 
 import '../../application/app_controller.dart';
+import '../../domain/book.dart';
+import '../../domain/reader_settings.dart';
+import '../components/brand_mark.dart';
+import '../components/common.dart';
 import '../components/design.dart';
+import '../components/reader_cache_cleanup_sheet.dart';
+import '../components/reader_cache_sheet.dart';
 import '../components/reader_preferences.dart';
 import '../design_icons.dart';
 import '../theme.dart';
 
-// Flutter injects the release name from pubspec (or --build-name).
 const _buildName = String.fromEnvironment('FLUTTER_BUILD_NAME');
 
-/// 通用设置：把散落在别处的低频入口收在一起，按设计稿分组呈现。
+/// Local preferences and navigation to reading layout, sources and backups.
 class AppSettingsScreen extends StatefulWidget {
   const AppSettingsScreen({
     super.key,
@@ -17,165 +22,286 @@ class AppSettingsScreen extends StatefulWidget {
     required this.onSources,
     required this.onBackup,
   });
-
   final AppController controller;
   final VoidCallback onSources;
   final VoidCallback onBackup;
-
   @override
   State<AppSettingsScreen> createState() => _AppSettingsScreenState();
 }
 
 class _AppSettingsScreenState extends State<AppSettingsScreen> {
-  bool _cleanText = true;
-  bool _assistant = true;
-  bool _wifiOnly = false;
+  bool _saving = false;
+  AppController get controller => widget.controller;
+
+  Future<void> _save(ReaderSettings value, {String? message}) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await controller.updateSettings(value);
+      if (mounted && message != null) showMessage(context, message);
+    } catch (_) {
+      if (mounted) showOperationError(context, '未能保存本机设置，请重试。');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  ListRow _toggle(
+    String key,
+    IconData icon,
+    String label,
+    String description,
+    bool value,
+    ValueChanged<bool> change,
+  ) => ListRow(
+    icon: icon,
+    title: label,
+    subtitle: description,
+    trailing: SwitchDot(
+      key: Key(key),
+      semanticLabel: label,
+      value: value,
+      onChanged: _saving ? null : change,
+    ),
+  );
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppTopBar(
-        onBack: () => Navigator.of(context).maybePop(),
-        title: '通用设置',
-      ),
-      body: AnimatedBuilder(
-        animation: widget.controller,
-        builder: (context, _) {
-          final enabled = widget.controller.sources
-              .where((source) => source.enabled)
-              .length;
-          final cached = widget.controller.books.fold<int>(
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppTopBar(
+      onBack: () => Navigator.of(context).maybePop(),
+      title: '设置',
+    ),
+    body: AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final settings = controller.settings;
+        final enabled = controller.sources
+            .where((source) => source.enabled)
+            .length;
+        final cached = controller.books
+            .where((b) => b.isRemote)
+            .fold(0, (sum, b) => sum + b.cachedChapters);
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.page,
             0,
-            (sum, book) => sum + book.cachedChapters,
-          );
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.page,
-              6,
-              AppSpacing.page,
-              28,
+            AppSpacing.page,
+            28,
+          ),
+          children: [
+            const SectionLabel('阅读'),
+            RowCard(
+              children: [
+                ListRow(
+                  icon: DesignIcons.type,
+                  title: '阅读排版',
+                  trailingText: '字体 · 主题',
+                  onTap: () => showReaderPreferences(
+                    context,
+                    controller,
+                    controller.updateSettings,
+                  ),
+                ),
+                _toggle(
+                  'settings-clean-text',
+                  DesignIcons.eraser,
+                  '正文净化',
+                  '应用本书的文字净化规则',
+                  settings.cleanText,
+                  (v) => _save(settings.copyWith(cleanText: v)),
+                ),
+                _toggle(
+                  'settings-assistant',
+                  DesignIcons.sparkles,
+                  '阅读助手',
+                  '在需要时解释与回顾',
+                  settings.assistantEnabled,
+                  (v) => _save(settings.copyWith(assistantEnabled: v)),
+                ),
+              ],
             ),
-            children: [
-              const SectionLabel('阅读'),
-              RowCard(
-                children: [
-                  ListRow(
-                    icon: DesignIcons.type,
-                    title: '阅读排版',
-                    trailingText: '字体 · 主题',
-                    onTap: () => _openReaderPreferences(context),
+            const SectionLabel('内容与下载'),
+            RowCard(
+              children: [
+                ListRow(
+                  key: const Key('settings-sources'),
+                  icon: DesignIcons.layers,
+                  title: '书源管理',
+                  trailingText: '$enabled 个已启用',
+                  onTap: widget.onSources,
+                ),
+                _toggle(
+                  'settings-wifi-only',
+                  DesignIcons.wifi,
+                  '仅在 Wi-Fi 下下载',
+                  '限制预读与批量缓存，不影响主动翻阅',
+                  settings.wifiOnlyDownloads,
+                  (v) => _save(
+                    settings.copyWith(wifiOnlyDownloads: v),
+                    message: v ? '未确认 Wi-Fi 时，预读与批量缓存将暂停。' : null,
                   ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(DesignIcons.eraser),
-                    title: const Text('正文净化'),
-                    subtitle: const Text('清理影响阅读的重复文字'),
-                    trailing: SwitchDot(
-                      key: const Key('settings-clean-text'),
-                      value: _cleanText,
-                      semanticLabel: '正文净化',
-                      onChanged: (value) => setState(() => _cleanText = value),
-                    ),
+                ),
+                ListRow(
+                  key: const Key('settings-offline'),
+                  icon: DesignIcons.hardDrive,
+                  title: '离线内容',
+                  trailingText: '$cached 章已缓存',
+                  onTap: _offline,
+                ),
+              ],
+            ),
+            const SectionLabel('数据与应用'),
+            RowCard(
+              children: [
+                ListRow(
+                  key: const Key('settings-backup'),
+                  icon: DesignIcons.cloud,
+                  title: '备份与同步',
+                  onTap: widget.onBackup,
+                ),
+                ListRow(
+                  icon: DesignIcons.info,
+                  title: '关于阅读',
+                  trailingText: _buildName,
+                  onTap: _about,
+                ),
+                ListRow(
+                  icon: DesignIcons.rotateCcw,
+                  title: '重置阅读排版',
+                  onTap: _saving ? null : _reset,
+                ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(0, 32, 0, 12),
+              child: Center(
+                child: Text(
+                  '简单一点，读得久一点。',
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    color: context.appColors.muted,
+                    fontSize: 13,
                   ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(DesignIcons.sparkles),
-                    title: const Text('阅读助手'),
-                    subtitle: const Text('在需要时解释与回顾'),
-                    trailing: SwitchDot(
-                      key: const Key('settings-assistant'),
-                      value: _assistant,
-                      semanticLabel: '阅读助手',
-                      onChanged: (value) => setState(() => _assistant = value),
-                    ),
-                  ),
-                ],
+                ),
               ),
-              const SectionLabel('内容与下载'),
-              RowCard(
-                children: [
-                  ListRow(
-                    key: const Key('settings-sources'),
-                    icon: DesignIcons.layers,
-                    title: '书源管理',
-                    trailingText: '$enabled 个已启用',
-                    onTap: widget.onSources,
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(DesignIcons.wifi),
-                    title: const Text('仅在 Wi-Fi 下下载'),
-                    subtitle: const Text('避免使用移动数据'),
-                    trailing: SwitchDot(
-                      key: const Key('settings-wifi-only'),
-                      value: _wifiOnly,
-                      semanticLabel: '仅在 Wi-Fi 下下载',
-                      onChanged: (value) => setState(() => _wifiOnly = value),
-                    ),
-                  ),
-                  ListRow(
-                    icon: DesignIcons.hardDrive,
-                    title: '离线内容',
-                    trailingText: '$cached 章已缓存',
-                  ),
-                ],
-              ),
-              const SectionLabel('数据与应用'),
-              RowCard(
-                children: [
-                  ListRow(
-                    key: const Key('settings-backup'),
-                    icon: DesignIcons.cloud,
-                    title: '备份与同步',
-                    trailingText: '本机保存',
-                    onTap: widget.onBackup,
-                  ),
-                  ListRow(
-                    icon: DesignIcons.info,
-                    title: '关于阅读',
-                    trailingText: _buildName,
-                    onTap: () => showLicensePage(
-                      context: context,
-                      applicationName: '阅读',
-                      applicationVersion: _buildName,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              const InfoNote(
-                lines: ['正文净化与下载偏好仅作用于本机界面。', '阅读助手始终使用本地回顾，不连接模型。'],
-              ),
-            ],
-          );
-        },
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  Future<void> _reset() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('重置阅读排版？'),
+        content: const Text('只恢复默认字体、亮度、间距、主题和翻页方式。保留书架、进度、笔记、书源、预设与其他偏好。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('恢复默认排版'),
+          ),
+        ],
       ),
+    );
+    if (!mounted || confirmed != true) return;
+    final current = controller.settings;
+    await _save(
+      const ReaderSettings().copyWith(
+        tocDescending: current.tocDescending,
+        cleanText: current.cleanText,
+        assistantEnabled: current.assistantEnabled,
+        wifiOnlyDownloads: current.wifiOnlyDownloads,
+      ),
+      message: '已恢复默认阅读排版。',
     );
   }
 
-  void _openReaderPreferences(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: Colors.white,
-      constraints: const BoxConstraints(maxWidth: 600),
-      builder: (_) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-          child: SingleChildScrollView(
-            child: ReaderPreferences(
-              settings: widget.controller.settings,
-              onChanged: widget.controller.updateSettings,
-              stylePresets: widget.controller.readerStylePresets,
-              onSaveStylePreset: (name, settings) async {
-                await widget.controller.saveReaderStylePreset(name, settings);
-              },
-              onDeleteStylePreset: widget.controller.deleteReaderStylePreset,
-            ),
-          ),
+  void _about() => showAboutDialog(
+    context: context,
+    applicationName: '阅读',
+    applicationIcon: const BrandMark(size: 42),
+    applicationVersion: _buildName,
+    children: const [Text('只在需要时出现的阅读助手。书架、笔记和阅读偏好保存在本机。')],
+  );
+
+  void _offline() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * .72,
+        ),
+        child: AnimatedBuilder(
+          animation: controller,
+          builder: (context, _) {
+            final remote = controller.books.where((b) => b.isRemote);
+            return ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
+              children: [
+                const Text(
+                  '离线内容',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  remote.isEmpty
+                      ? '暂无书源书籍可缓存。导入的本地书籍无需下载。'
+                      : '仅统计书源书籍的缓存；本地书籍无需下载。',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: context.appColors.muted,
+                  ),
+                ),
+                for (final book in remote)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(book.title),
+                    subtitle: Text(
+                      '缓存 ${book.cachedChapters} / ${book.chapters.length} 章',
+                    ),
+                    trailing: Wrap(
+                      children: [
+                        IconButton(
+                          tooltip: '缓存章节',
+                          icon: const Icon(DesignIcons.download),
+                          onPressed: book.chapters.isEmpty
+                              ? null
+                              : () => _manageBook(context, book, false),
+                        ),
+                        IconButton(
+                          tooltip: '清理缓存',
+                          icon: const Icon(DesignIcons.eraser),
+                          onPressed: book.cachedChapters == 0
+                              ? null
+                              : () => _manageBook(context, book, true),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          },
         ),
       ),
-    );
-  }
+    ),
+  );
+
+  void _manageBook(BuildContext context, Book book, bool clear) =>
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => clear
+            ? ReaderCacheCleanupSheet(controller: controller, book: book)
+            : ReaderCacheSheet(controller: controller, book: book),
+      );
 }

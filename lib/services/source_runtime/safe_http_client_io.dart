@@ -13,6 +13,17 @@ Future<List<InternetAddress>> _defaultLookup(String host) =>
 
 http.Client createSafeHttpClient() => PinnedHttpClient();
 
+// Only the OS reporting ENETDOWN/ENETUNREACH is evidence the device lacks
+// a route. DNS failures, TLS errors and unreachable hosts can be source-specific.
+bool isNetworkOffline(Object error) {
+  if (error is! SocketException) return false;
+  final code = error.osError?.errorCode;
+  if (Platform.isWindows) return code == 10050 || code == 10051;
+  if (Platform.isIOS || Platform.isMacOS) return code == 50 || code == 51;
+  if (Platform.isLinux || Platform.isAndroid) return code == 100 || code == 101;
+  return false;
+}
+
 final class AddressConnectionAttempt<T> {
   AddressConnectionAttempt({
     required this.value,

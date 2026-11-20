@@ -146,14 +146,17 @@ class _ReaderCacheSheetState extends State<ReaderCacheSheet> {
               children: [
                 Text('缓存章节', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),
-                const Text(
+                Text(
                   '从当前位置起缓存 10、20、50 或全部剩余章节；已缓存的会跳过。',
-                  style: TextStyle(color: AppColors.muted),
+                  style: TextStyle(color: context.appColors.muted),
                 ),
                 const SizedBox(height: 12),
                 Text(
                   '仅在你确认后顺序获取；停止只影响尚未开始的章节。',
-                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: context.appColors.muted,
+                  ),
                 ),
                 const SizedBox(height: 20),
                 Row(
@@ -182,9 +185,9 @@ class _ReaderCacheSheetState extends State<ReaderCacheSheet> {
                     '${widget.book.chapters[_startIndex + _count - 1].title}',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 13,
-                      color: AppColors.muted,
+                      color: context.appColors.muted,
                     ),
                   ),
                 if (_running) ...[
@@ -216,7 +219,7 @@ class _ReaderCacheSheetState extends State<ReaderCacheSheet> {
                     child: Text(
                       _error!,
                       key: const Key('reader-cache-error'),
-                      style: const TextStyle(color: Color(0xFFB54444)),
+                      style: TextStyle(color: context.appColors.danger),
                     ),
                   ),
                 if (_result case final result?) ...[

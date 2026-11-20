@@ -9,6 +9,7 @@ import 'package:read_pilot/domain/source_switch_candidate.dart';
 import 'package:read_pilot/services/source_engine.dart';
 import 'package:read_pilot/ui/components/book_cover.dart';
 import 'package:read_pilot/ui/components/book_details.dart';
+import 'package:read_pilot/ui/theme.dart';
 import 'package:sembast/sembast_memory.dart';
 
 Book _remoteBook({
@@ -144,9 +145,14 @@ void main() {
     await database.close();
   });
 
-  Future<void> pumpDetails(WidgetTester tester) async {
+  Future<void> pumpDetails(
+    WidgetTester tester, {
+    bool useAppTheme = false,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
+        theme: useAppTheme ? appTheme() : null,
+        darkTheme: useAppTheme ? appTheme(Brightness.dark) : null,
         home: Scaffold(
           body: BookDetails(
             book: controller.current,
@@ -195,15 +201,36 @@ void main() {
     expect(controller.refreshed, isTrue);
   });
 
-  testWidgets('source switch sheet includes its drag handle on warm paper', (
-    tester,
-  ) async {
-    await pumpDetails(tester);
-    await pickFromMore(tester, 'book-change-source');
+  testWidgets(
+    'source switch keeps its handle and draft on the live picker surface',
+    (tester) async {
+      tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+      addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+      await pumpDetails(tester, useAppTheme: true);
+      await pickFromMore(tester, 'book-change-source');
 
-    final sheet = tester.widget<BottomSheet>(find.byType(BottomSheet));
-    expect(sheet.backgroundColor, const Color(0xFFF1EDE1));
-  });
+      final sheet = find.byType(BottomSheet);
+      final material = find
+          .descendant(of: sheet, matching: find.byType(Material))
+          .first;
+      final filter = find.byKey(const Key('source-switch-filter'));
+      expect(tester.widget<Material>(material).color, Colors.white);
+      expect(tester.widget<BottomSheet>(sheet).showDragHandle, isFalse);
+      expect(find.byKey(const Key('source-switch-handle')), findsOneWidget);
+      await tester.enterText(filter, '临时筛选');
+      for (final brightness in [Brightness.dark, Brightness.light]) {
+        tester.platformDispatcher.platformBrightnessTestValue = brightness;
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<Material>(material).color,
+          brightness == Brightness.dark
+              ? AppPalette.dark.surface
+              : Colors.white,
+        );
+        expect(tester.widget<TextField>(filter).controller!.text, '临时筛选');
+      }
+    },
+  );
 
   testWidgets('search results switch source before joining the shelf', (
     tester,

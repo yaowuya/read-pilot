@@ -78,19 +78,19 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('浮生六记的更多操作'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('加入分组'));
+    await tester.tap(find.text('分组到'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(Key('shelf-group-member-${group.id}')));
+    await tester.tap(find.byKey(Key('shelf-group-target-${group.id}')));
+    await tester.pumpAndSettle();
+    expect(controller.shelfGroups.single.bookIds, isEmpty);
+    await tester.tap(find.byKey(const Key('shelf-move-confirm')));
     await tester.pumpAndSettle();
     expect(
       controller.shelfGroups.single.containsBook('public-fusheng'),
       isTrue,
     );
-    await tester.tap(find.byKey(const Key('shelf-group-membership-close')));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byKey(Key('shelf-group-${group.id}')));
-    await tester.pumpAndSettle();
+    // A confirmed move opens the target folder immediately.
+    expect(find.byKey(const Key('shelf-group-row')), findsOneWidget);
     expect(find.byKey(const Key('book-public-fusheng')), findsOneWidget);
     expect(find.byKey(const Key('book-public-renjian')), findsNothing);
     expect(tester.takeException(), isNull);
@@ -127,12 +127,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.shelfGroups.single.name, '重读');
 
+      await tester.tap(find.byKey(const Key('shelf-group-manage')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(Key('shelf-group-delete-${group.id}')));
       await tester.pumpAndSettle();
       expect(find.textContaining('书籍、阅读进度与笔记仍保留'), findsOneWidget);
       await tester.tap(find.text('确认移除'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('shelf-group-close')));
       await tester.pumpAndSettle();
       expect(controller.shelfGroups, isEmpty);
       expect(controller.books, hasLength(3));

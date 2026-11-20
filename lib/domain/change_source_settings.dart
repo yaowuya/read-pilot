@@ -7,7 +7,7 @@
 class ChangeSourceSettings {
   const ChangeSourceSettings({
     this.checkAuthor = false,
-    this.sortByWordCount = false,
+    this.sortByWordCount = true,
   });
 
   /// 只保留作者一致（包含关系）的候选，避免把同名不同作者的书写进书架。
@@ -18,8 +18,7 @@ class ChangeSourceSettings {
 
   /// 按字数从多到少排序，优先展示内容更完整的书源。
   ///
-  /// 对应 Legado 在 `loadWordCount` 打开时的比较器：
-  /// `chapterWordCount > 1000` 优先，再按章节数、字数降序。
+  /// 比较候选映射章节的实测字数；未知在后，同字数按书源置顶顺序。
   final bool sortByWordCount;
 
   ChangeSourceSettings copyWith({bool? checkAuthor, bool? sortByWordCount}) =>
@@ -31,7 +30,7 @@ class ChangeSourceSettings {
   factory ChangeSourceSettings.fromJson(Map<String, dynamic> json) =>
       ChangeSourceSettings(
         checkAuthor: json['checkAuthor'] == true,
-        sortByWordCount: json['sortByWordCount'] == true,
+        sortByWordCount: json['sortByWordCount'] != false,
       );
 
   Map<String, dynamic> toJson() => {

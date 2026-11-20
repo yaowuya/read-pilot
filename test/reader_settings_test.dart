@@ -2,20 +2,34 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:read_pilot/domain/reader_settings.dart';
 
 void main() {
-  test('old settings keep original typography and directory defaults', () {
-    final json = ReaderSettings.fromJson({}).toJson();
-    expect(json['paragraphSpacing'], 20);
-    expect(json['boldText'], isFalse);
-    expect(json['tocDescending'], isFalse);
-    expect(json['fontSize'], 22);
-    expect(json['lineHeight'], 1.9);
-  });
+  test(
+    'missing preferences use the reading draft typography and directory defaults',
+    () {
+      final json = ReaderSettings.fromJson({}).toJson();
+      expect(json['paragraphSpacing'], 20);
+      expect(json['boldText'], isFalse);
+      expect(json['tocDescending'], isFalse);
+      expect(json['fontSize'], 19);
+      expect(json['serif'], isTrue);
+      expect(json['brightness'], 100);
+      expect(ReaderSettings.fromJson({'brightness': 10}).brightness, 65);
+      expect(json['lineHeight'], 1.95);
+      final legacy = ReaderSettings.fromJson({
+        'fontSize': 22,
+        'lineHeight': 1.9,
+      });
+      expect(legacy.fontSize, 22);
+      expect(legacy.lineHeight, 1.9);
+    },
+  );
 
   test('new preferences survive JSON and existing copyWith changes', () {
     final settings = ReaderSettings.fromJson({
       'theme': 'dark',
       'flow': 'scrolling',
       'fontSize': 26,
+      'serif': false,
+      'brightness': 75,
       'lineHeight': 2.1,
       'paragraphSpacing': 36,
       'boldText': true,
@@ -30,6 +44,8 @@ void main() {
     expect(json['theme'], 'dark');
     expect(json['flow'], 'scrolling');
     expect(json['fontSize'], 28);
+    expect(json['serif'], isFalse);
+    expect(json['brightness'], 75);
     expect(json['lineHeight'], 2.1);
   });
 

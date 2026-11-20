@@ -1787,20 +1787,20 @@ void main() {
       paragraphs: const ['这句话明显要长得多，足以让字数排序把这一行排到前面去。'],
     );
 
-    // 默认按书源顺序，两个字数是 1 vs 25，但顺序仍由 origin 决定。
+    // 默认优先映射章节的字数，即使较长的候选在源顺序上靠后。
     final ordered = await controller.findSourceCandidatesFor(current);
-    expect(ordered.candidates.first.id, 'short-candidate');
+    expect(ordered.candidates.first.id, 'long-candidate');
     final shortWords = ordered.infoFor(shortSource)?.wordCount ?? 0;
     final longWords = ordered.infoFor(longSource)?.wordCount ?? 0;
     expect(shortWords, 1);
     expect(longWords, greaterThan(shortWords));
 
-    // 打开字数排序后，内容更完整的那一本排到第一行。
+    // 关闭字数排序仍能恢复原书源顺序。
     await controller.updateChangeSourceSettings(
-      const ChangeSourceSettings(sortByWordCount: true),
+      const ChangeSourceSettings(sortByWordCount: false),
     );
     final sorted = await controller.findSourceCandidatesFor(current);
-    expect(sorted.candidates.first.id, 'long-candidate');
+    expect(sorted.candidates.first.id, 'short-candidate');
   });
 
   test('late chapter load cannot publish after a source switch', () async {

@@ -144,6 +144,9 @@ void main() {
   );
 
   test('reading settings restore only after explicit opt in', () async {
+    await controller.updateSettings(
+      controller.settings.copyWith(brightness: 72, serif: false),
+    );
     final bytes = await controller.exportLocalBackup();
     final targetDb = await databaseFactoryMemory.openDatabase(
       'settings-target-${DateTime.now().microsecondsSinceEpoch}',
@@ -156,6 +159,8 @@ void main() {
     final result = await target.restoreLocalBackup(plan, restoreSettings: true);
     expect(result.settingsRestored, isTrue);
     expect(target.settings.theme, ReaderTheme.dark);
+    expect(target.settings.brightness, 72);
+    expect(target.settings.serif, isFalse);
   });
 
   test(

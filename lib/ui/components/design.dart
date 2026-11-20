@@ -34,12 +34,12 @@ class LargeTitle extends StatelessWidget {
             header: true,
             child: Text(
               title,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 28,
                 height: 1.25,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -.4,
-                color: AppColors.ink,
+                color: context.appColors.ink,
               ),
             ),
           ),
@@ -106,10 +106,13 @@ class SectionLabel extends StatelessWidget {
         Expanded(
           child: Text(
             text,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w400,
-              color: Color(0xFFA1A8B2),
+              color: context.appTone(
+                const Color(0xFFA1A8B2),
+                context.appColors.muted,
+              ),
             ),
           ),
         ),
@@ -158,7 +161,7 @@ class ListRow extends StatelessWidget {
     this.trailingText,
     this.trailing,
     this.onTap,
-    this.iconColor = const Color(0xFF747E8B),
+    this.iconColor,
     this.showChevron = true,
   });
 
@@ -168,15 +171,22 @@ class ListRow extends StatelessWidget {
   final String? trailingText;
   final Widget? trailing;
   final VoidCallback? onTap;
-  final Color iconColor;
+
+  /// An explicit glyph tint; reader chrome takes precedence over it.
+  final Color? iconColor;
   final bool showChevron;
 
   @override
   Widget build(BuildContext context) {
     final chrome = ChromeColors.maybeOf(context);
-    final ink = chrome?.ink ?? AppColors.ink;
-    final muted = chrome?.muted ?? const Color(0xFF9AA2AF);
-    final glyph = chrome?.muted ?? iconColor;
+    final colors = context.appColors;
+    final ink = chrome?.ink ?? colors.ink;
+    final muted =
+        chrome?.muted ?? context.appTone(const Color(0xFF9AA2AF), colors.muted);
+    final glyph =
+        chrome?.muted ??
+        iconColor ??
+        context.appTone(const Color(0xFF747E8B), colors.muted);
     final content = Padding(
       padding: const EdgeInsets.symmetric(vertical: 15),
       child: Row(
@@ -212,7 +222,9 @@ class ListRow extends StatelessWidget {
                 trailingText!,
                 style: TextStyle(
                   fontSize: 12,
-                  color: chrome?.muted ?? const Color(0xFFA0A8B3),
+                  color:
+                      chrome?.muted ??
+                      context.appTone(const Color(0xFFA0A8B3), colors.muted),
                 ),
               ),
             ),
@@ -225,8 +237,12 @@ class ListRow extends StatelessWidget {
         ],
       ),
     );
-    if (onTap == null) return content;
-    return InkWell(onTap: onTap, child: content);
+    final row = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 61),
+      child: Align(alignment: Alignment.centerLeft, child: content),
+    );
+    if (onTap == null) return row;
+    return InkWell(onTap: onTap, child: row);
   }
 }
 
@@ -249,7 +265,14 @@ class RowCard extends StatelessWidget {
             decoration: BoxDecoration(
               border: index == children.length - 1
                   ? null
-                  : const Border(bottom: BorderSide(color: Color(0xFFF0F1F4))),
+                  : Border(
+                      bottom: BorderSide(
+                        color: context.appTone(
+                          const Color(0xFFF0F1F4),
+                          context.appColors.line,
+                        ),
+                      ),
+                    ),
             ),
             child: children[index],
           ),
@@ -279,10 +302,11 @@ class CircleIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final chrome = ChromeColors.maybeOf(context);
-    final fill = selected ? AppColors.softBlue : Colors.transparent;
-    final glyph = selected ? AppColors.blue : (chrome?.ink ?? AppColors.ink);
+    final colors = context.appColors;
+    final fill = selected ? colors.softBlue : Colors.transparent;
+    final glyph = selected ? colors.blue : (chrome?.ink ?? colors.ink);
     final wash = chrome == null
-        ? const Color(0xFFEFF1F5)
+        ? context.appTone(const Color(0xFFEFF1F5), colors.panel)
         : chrome.ink.withValues(alpha: .12);
     return Tooltip(
       message: tooltip,
@@ -342,13 +366,20 @@ class SearchPill extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     height: 42,
     decoration: BoxDecoration(
-      color: const Color(0xFFF4F5F7),
+      color: context.appTone(const Color(0xFFF4F5F7), context.appColors.panel),
       borderRadius: BorderRadius.circular(11),
     ),
     child: Row(
       children: [
         const SizedBox(width: 13),
-        const Icon(DesignIcons.search, size: 18, color: Color(0xFFA0A6B0)),
+        Icon(
+          DesignIcons.search,
+          size: 18,
+          color: context.appTone(
+            const Color(0xFFA0A6B0),
+            context.appColors.muted,
+          ),
+        ),
         const SizedBox(width: 9),
         Expanded(
           child: TextField(
@@ -359,8 +390,8 @@ class SearchPill extends StatelessWidget {
             onChanged: onChanged,
             onSubmitted: onSubmitted,
             textAlignVertical: TextAlignVertical.center,
-            style: const TextStyle(fontSize: 14, color: AppColors.ink),
-            cursorColor: AppColors.blue,
+            style: TextStyle(fontSize: 14, color: context.appColors.ink),
+            cursorColor: context.appColors.blue,
             decoration: InputDecoration(
               isDense: true,
               filled: false,
@@ -369,7 +400,10 @@ class SearchPill extends StatelessWidget {
               enabledBorder: InputBorder.none,
               focusedBorder: InputBorder.none,
               hintText: hintText,
-              hintStyle: const TextStyle(fontSize: 14, color: AppColors.muted),
+              hintStyle: TextStyle(
+                fontSize: 14,
+                color: context.appColors.muted,
+              ),
             ),
           ),
         ),
@@ -407,7 +441,12 @@ class SwitchDot extends StatelessWidget {
         padding: const EdgeInsets.all(3),
         alignment: value ? Alignment.centerRight : Alignment.centerLeft,
         decoration: BoxDecoration(
-          color: value ? AppColors.blue : const Color(0xFFD7DAE0),
+          color: value
+              ? context.appColors.blue
+              : context.appTone(
+                  const Color(0xFFD7DAE0),
+                  context.appColors.line,
+                ),
           borderRadius: BorderRadius.circular(AppRadii.pill),
         ),
         child: Container(
@@ -438,13 +477,13 @@ class InfoNote extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
     decoration: BoxDecoration(
-      color: const Color(0xFFF7F8FA),
+      color: context.appTone(const Color(0xFFF7F8FA), context.appColors.panel),
       borderRadius: BorderRadius.circular(AppRadii.card),
     ),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, size: 16, color: AppColors.muted),
+        Icon(icon, size: 16, color: context.appColors.muted),
         const SizedBox(width: 10),
         Expanded(
           child: Column(
@@ -453,10 +492,10 @@ class InfoNote extends StatelessWidget {
               for (final line in lines)
                 Text(
                   line,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12.5,
                     height: 1.6,
-                    color: AppColors.muted,
+                    color: context.appColors.muted,
                   ),
                 ),
             ],
@@ -503,11 +542,15 @@ class EmptyBlock extends StatelessWidget {
         Container(
           width: compact ? 64 : 76,
           height: compact ? 64 : 76,
-          decoration: const BoxDecoration(
-            color: AppColors.softBlue,
+          decoration: BoxDecoration(
+            color: context.appColors.softBlue,
             shape: BoxShape.circle,
           ),
-          child: Icon(icon, size: compact ? 28 : 34, color: AppColors.blue),
+          child: Icon(
+            icon,
+            size: compact ? 28 : 34,
+            color: context.appColors.blue,
+          ),
         ),
         SizedBox(height: compact ? 16 : 22),
         Text(
@@ -516,17 +559,17 @@ class EmptyBlock extends StatelessWidget {
           style: TextStyle(
             fontSize: compact ? 17 : 21,
             fontWeight: FontWeight.w600,
-            color: AppColors.ink,
+            color: context.appColors.ink,
           ),
         ),
         const SizedBox(height: 10),
         Text(
           description,
           textAlign: TextAlign.center,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 13.5,
             height: 1.7,
-            color: AppColors.muted,
+            color: context.appColors.muted,
           ),
         ),
         if (primaryLabel != null) ...[
@@ -548,7 +591,7 @@ class EmptyBlock extends StatelessWidget {
   );
 }
 
-/// Rounded white panel used for cards that are more than a list of rows.
+/// Rounded theme surface used for cards that are more than a list of rows.
 class SurfaceCard extends StatelessWidget {
   const SurfaceCard({
     super.key,
@@ -571,7 +614,7 @@ class SurfaceCard extends StatelessWidget {
       child: child,
     );
     return Material(
-      color: Colors.white,
+      color: context.appColors.surface,
       borderRadius: BorderRadius.circular(radius),
       clipBehavior: Clip.antiAlias,
       child: onTap == null ? content : InkWell(onTap: onTap, child: content),
@@ -594,11 +637,21 @@ class PillTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     final (background, foreground) = switch (tone) {
-      PillTone.neutral => (const Color(0xFFF1F2F5), AppColors.muted),
-      PillTone.blue => (AppColors.softBlue, AppColors.blue),
-      PillTone.green => (AppColors.softGreen, AppColors.green),
-      PillTone.danger => (const Color(0xFFFFEFEE), const Color(0xFFC2413B)),
+      PillTone.neutral => (
+        context.appTone(const Color(0xFFF1F2F5), colors.panel),
+        colors.muted,
+      ),
+      PillTone.blue => (colors.softBlue, colors.blue),
+      PillTone.green => (colors.softGreen, colors.green),
+      PillTone.danger => (
+        context.appTone(
+          const Color(0xFFFFEFEE),
+          colors.danger.withValues(alpha: .12),
+        ),
+        context.appTone(const Color(0xFFC2413B), colors.danger),
+      ),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -650,7 +703,7 @@ class Segmented<T> extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.all(3),
     decoration: BoxDecoration(
-      color: const Color(0xFFF1F2F5),
+      color: context.appTone(const Color(0xFFF1F2F5), context.appColors.panel),
       borderRadius: BorderRadius.circular(9),
     ),
     child: Row(
@@ -665,7 +718,9 @@ class Segmented<T> extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 7),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: value == selected ? Colors.white : Colors.transparent,
+                  color: value == selected
+                      ? context.appTone(Colors.white, context.appColors.line)
+                      : Colors.transparent,
                   borderRadius: BorderRadius.circular(7),
                   boxShadow: value == selected
                       ? const [
@@ -684,7 +739,9 @@ class Segmented<T> extends StatelessWidget {
                     fontWeight: value == selected
                         ? FontWeight.w600
                         : FontWeight.w400,
-                    color: value == selected ? AppColors.ink : AppColors.muted,
+                    color: value == selected
+                        ? context.appColors.ink
+                        : context.appColors.muted,
                   ),
                 ),
               ),

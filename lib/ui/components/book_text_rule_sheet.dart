@@ -100,19 +100,15 @@ class BookTextRuleSheet extends StatefulWidget {
 
 class _BookTextRuleSheetState extends State<BookTextRuleSheet> {
   bool _busy = false;
-  String? _error;
   String _previewText = '';
 
   Future<void> _perform(Future<void> Function() action) async {
     if (_busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
+    setState(() => _busy = true);
     try {
       await action();
     } catch (error) {
-      if (mounted) setState(() => _error = errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -196,20 +192,23 @@ class _BookTextRuleSheetState extends State<BookTextRuleSheet> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  const Text(
+                  Text(
                     '只影响显示，不修改原始正文、进度和书签。查找按字面文本处理，不执行正则或脚本。',
-                    style: TextStyle(color: AppColors.muted),
+                    style: TextStyle(color: context.appColors.muted),
                   ),
                   const SizedBox(height: 8),
-                  const Text(
+                  Text(
                     '按顺序执行；过长段落或超出预算的规则会跳过。书内查找仍检索原文。',
-                    style: TextStyle(fontSize: 12, color: AppColors.muted),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.appColors.muted,
+                    ),
                   ),
                   const SizedBox(height: 18),
                   if (rules.isEmpty) ...[
-                    const Text(
+                    Text(
                       '尚未添加正文替换。',
-                      style: TextStyle(color: AppColors.muted),
+                      style: TextStyle(color: context.appColors.muted),
                     ),
                     const SizedBox(height: 14),
                   ],
@@ -341,15 +340,6 @@ class _BookTextRuleSheetState extends State<BookTextRuleSheet> {
                       '预览：${widget.controller.displayParagraph(widget.book.id, _previewText)}',
                       maxLines: 4,
                       overflow: TextOverflow.ellipsis,
-                    ),
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(
-                        _error!,
-                        key: const Key('text-rule-error'),
-                        style: const TextStyle(color: Color(0xFFB54444)),
-                      ),
                     ),
                 ],
               ),

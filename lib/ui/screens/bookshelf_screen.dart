@@ -5,31 +5,25 @@ import 'package:flutter/material.dart';
 import '../../application/app_controller.dart';
 import '../../domain/book.dart';
 import '../../domain/shelf_group.dart';
-import '../components/book_cover.dart';
 import '../components/common.dart';
-import '../components/design.dart';
+import '../components/shelf_cover.dart';
 import '../components/shelf_group_sheets.dart';
 import '../design_icons.dart';
 import '../theme.dart';
 
-/// Root shelf vs a single opened group folder.
-enum _ShelfScope { root, group }
-
-/// The status filter the draft puts on the shelf's filter line.
 enum _ShelfStatus {
   all('全部状态'),
   reading('在读'),
-  finished('已读'),
-  unread('未读');
+  unread('未读'),
+  finished('已读');
 
   const _ShelfStatus(this.label);
   final String label;
-
-  bool matches(Book book) => switch (this) {
+  bool matches(Book b) => switch (this) {
     _ShelfStatus.all => true,
-    _ShelfStatus.reading => book.hasStarted && !book.finished,
-    _ShelfStatus.finished => book.finished,
-    _ShelfStatus.unread => !book.hasStarted,
+    _ShelfStatus.reading => b.hasStarted && !b.finished,
+    _ShelfStatus.unread => !b.hasStarted && !b.finished,
+    _ShelfStatus.finished => b.finished,
   };
 }
 
@@ -42,735 +36,710 @@ class BookshelfScreen extends StatefulWidget {
     required this.onImport,
     required this.onDiscover,
     required this.onSearch,
+    this.onSources,
+    this.onNestedChanged,
+    this.active = true,
   });
   final AppController controller;
   final ValueChanged<Book> onOpen;
   final ValueChanged<Book> onDetails;
-  final VoidCallback onImport;
-  final VoidCallback onDiscover;
-  final VoidCallback onSearch;
+  final VoidCallback onImport, onDiscover, onSearch;
+  final VoidCallback? onSources;
+  final ValueChanged<bool>? onNestedChanged;
+  final bool active;
   @override
   State<BookshelfScreen> createState() => _BookshelfScreenState();
 }
 
 class _BookshelfScreenState extends State<BookshelfScreen> {
-  _ShelfScope _scope = _ShelfScope.root;
-  String? _selectedGroupId;
+  String? _groupId;
   _ShelfStatus _status = _ShelfStatus.all;
-
-  /// Selection mode is 整理书架: the grid becomes checkable and a batch bar
-  /// offers 移出书架 / 分组到, mirroring the draft's `shelfOrganize` screen
-  /// without leaving the shelf.
   bool _selecting = false;
-  final Set<String> _selected = <String>{};
+  final _selected = <String>{};
+  AppController get _app => widget.controller;
+  ShelfGroup? get _group =>
+      _app.shelfGroups.where((g) => g.id == _groupId).firstOrNull;
+  bool get _nested => _group != null || _selecting;
 
-  static final _epoch = DateTime(1970);
+  // The shell owns the tab bar; notify after layout, never from its rebuild.
+  bool _lastNested = false;
+  void _syncNavigation() {
+    final nested = _nested;
+    if (nested == _lastNested) return;
+    _lastNested = nested;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _lastNested == nested) {
+        widget.onNestedChanged?.call(nested);
+      }
+    });
+  }
 
-  void _enterSelection([String? bookId]) => setState(() {
-    _selecting = true;
-    if (bookId != null) _selected.add(bookId);
-  });
-
-  void _exitSelection() => setState(() {
+  void _openFolder(String? id, {bool resetFilter = false}) => setState(() {
+    _groupId = id;
     _selecting = false;
     _selected.clear();
+    if (resetFilter) _status = _ShelfStatus.all;
   });
+  void _beginSelection([String? id]) {
+    // A just-completed move can still have its toast above the batch buttons.
+    ScaffoldMessenger.of(context).removeCurrentSnackBar();
+    setState(() {
+      _selecting = true;
+      if (id != null) _selected.add(id);
+    });
+  }
 
-  void _toggleSelected(String bookId) => setState(() {
-    if (!_selected.remove(bookId)) _selected.add(bookId);
+  void _back() {
+    if (_selecting) {
+      setState(() {
+        _selecting = false;
+        _selected.clear();
+      });
+    } else {
+      _openFolder(null);
+    }
+  }
+
+  void _toggle(String id) => setState(() {
+    if (!_selected.remove(id)) _selected.add(id);
   });
-
-  void _openAddSheet() => showModalBottomSheet<void>(
+  Future<T?> _sheet<T>(Widget child) => showModalBottomSheet<T>(
     context: context,
     showDragHandle: true,
-    backgroundColor: AppColors.background,
+    isScrollControlled: true,
+    useSafeArea: true,
     constraints: const BoxConstraints(maxWidth: 600),
-    builder: (sheetContext) => SafeArea(
-      top: false,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            key: const Key('shelf-add-import'),
-            leading: const Icon(DesignIcons.fileUp),
-            title: const Text('导入书籍'),
-            subtitle: const Text('TXT 或 EPUB'),
-            onTap: () {
-              Navigator.pop(sheetContext);
-              widget.onImport();
-            },
-          ),
-          ListTile(
-            key: const Key('shelf-add-search'),
-            leading: const Icon(DesignIcons.search),
-            title: const Text('搜索书籍'),
-            subtitle: const Text('在已启用的书源中查找'),
-            onTap: () {
-              Navigator.pop(sheetContext);
-              widget.onSearch();
-            },
-          ),
-          ListTile(
-            key: const Key('shelf-add-groups'),
-            leading: const Icon(DesignIcons.folderOpen),
-            title: const Text('管理分组'),
-            onTap: () {
-              Navigator.pop(sheetContext);
-              _manageGroups();
-            },
-          ),
-          const SizedBox(height: 8),
-        ],
-      ),
+    builder: (_) => child,
+  );
+  ListTile _action(
+    Key key,
+    IconData icon,
+    String label,
+    String result, {
+    bool enabled = true,
+  }) => ListTile(
+    key: key,
+    enabled: enabled,
+    leading: Icon(icon),
+    title: Text(label),
+    onTap: enabled ? () => Navigator.pop(context, result) : null,
+  );
+  Widget _actions(List<Widget> actions) => SafeArea(
+    top: false,
+    child: SingleChildScrollView(
+      child: Column(mainAxisSize: MainAxisSize.min, children: actions),
     ),
   );
 
-  /// Asks which group the selected books join.
-  Future<void> _groupSelected() async {
-    final groups = widget.controller.shelfGroups;
-    if (groups.isEmpty) {
-      await _manageGroups();
-      return;
-    }
-    final target = await showModalBottomSheet<ShelfGroup>(
-      context: context,
-      showDragHandle: true,
-      backgroundColor: AppColors.background,
-      constraints: const BoxConstraints(maxWidth: 600),
-      builder: (sheetContext) => SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 4, 20, 10),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  '分组到',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ),
-            for (final group in groups)
-              ListTile(
-                key: Key('shelf-group-target-${group.id}'),
-                leading: const Icon(DesignIcons.folderOpen),
-                title: Text(group.name),
-                subtitle: Text('${group.bookIds.length} 本'),
-                onTap: () => Navigator.pop(sheetContext, group),
-              ),
-            const SizedBox(height: 8),
-          ],
+  Future<void> _add() async {
+    final choice = await _sheet<String>(
+      _actions([
+        _action(
+          const Key('shelf-add-import'),
+          DesignIcons.fileUp,
+          '导入书籍',
+          'import',
         ),
-      ),
+        _action(
+          const Key('shelf-add-search'),
+          DesignIcons.search,
+          '搜索书籍',
+          'search',
+        ),
+        _action(const Key('shelf-add-new'), DesignIcons.plus, '新建分组', 'new'),
+        _action(
+          const Key('shelf-add-groups'),
+          DesignIcons.folderOpen,
+          '管理分组',
+          'manage',
+        ),
+      ]),
     );
-    if (target == null || !mounted) return;
-    try {
-      for (final bookId in _selected) {
-        await widget.controller.setShelfGroupMembership(
-          target.id,
-          bookId,
-          true,
-        );
-      }
-    } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
-      return;
-    }
     if (!mounted) return;
-    showMessage(context, '已加入「${target.name}」。');
-    _exitSelection();
+    switch (choice) {
+      case 'import':
+        widget.onImport();
+      case 'search':
+        widget.onSearch();
+      case 'new':
+        await _editGroup();
+      case 'manage':
+        await _sheet<void>(ShelfGroupManagerSheet(controller: _app));
+    }
   }
 
-  Future<void> _removeSelected() async {
-    final count = _selected.length;
+  Future<void> _editGroup([ShelfGroup? group]) async {
+    final name = await shelfGroupNameDialog(context, existing: group?.name);
+    if (name == null || !mounted) return;
+    try {
+      if (group != null) {
+        await _app.renameShelfGroup(group.id, name);
+      } else {
+        final created = await _app.createShelfGroup(name);
+        if (mounted) _openFolder(created.id, resetFilter: true);
+      }
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
+  Future<void> _groupMenu(ShelfGroup group) async {
+    final groups = _app.shelfGroups;
+    final index = groups.indexWhere((g) => g.id == group.id);
+    final choice = await _sheet<String>(
+      _actions([
+        ListTile(
+          title: Text(
+            group.name,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+          ),
+          subtitle: Text('${group.bookIds.length} 本书'),
+        ),
+        _action(
+          const Key('shelf-group-menu-add'),
+          DesignIcons.plus,
+          '添加书籍',
+          'pick',
+        ),
+        _action(
+          Key('shelf-group-rename-${group.id}'),
+          DesignIcons.type,
+          '重命名分组',
+          'rename',
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: _action(
+                const Key('shelf-group-up'),
+                DesignIcons.arrowUp,
+                '上移',
+                'up',
+                enabled: index > 0,
+              ),
+            ),
+            Expanded(
+              child: _action(
+                const Key('shelf-group-down'),
+                DesignIcons.arrowDown,
+                '下移',
+                'down',
+                enabled: index < groups.length - 1,
+              ),
+            ),
+          ],
+        ),
+        _action(
+          Key('shelf-group-delete-${group.id}'),
+          DesignIcons.folderOpen,
+          '解散分组',
+          'remove',
+        ),
+      ]),
+    );
+    if (!mounted) return;
+    try {
+      switch (choice) {
+        case 'pick':
+          await _pick(group);
+        case 'rename':
+          await _editGroup(group);
+        case 'up' || 'down':
+          await _app.shiftShelfGroup(group.id, choice == 'up' ? -1 : 1);
+        case 'remove':
+          if (!await confirmRemoval(
+            context,
+            '解散「${group.name}」？',
+            '只删除分组，书籍、阅读进度与笔记仍保留。',
+          )) {
+            return;
+          }
+          await _app.deleteShelfGroup(group.id);
+          if (mounted && _groupId == group.id) {
+            _openFolder(null, resetFilter: true);
+          }
+      }
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
+  Future<void> _pick(ShelfGroup group) async {
+    final ids = await _sheet<Set<String>>(
+      ShelfBookPicker(controller: _app, group: group),
+    );
+    if (!mounted || ids == null || ids.isEmpty) return;
+    await _commitMove(ids, group.id);
+  }
+
+  Future<void> _move(Set<String> ids, {bool rootSelected = false}) async {
+    final choice = await _sheet<ShelfMoveTarget>(
+      ShelfMoveSheet(
+        controller: _app,
+        bookIds: ids,
+        rootSelected: rootSelected,
+      ),
+    );
+    if (!mounted || choice == null) return;
+    await _commitMove(ids, choice.groupId, newName: choice.newName);
+  }
+
+  Future<void> _commitMove(
+    Set<String> ids,
+    String? target, {
+    String? newName,
+  }) async {
+    try {
+      if (newName != null) {
+        target = (await _app.createShelfGroup(newName, moveBooks: ids)).id;
+      } else {
+        await _app.moveShelfBooks(ids, target: target);
+      }
+      if (!mounted) return;
+      _openFolder(target, resetFilter: true);
+      showMessage(
+        context,
+        target == null
+            ? '已将 ${ids.length} 本书移回书架'
+            : '已将 ${ids.length} 本书移入「${_group!.name}」',
+      );
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
+  Future<void> _remove(Set<String> ids) async {
     if (!await confirmRemoval(
       context,
-      '把 $count 本书移出书架？',
+      '把 ${ids.length} 本书移出书架？',
       '将删除这些书的本地正文、阅读进度和笔记。原始文件不会被删除。',
     )) {
       return;
     }
     try {
-      for (final bookId in _selected.toList()) {
-        await widget.controller.removeBook(bookId);
+      for (final id in ids) {
+        await _app.removeBook(id);
       }
+      if (mounted && _selecting) _back();
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
-      return;
+      if (mounted) showOperationError(context, errorMessage(error));
     }
-    if (mounted) _exitSelection();
   }
 
-  /// Lets a group's card add books that are already on the shelf.
-  Future<void> _addBooksToGroup(ShelfGroup group) async {
-    final members = widget.controller.books
-        .where((book) => !group.containsBook(book.id))
-        .toList();
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: AppColors.background,
-      constraints: const BoxConstraints(maxWidth: 600),
-      builder: (sheetContext) => SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(sheetContext).height * .7,
+  Future<void> _filter() async {
+    final status = await _sheet<_ShelfStatus>(
+      _actions([
+        const ListTile(
+          title: Text(
+            '阅读状态',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
           ),
-          child: members.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text('书架上的书都已在这个分组里。'),
-                )
-              : ListView(
-                  key: const Key('shelf-group-book-picker'),
-                  shrinkWrap: true,
-                  children: [
-                    for (final book in members)
-                      ListTile(
-                        key: Key('shelf-group-pick-${book.id}'),
-                        leading: const Icon(DesignIcons.bookOpen),
-                        title: Text(book.title),
-                        subtitle: Text(book.author),
-                        onTap: () async {
-                          Navigator.pop(sheetContext);
-                          try {
-                            await widget.controller.setShelfGroupMembership(
-                              group.id,
-                              book.id,
-                              true,
-                            );
-                          } catch (error) {
-                            if (mounted) {
-                              showMessage(context, errorMessage(error));
-                            }
-                          }
-                        },
-                      ),
-                  ],
-                ),
         ),
-      ),
+        for (final s in _ShelfStatus.values)
+          ListTile(
+            key: Key('shelf-status-${s.name}'),
+            title: Text(s.label),
+            trailing: s == _status
+                ? Builder(
+                    builder: (context) =>
+                        Icon(DesignIcons.check, color: context.appColors.blue),
+                  )
+                : null,
+            onTap: () => Navigator.pop(context, s),
+          ),
+      ]),
     );
+    if (mounted && status != null) setState(() => _status = status);
   }
-
-  void _openStatusFilter() => showModalBottomSheet<void>(
-    context: context,
-    showDragHandle: true,
-    backgroundColor: AppColors.background,
-    constraints: const BoxConstraints(maxWidth: 600),
-    builder: (sheetContext) => SafeArea(
-      top: false,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final status in _ShelfStatus.values)
-            ListTile(
-              key: Key('shelf-status-${status.name}'),
-              title: Text(status.label),
-              trailing: status == _status
-                  ? const Icon(
-                      DesignIcons.check,
-                      size: 20,
-                      color: AppColors.blue,
-                    )
-                  : null,
-              onTap: () {
-                Navigator.pop(sheetContext);
-                setState(() => _status = status);
-              },
-            ),
-          const SizedBox(height: 8),
-        ],
-      ),
-    ),
-  );
-
-  Future<void> _manageGroups() => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    backgroundColor: AppColors.background,
-    constraints: const BoxConstraints(maxWidth: 600),
-    builder: (_) => ShelfGroupManagerSheet(controller: widget.controller),
-  );
-
-  void _editBookGroups(Book book) => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    backgroundColor: AppColors.background,
-    constraints: const BoxConstraints(maxWidth: 600),
-    builder: (_) =>
-        ShelfBookGroupsSheet(controller: widget.controller, bookId: book.id),
-  );
-
-  int _recentComparator(Book a, Book b) =>
-      (b.lastOpenedAt ?? _epoch).compareTo(a.lastOpenedAt ?? _epoch);
-
-  void _openGroup(ShelfGroup group) => setState(() {
-    _scope = _ShelfScope.group;
-    _selectedGroupId = group.id;
-  });
-
-  void _backToRoot() => setState(() {
-    _scope = _ShelfScope.root;
-    _selectedGroupId = null;
-  });
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final compact = constraints.maxWidth < 650;
-      final padding = compact ? AppSpacing.page : AppSpacing.pageWide;
-      final groups = widget.controller.shelfGroups;
-      final selectedGroup = groups
-          .where((group) => group.id == _selectedGroupId)
-          .firstOrNull;
-      // The selected group can disappear while another sheet is open.
-      final scope = _scope == _ShelfScope.group && selectedGroup == null
-          ? _ShelfScope.root
-          : _scope;
-      final allBooks = [...widget.controller.books]..sort(_recentComparator);
-      final inGroup = scope == _ShelfScope.group && selectedGroup != null;
-      final scoped = inGroup
-          ? allBooks.where((book) => selectedGroup.containsBook(book.id))
-          : allBooks;
-      final filtered = _status == _ShelfStatus.all
-          ? scoped.toList()
-          : scoped.where(_status.matches).toList();
-      final groupedIds = <String>{for (final group in groups) ...group.bookIds};
-      // Root (not selecting): folders + ungrouped books. Selection / group
-      // drill-in: flat book list only.
-      final showFolders =
-          scope == _ShelfScope.root && !_selecting && groups.isNotEmpty;
-      final visibleBooks = showFolders
-          ? filtered.where((book) => !groupedIds.contains(book.id)).toList()
-          : filtered;
-      // Selection on root must include books that already live in folders.
-      final selectionBooks = scope == _ShelfScope.root && _selecting
-          ? filtered
-          : visibleBooks;
-      final addCard = !_selecting && _status == _ShelfStatus.all;
-      final recent = widget.controller.recentBook;
-      final columns = compact ? 3 : (constraints.maxWidth < 950 ? 3 : 4);
-      final gridSpacing = compact ? 22.0 : 28.0;
-      final coverWidth = math.min(
-        (constraints.maxWidth - padding * 2 - (columns - 1) * gridSpacing) /
-            columns,
-        compact ? 118.0 : 156.0,
+  Widget build(BuildContext context) {
+    final group = _group;
+    _syncNavigation();
+    final books = [..._app.books]
+      ..sort(
+        (a, b) => (b.lastOpenedAt?.millisecondsSinceEpoch ?? 0).compareTo(
+          a.lastOpenedAt?.millisecondsSinceEpoch ?? 0,
+        ),
       );
-      final hasContent = allBooks.isNotEmpty || groups.isNotEmpty;
-      final emptyRoot =
-          scope == _ShelfScope.root &&
-          !hasContent &&
-          _status == _ShelfStatus.all;
+    final recent = books.where((b) => b.hasStarted && !b.finished).firstOrNull;
+    final scoped = books
+        .where((b) => group == null || group.containsBook(b.id))
+        .where(_status.matches)
+        .toList();
+    final ids = scoped.map((b) => b.id).toSet();
+    final groupedIds = {for (final g in _app.shelfGroups) ...g.bookIds};
+    final folders = group != null || _selecting
+        ? <ShelfGroup>[]
+        : _app.shelfGroups
+              .where(
+                (g) =>
+                    _status == _ShelfStatus.all || g.bookIds.any(ids.contains),
+              )
+              .toList();
+    final visible = group != null || _selecting
+        ? scoped
+        : scoped.where((b) => !groupedIds.contains(b.id));
+    final emptyShelf = books.isEmpty && _app.shelfGroups.isEmpty;
+    final emptyResults = folders.isEmpty && visible.isEmpty;
+    return PopScope(
+      canPop: !widget.active || !_nested,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && widget.active && _nested) _back();
+      },
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final tight = c.maxWidth <= 370;
+          final compact = c.maxWidth < 650;
+          final pad = compact ? (tight ? 20.0 : 25.0) : AppSpacing.pageWide;
+          final columns = c.maxWidth < 950 ? 3 : 4;
+          final gap = compact ? (tight ? 18.0 : 22.0) : 28.0;
+          final width = math.min(
+            (c.maxWidth - 2 * pad - (columns - 1) * gap) / columns,
+            compact ? 160.0 : 156.0,
+          );
+          final items = <Object>[...folders, ...visible];
+          final showAdd =
+              !_selecting &&
+              !emptyShelf &&
+              !emptyResults &&
+              (_status == _ShelfStatus.all || group != null);
+          final itemCount = items.length + (showAdd ? 1 : 0);
+          Widget tile(int index) {
+            if (index == items.length) return _addTile(width, group);
+            final item = items[index];
+            if (item is ShelfGroup) {
+              final members = books
+                  .where((b) => item.containsBook(b.id))
+                  .toList();
+              return _folderTile(width, item, members);
+            }
+            return _bookTile(width, item as Book);
+          }
 
-      return Column(
-        children: [
-          Expanded(
-            child: CustomScrollView(
-              key: PageStorageKey(
-                'shelf-${scope.name}-${_selectedGroupId ?? ''}',
-              ),
-              slivers: [
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    padding,
-                    compact ? 12 : 26,
-                    compact ? 19 : padding,
-                    0,
-                  ),
-                  sliver: SliverList.list(
-                    children: [
-                      if (_selecting)
-                        _selectionRow(selectionBooks)
-                      else if (scope == _ShelfScope.root)
-                        _titleRow()
-                      else
-                        _groupRow(selectedGroup!.name, filtered.length),
-                      if (!_selecting) ...[
-                        const SizedBox(height: 10),
-                        _filterRow(
-                          scope == _ShelfScope.root && !_selecting
-                              ? filtered.length
-                              : filtered.length,
+          return Material(
+            color: context.appColors.surface,
+            child: Column(
+              children: [
+                if (_selecting || group != null) _nestedBar(group),
+                Expanded(
+                  child: CustomScrollView(
+                    key: PageStorageKey(
+                      'shelf-${group?.id ?? 'root'}-$_selecting',
+                    ),
+                    slivers: [
+                      if (!_selecting && group == null)
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(
+                            pad,
+                            // Keep the 48px Material hit areas in the draft's
+                            // 44px action row by sharing 2px of each margin.
+                            compact ? 15 : 26,
+                            compact ? 19 : pad,
+                            compact ? 1 : 3,
+                          ),
+                          sliver: SliverToBoxAdapter(child: _titleRow()),
                         ),
-                      ],
-                      const SizedBox(height: 12),
-                      if (scope == _ShelfScope.root &&
+                      if (!emptyShelf)
+                        SliverPadding(
+                          padding: EdgeInsets.symmetric(horizontal: pad),
+                          sliver: SliverToBoxAdapter(
+                            child: _selecting
+                                ? _selectionLine(scoped, group)
+                                : SizedBox(
+                                    height: group == null ? 56 : 73,
+                                    child: _filterLine(scoped.length),
+                                  ),
+                          ),
+                        ),
+                      if (group == null &&
                           !_selecting &&
-                          recent != null &&
                           _status == _ShelfStatus.all &&
-                          hasContent) ...[
-                        _ContinueReading(
-                          book: recent,
-                          controller: widget.controller,
-                          compact: compact,
-                          onOpen: () => widget.onOpen(recent),
+                          recent != null)
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(pad, 0, pad, 23),
+                          sliver: SliverToBoxAdapter(child: _continue(recent)),
                         ),
-                        const SizedBox(height: 23),
-                      ],
+                      if (emptyShelf)
+                        SliverToBoxAdapter(child: _emptyShelf())
+                      else if (emptyResults)
+                        SliverToBoxAdapter(child: _emptyResults(group))
+                      else
+                        SliverPadding(
+                          padding: EdgeInsets.symmetric(horizontal: pad),
+                          // Like CSS grid, each row follows its tallest card.
+                          // A book menu or enlarged text only sizes its own row.
+                          sliver: SliverList.separated(
+                            itemCount: (itemCount / columns).ceil(),
+                            separatorBuilder: (_, _) =>
+                                SizedBox(height: tight ? 22 : 25),
+                            itemBuilder: (context, row) => Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                for (int col = 0; col < columns; col++) ...[
+                                  if (col != 0) SizedBox(width: gap),
+                                  Expanded(
+                                    child: row * columns + col < itemCount
+                                        ? tile(row * columns + col)
+                                        : const SizedBox.shrink(),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (!emptyShelf && !emptyResults && !_selecting)
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(pad, 27, pad, 22),
+                            child: Text(
+                              group != null
+                                  ? '${group.bookIds.length} 本书 · ${group.name}'
+                                  : _app.shelfGroups.isEmpty
+                                  ? '每一本书，都有自己的位置'
+                                  : '长按书籍或分组，即可整理书架',
+                              key: const Key('shelf-foot'),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: context.appTone(
+                                  const Color(0xFFA5ACB7),
+                                  context.appColors.muted,
+                                ),
+                                letterSpacing: .5,
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
-                if (emptyRoot)
-                  SliverPadding(
-                    padding: EdgeInsets.all(padding),
-                    sliver: SliverToBoxAdapter(
-                      child: EmptyBlock(
-                        icon: DesignIcons.bookOpen,
-                        title: '你的故事，从这里开始',
-                        description: '把想读的书放进来\n为自己留一点阅读的时间',
-                        primaryLabel: '导入一本书',
-                        onPrimary: widget.onImport,
-                        secondaryLabel: '新建分组',
-                        onSecondary: _manageGroups,
-                      ),
-                    ),
-                  )
-                else if (visibleBooks.isEmpty &&
-                    !showFolders &&
-                    (!addCard || inGroup))
-                  SliverPadding(
-                    padding: EdgeInsets.all(padding),
-                    sliver: SliverToBoxAdapter(
-                      child: Column(
-                        children: [
-                          EmptyState(
-                            title: _status != _ShelfStatus.all
-                                ? '暂时没有${_status.label}的书'
-                                : scope == _ShelfScope.group
-                                ? '这个分组还没有书'
-                                : '暂时没有书',
-                            description: _status != _ShelfStatus.all
-                                ? '试试其他阅读状态。'
-                                : scope == _ShelfScope.group
-                                ? '把想一起阅读的书，放在这里。'
-                                : '从发现页挑一本，或导入自己的 TXT。',
-                            action: _status != _ShelfStatus.all
-                                ? OutlinedButton(
-                                    onPressed: () => setState(
-                                      () => _status = _ShelfStatus.all,
-                                    ),
-                                    child: const Text('查看全部状态'),
-                                  )
-                                : scope == _ShelfScope.group
-                                ? OutlinedButton(
-                                    onPressed: () =>
-                                        _addBooksToGroup(selectedGroup!),
-                                    child: const Text('添加书籍到分组'),
-                                  )
-                                : OutlinedButton(
-                                    onPressed: widget.onDiscover,
-                                    child: const Text('去发现好书'),
-                                  ),
-                          ),
-                          if (scope == _ShelfScope.group) ...[
-                            const SizedBox(height: 22),
-                            SizedBox(
-                              width: coverWidth,
-                              child: _AddBookCard(
-                                key: const Key('shelf-group-add-books'),
-                                width: coverWidth,
-                                label: '从书架选择',
-                                onTap: () => _addBooksToGroup(selectedGroup!),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  )
-                else
-                  _mixedGrid(
-                    groups: showFolders ? groups : const [],
-                    books: _selecting ? selectionBooks : visibleBooks,
-                    coverWidth: coverWidth,
-                    padding: padding,
-                    withAddCard: addCard,
-                    columns: columns,
-                    gridSpacing: gridSpacing,
-                    allBooks: allBooks,
-                  ),
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      padding,
-                      _selecting ? 24 : 26,
-                      padding,
-                      12,
-                    ),
-                    child: Text(
-                      _footerNote(scope, showFolders),
-                      key: const Key('shelf-foot'),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: AppColors.muted,
-                        height: 1.6,
-                      ),
-                    ),
-                  ),
-                ),
+                if (_selecting) SafeArea(top: false, child: _batchBar()),
               ],
             ),
-          ),
-          if (_selecting) _batchBar(),
-        ],
-      );
-    },
-  );
-
-  String _footerNote(_ShelfScope scope, bool showFolders) {
-    if (scope == _ShelfScope.group) {
-      final group = widget.controller.shelfGroups
-          .where((group) => group.id == _selectedGroupId)
-          .firstOrNull;
-      return '${widget.controller.books.where((book) => group?.containsBook(book.id) ?? false).length} 本书 · ${group?.name ?? ''}';
-    }
-    return '长按书籍或分组，即可整理书架';
-  }
-
-  DateTime _latestOpened(ShelfGroup group, List<Book> books) {
-    var latest = _epoch;
-    for (final book in books) {
-      if (!group.containsBook(book.id)) continue;
-      final opened = book.lastOpenedAt ?? _epoch;
-      if (opened.isAfter(latest)) latest = opened;
-    }
-    return latest;
-  }
-
-  /// Root grid ordered by the latest read inside each tile.
-  ///
-  /// A group uses its most recently opened member, so an unread folder does
-  /// not stay pinned ahead of a book the reader just opened.
-  List<Object> _shelfTiles({
-    required List<ShelfGroup> groups,
-    required List<Book> books,
-    required List<Book> allBooks,
-  }) {
-    if (groups.isEmpty) return books;
-    final tiles =
-        <({DateTime readAt, DateTime tie, Object item})>[
-          for (final group in groups)
-            (
-              readAt: _latestOpened(group, allBooks),
-              tie: group.createdAt,
-              item: group,
-            ),
-          for (final book in books)
-            (
-              readAt: book.lastOpenedAt ?? _epoch,
-              tie: book.addedAt,
-              item: book,
-            ),
-        ]..sort((a, b) {
-          final byRead = b.readAt.compareTo(a.readAt);
-          return byRead != 0 ? byRead : b.tie.compareTo(a.tie);
-        });
-    return [for (final tile in tiles) tile.item];
-  }
-
-  /// Draft root grid: group folders and ungrouped books, then the add tile.
-  Widget _mixedGrid({
-    required List<ShelfGroup> groups,
-    required List<Book> books,
-    required List<Book> allBooks,
-    required double coverWidth,
-    required double padding,
-    required bool withAddCard,
-    required int columns,
-    required double gridSpacing,
-  }) {
-    final tiles = _shelfTiles(groups: groups, books: books, allBooks: allBooks);
-    final itemCount = tiles.length + (withAddCard ? 1 : 0);
-    return SliverPadding(
-      padding: EdgeInsets.symmetric(horizontal: padding),
-      sliver: SliverGrid.builder(
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
-          crossAxisSpacing: gridSpacing,
-          mainAxisSpacing: 25,
-          mainAxisExtent: coverWidth * 1.4 + 72,
-        ),
-        itemCount: itemCount,
-        itemBuilder: (context, index) {
-          if (index < tiles.length && tiles[index] is ShelfGroup) {
-            final group = tiles[index] as ShelfGroup;
-            final members = allBooks
-                .where((book) => group.containsBook(book.id))
-                .toList();
-            return _GroupCard(
-              key: Key('shelf-group-${group.id}'),
-              title: group.name,
-              books: members.take(4).toList(),
-              total: members.length,
-              reading: members
-                  .where((book) => book.hasStarted && !book.finished)
-                  .length,
-              controller: widget.controller,
-              width: coverWidth,
-              onTap: () => _openGroup(group),
-              onLongPress: _manageGroups,
-            );
-          }
-          if (index < tiles.length) {
-            return _bookTile(tiles[index] as Book, coverWidth);
-          }
-          final inGroup = _scope == _ShelfScope.group;
-          return _AddBookCard(
-            key: Key(inGroup ? 'shelf-group-add-books' : 'shelf-add-card'),
-            width: coverWidth,
-            label: inGroup ? '从书架选择' : '导入 · 搜索',
-            onTap: inGroup
-                ? () => _addBooksToGroup(
-                    widget.controller.shelfGroups.firstWhere(
-                      (group) => group.id == _selectedGroupId,
-                    ),
-                  )
-                : _openAddSheet,
           );
         },
       ),
     );
   }
 
-  /// 整理书架's header row: the draft swaps the title for the selection count
-  /// and offers 全选 / 完成 in place of the filter line.
-  Widget _selectionRow(List<Book> visible) {
-    final all =
-        visible.isNotEmpty &&
-        visible.every((book) => _selected.contains(book.id));
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            _selected.isEmpty ? '整理书架' : '已选 ${_selected.length} 本',
-            key: const Key('shelf-selection-title'),
-            style: const TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -.3,
-            ),
+  Widget _titleRow() => Row(
+    key: const Key('shelf-title-row'),
+    children: [
+      const Expanded(
+        child: Text(
+          '书架',
+          key: Key('shelf-title'),
+          style: TextStyle(
+            fontSize: 28,
+            height: 37 / 28,
+            fontWeight: FontWeight.w600,
+            letterSpacing: .5,
           ),
         ),
-        TextButton(
-          key: const Key('shelf-select-all'),
-          onPressed: visible.isEmpty
-              ? null
-              : () => setState(() {
-                  if (all) {
-                    _selected.clear();
-                  } else {
-                    _selected.addAll(visible.map((book) => book.id));
-                  }
+      ),
+      IconButton(
+        key: const Key('shelf-search-action'),
+        tooltip: '搜索书籍',
+        icon: const Icon(DesignIcons.search),
+        onPressed: widget.onSearch,
+      ),
+      IconButton(
+        key: const Key('shelf-add'),
+        tooltip: '添加书籍或分组',
+        icon: const Icon(DesignIcons.plus),
+        onPressed: _add,
+      ),
+    ],
+  );
+  Widget _nestedBar(ShelfGroup? g) => SizedBox(
+    height: 55,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 13),
+      child: Row(
+        key: Key(_selecting ? 'shelf-selection-title' : 'shelf-group-row'),
+        children: [
+          SizedBox(
+            width: 48,
+            child: IconButton(
+              key: const Key('shelf-scope-back'),
+              onPressed: _back,
+              tooltip: _selecting ? '结束整理' : '返回书架',
+              icon: const Icon(DesignIcons.chevronLeft),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              _selecting ? '整理书架' : g!.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+            ),
+          ),
+          SizedBox(
+            width: 48,
+            child: _selecting
+                ? TextButton(
+                    key: const Key('shelf-select-done'),
+                    style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                    onPressed: _back,
+                    child: const Text('完成'),
+                  )
+                : IconButton(
+                    key: const Key('shelf-group-manage'),
+                    tooltip: '分组更多操作',
+                    onPressed: () => _groupMenu(g!),
+                    icon: const Icon(DesignIcons.ellipsis),
+                  ),
+          ),
+        ],
+      ),
+    ),
+  );
+  Widget _selectionLine(List<Book> visible, ShelfGroup? g) {
+    final all =
+        visible.isNotEmpty && visible.every((b) => _selected.contains(b.id));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 57),
+          child: Row(
+            children: [
+              Text.rich(
+                TextSpan(
+                  text: '已选 ',
+                  children: [
+                    TextSpan(
+                      text: '${_selected.length}',
+                      style: TextStyle(
+                        fontSize: 15,
+                        color: context.appTone(
+                          const Color(0xFF4A78B8),
+                          context.appColors.blue,
+                        ),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const TextSpan(text: ' 本'),
+                  ],
+                ),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.appTone(
+                    const Color(0xFF95A2B3),
+                    context.appColors.muted,
+                  ),
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                key: const Key('shelf-select-all'),
+                onPressed: () => setState(() {
+                  _selected.clear();
+                  if (!all) _selected.addAll(visible.map((b) => b.id));
                 }),
-          child: Text(all ? '取消全选' : '全选'),
+                child: Text(all ? '取消全选' : '全选'),
+              ),
+            ],
+          ),
         ),
-        TextButton(
-          key: const Key('shelf-select-done'),
-          onPressed: _exitSelection,
-          child: const Text('完成'),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 23),
+          child: Text(
+            '${g?.name ?? '书架 · 包含分组内书籍'}${_status == _ShelfStatus.all ? '' : ' · ${_status.label}'}',
+            style: TextStyle(fontSize: 11, color: context.appColors.muted),
+          ),
         ),
       ],
     );
   }
 
-  /// The draft's filter line: a status dropdown, the visible count, and the
-  /// entry point into 整理书架.
-  Widget _filterRow(int count) => Row(
+  Widget _filterLine(int count) => Row(
     children: [
-      InkWell(
+      TextButton(
         key: const Key('shelf-status-filter'),
-        onTap: _openStatusFilter,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-          child: Row(
-            children: [
-              Text(
-                _status.label,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.ink,
-                ),
-              ),
-              const SizedBox(width: 2),
-              const Icon(
-                DesignIcons.chevronDown,
-                size: 17,
-                color: AppColors.muted,
-              ),
-            ],
-          ),
+        style: TextButton.styleFrom(
+          foregroundColor: context.appColors.ink,
+          padding: EdgeInsets.zero,
+        ),
+        onPressed: _filter,
+        child: Row(
+          children: [
+            Text(_status.label, style: const TextStyle(fontSize: 13)),
+            const Icon(DesignIcons.chevronDown, size: 16),
+          ],
         ),
       ),
       const Spacer(),
       Text(
         '$count 本书',
         key: const Key('shelf-count'),
-        style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+        style: TextStyle(fontSize: 11, color: context.appColors.muted),
       ),
-      const SizedBox(width: 10),
+      const SizedBox(width: 8),
       TextButton(
         key: const Key('shelf-select'),
-        onPressed: count == 0 ? null : () => _enterSelection(),
-        style: TextButton.styleFrom(
-          minimumSize: const Size(0, 32),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-        ),
+        onPressed: count > 0 ? _beginSelection : null,
         child: const Text('选择'),
       ),
     ],
   );
-
-  /// The draft's sticky batch bar: 移出书架 / 分组到, disabled until a book is
-  /// picked.
-  Widget _batchBar() => Container(
-    decoration: const BoxDecoration(
-      color: Colors.white,
-      border: Border(top: BorderSide(color: AppColors.line)),
-    ),
-    padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
-    child: SafeArea(
-      top: false,
-      child: Row(
-        children: [
-          Expanded(
-            child: OutlinedButton.icon(
-              key: const Key('shelf-batch-remove'),
-              onPressed: _selected.isEmpty ? null : _removeSelected,
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(0, 44),
-                textStyle: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              icon: const Icon(DesignIcons.trash, size: 18),
-              label: const Text('移出书架'),
+  Widget _batchBar() {
+    final tight = MediaQuery.sizeOf(context).width <= 370;
+    return Container(
+      key: const Key('shelf-batch-bar'),
+      constraints: const BoxConstraints(minHeight: 76),
+      decoration: BoxDecoration(
+        color: context.appColors.surface,
+        border: Border(
+          top: BorderSide(
+            color: context.appTone(
+              const Color(0xFFEAF0F6),
+              context.appColors.line,
             ),
           ),
-          const SizedBox(width: 12),
+        ),
+      ),
+      padding: EdgeInsets.symmetric(horizontal: tight ? 20 : 23, vertical: 12),
+      child: Row(
+        children: [
+          TextButton.icon(
+            key: const Key('shelf-batch-remove'),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(85, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              foregroundColor: context.appTone(
+                const Color(0xFFA18F8B),
+                context.appColors.danger,
+              ),
+              textStyle: const TextStyle(
+                fontFamily: 'NotoSansSC',
+                fontSize: 11,
+              ),
+            ),
+            onPressed: _selected.isEmpty
+                ? null
+                : () => _remove(Set.of(_selected)),
+            icon: const Icon(DesignIcons.trash, size: 16),
+            label: const Text('移出书架'),
+          ),
+          SizedBox(width: tight ? 11 : 16),
           Expanded(
             child: FilledButton.icon(
               key: const Key('shelf-batch-group'),
-              onPressed: _selected.isEmpty ? null : _groupSelected,
               style: FilledButton.styleFrom(
                 minimumSize: const Size(0, 44),
                 textStyle: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
+                  fontFamily: 'NotoSansSC',
+                  fontSize: 12,
                 ),
               ),
-              icon: const Icon(DesignIcons.folderOpen, size: 18),
+              onPressed: _selected.isEmpty
+                  ? null
+                  : () => _move(Set.of(_selected)),
+              icon: const Icon(DesignIcons.folderOpen, size: 17),
               label: Text(
                 _selected.isEmpty ? '分组到' : '分组到 · ${_selected.length}',
               ),
@@ -778,611 +747,441 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           ),
         ],
       ),
-    ),
-  );
-
-  /// The draft's shelf header: a large title with search and add actions.
-  ///
-  /// 管理分组 lost its own button here — the draft puts it behind the add
-  /// sheet, and the group row keeps its own entry for the drilled-in layer.
-  Widget _titleRow() => Row(
-    key: const Key('shelf-title-row'),
-    children: [
-      Expanded(
-        child: Semantics(
-          header: true,
-          child: const Text(
-            '书架',
-            key: Key('shelf-title'),
-            style: TextStyle(
-              fontSize: 28,
-              height: 1.25,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -.4,
-              color: AppColors.ink,
-            ),
-          ),
-        ),
-      ),
-      CircleIconButton(
-        key: const Key('shelf-search-action'),
-        icon: DesignIcons.search,
-        tooltip: '搜索书籍',
-        onPressed: widget.onSearch,
-      ),
-      const SizedBox(width: 8),
-      CircleIconButton(
-        key: const Key('shelf-add'),
-        icon: DesignIcons.plus,
-        tooltip: '添加书籍',
-        onPressed: _openAddSheet,
-      ),
-    ],
-  );
-
-  /// The drilled-in layer's header: back, group name, count, and the group's
-  /// own 更多 menu (the draft's shelf-group-menu).
-  Widget _groupRow(String title, int count) => Row(
-    key: const Key('shelf-group-row'),
-    children: [
-      CircleIconButton(
-        key: const Key('shelf-scope-back'),
-        icon: DesignIcons.chevronLeft,
-        tooltip: '返回分组',
-        onPressed: _backToRoot,
-      ),
-      const SizedBox(width: 10),
-      Expanded(
-        child: Text(
-          title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            fontSize: 19,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -.2,
-            color: AppColors.ink,
-          ),
-        ),
-      ),
-      Text(
-        '$count 本',
-        style: const TextStyle(fontSize: 12, color: AppColors.muted),
-      ),
-      const SizedBox(width: 6),
-      IconButton(
-        key: const Key('shelf-group-manage'),
-        tooltip: '管理分组',
-        onPressed: _manageGroups,
-        icon: const Icon(DesignIcons.ellipsis, size: 20),
-      ),
-    ],
-  );
-
-  /// One book on the grid.
-  ///
-  /// Outside 整理书架 a long press picks this book and opens selection mode,
-  /// exactly like the draft's 550 ms long press. Inside it the cover gains an
-  /// outline and a check mark, and a tap toggles instead of opening.
-  Widget _bookTile(Book book, double coverWidth) {
-    final selected = _selected.contains(book.id);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        GestureDetector(
-          onLongPress: _selecting ? null : () => _enterSelection(book.id),
-          child: InkWell(
-            key: Key('book-${book.id}'),
-            onTap: _selecting
-                ? () => _toggleSelected(book.id)
-                : () => widget.onOpen(book),
-            borderRadius: BorderRadius.circular(5),
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Container(
-                  decoration: _selecting && selected
-                      ? BoxDecoration(
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: AppColors.blue, width: 2),
-                        )
-                      : null,
-                  child: BookCover(
-                    book: book,
-                    imageLoader: widget.controller.loadBookCover,
-                    onMissingCover: widget.controller.ensureBookCover,
-                    width: coverWidth,
-                    height: coverWidth * 1.4,
-                  ),
-                ),
-                if (_selecting)
-                  Positioned(
-                    right: 6,
-                    top: 6,
-                    child: _SelectionDot(
-                      key: Key('shelf-select-${book.id}'),
-                      selected: selected,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 11),
-        Text(
-          book.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: AppColors.ink,
-          ),
-        ),
-        const SizedBox(height: 5),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                book.progressLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10, color: Color(0xFFA2A6AF)),
-              ),
-            ),
-            if (!_selecting)
-              SizedBox(width: 28, height: 28, child: _menu(book)),
-          ],
-        ),
-      ],
     );
   }
 
-  Widget _menu(Book book) => PopupMenuButton<String>(
-    tooltip: '${book.title}的更多操作',
-    padding: EdgeInsets.zero,
-    iconSize: 16,
-    itemBuilder: (_) => [
-      const PopupMenuItem(value: 'details', child: Text('书籍信息')),
-      const PopupMenuItem(value: 'groups', child: Text('加入分组')),
-      // Inside a group the book has to be reachable from the default shelf
-      // again; removing it from the shelf would delete the book itself.
-      if (_scope == _ShelfScope.group && _selectedGroupId != null)
-        const PopupMenuItem(value: 'leave', child: Text('移出分组')),
-      const PopupMenuItem(value: 'remove', child: Text('移出书架')),
-    ],
-    onSelected: (value) async {
-      if (value == 'details') {
-        widget.onDetails(book);
-        return;
-      }
-      if (value == 'groups') {
-        _editBookGroups(book);
-        return;
-      }
-      if (value == 'leave') {
-        final groupId = _selectedGroupId;
-        if (groupId == null) return;
-        try {
-          await widget.controller.setShelfGroupMembership(
-            groupId,
-            book.id,
-            false,
-          );
-        } catch (error) {
-          if (mounted) showMessage(context, errorMessage(error));
-        }
-        return;
-      }
-      if (!await confirmRemoval(
-        context,
-        '移除《${book.title}》？',
-        '将删除这本书的本地正文、阅读进度和笔记。原始 TXT 文件不会被删除。',
-      )) {
-        return;
-      }
-      try {
-        await widget.controller.removeBook(book.id);
-      } catch (error) {
-        if (mounted) showMessage(context, errorMessage(error));
-      }
-    },
+  Widget _emptyShelf() => Padding(
+    padding: const EdgeInsets.fromLTRB(25, 80, 25, 35),
+    child: Column(
+      children: [
+        Container(
+          key: const Key('shelf-empty-symbol'),
+          width: 92,
+          height: 92,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: context.appTone(
+              const Color(0xFFF5F8FC),
+              context.appColors.panel,
+            ),
+          ),
+          child: Icon(
+            DesignIcons.bookOpen,
+            size: 37,
+            color: context.appTone(
+              const Color(0xFFA0B5D0),
+              context.appColors.blue,
+            ),
+          ),
+        ),
+        const SizedBox(height: 26),
+        const Text(
+          '你的故事，从这里开始',
+          style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
+        ),
+        const SizedBox(height: 14),
+        Text(
+          '把想读的书放进来\n为自己留一点阅读的时间',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 12,
+            height: 2,
+            color: context.appColors.muted,
+          ),
+        ),
+        const SizedBox(height: 28),
+        SizedBox(
+          width: 205,
+          height: 48,
+          child: FilledButton.icon(
+            key: const Key('shelf-empty-import'),
+            onPressed: widget.onImport,
+            icon: const Icon(DesignIcons.plus, size: 18),
+            label: const Text('导入一本书'),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextButton(
+          key: const Key('shelf-empty-sources'),
+          onPressed: widget.onSources ?? widget.onDiscover,
+          child: const Text('添加书源'),
+        ),
+        TextButton(
+          key: const Key('shelf-empty-new'),
+          onPressed: _editGroup,
+          child: const Text('新建分组'),
+        ),
+      ],
+    ),
   );
-}
+  Widget _emptyResults(ShelfGroup? group) {
+    final emptyGroup = group != null && group.bookIds.isEmpty;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(25, 72, 25, 24),
+      child: Column(
+        children: [
+          Icon(
+            emptyGroup ? DesignIcons.folderOpen : DesignIcons.bookOpen,
+            size: 36,
+            color: context.appColors.muted,
+          ),
+          const SizedBox(height: 16),
+          Text(
+            emptyGroup ? '这个分组还没有书' : '暂时没有${_status.label}的书',
+            style: const TextStyle(fontSize: 18),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            emptyGroup ? '把想一起阅读的书，放在这里。' : '试试其他阅读状态。',
+            style: TextStyle(fontSize: 12, color: context.appColors.muted),
+          ),
+          const SizedBox(height: 20),
+          OutlinedButton(
+            key: emptyGroup ? const Key('shelf-group-add-books') : null,
+            onPressed: emptyGroup
+                ? () => _pick(group)
+                : () => setState(() => _status = _ShelfStatus.all),
+            child: Text(emptyGroup ? '添加书籍到分组' : '查看全部状态'),
+          ),
+        ],
+      ),
+    );
+  }
 
-/// The trailing tile of a book grid: 添加书籍 in the draft's dashed cover style.
-class _AddBookCard extends StatelessWidget {
-  const _AddBookCard({
-    super.key,
-    required this.width,
-    required this.label,
-    required this.onTap,
-  });
+  Widget _cover(Book b, double w, double h) => ShelfCover(b, _app, w, h);
+  Widget _continue(Book b) {
+    final chapter = b.chapters.isEmpty
+        ? ''
+        : b
+              .chapters[b.position.chapterIndex.clamp(0, b.chapters.length - 1)]
+              .title;
+    return Container(
+      key: const Key('shelf-continue-card'),
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 16),
+      decoration: BoxDecoration(
+        color: context.appColors.panel,
+        borderRadius: BorderRadius.circular(13),
+      ),
+      child: Row(
+        children: [
+          _cover(b, 47, 68),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '接着上次，继续读',
+                  style: TextStyle(
+                    fontSize: 10,
+                    height: 1.4,
+                    color: context.appColors.muted,
+                    letterSpacing: .5,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                _label(b.title, 14, height: 19 / 14),
+                const SizedBox(height: 8),
+                _label(
+                  [
+                    if (chapter.isNotEmpty) chapter,
+                    b.progressLabel,
+                  ].join(' · '),
+                  10,
+                  color: context.appColors.muted,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          IconButton(
+            key: const Key('shelf-continue'),
+            tooltip: '继续阅读${b.title}',
+            onPressed: () => widget.onOpen(b),
+            style: IconButton.styleFrom(
+              backgroundColor: context.appColors.surface,
+              fixedSize: const Size.square(35),
+              minimumSize: const Size.square(35),
+              padding: EdgeInsets.zero,
+            ),
+            icon: Icon(
+              DesignIcons.play,
+              size: 17,
+              color: context.appColors.blue,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-  final double width;
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Column(
+  Widget _label(
+    String text,
+    double size, {
+    Color? color,
+    FontWeight weight = FontWeight.w500,
+    double height = 1.4,
+  }) => Text(
+    text,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: TextStyle(
+      fontSize: size,
+      height: height,
+      color: color ?? context.appColors.ink,
+      fontWeight: weight,
+    ),
+  );
+  Widget _tileBody(
+    Widget cover,
+    String title,
+    String note, {
+    Widget? trailing,
+    bool add = false,
+  }) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
-        child: SizedBox(
-          width: width,
-          height: width * 1.4,
-          child: CustomPaint(
-            painter: _DashedBorderPainter(color: AppColors.line),
-            child: const Center(
-              child: Icon(DesignIcons.plus, size: 28, color: Color(0xFFB6BCC7)),
-            ),
-          ),
-        ),
-      ),
+      cover,
       const SizedBox(height: 11),
-      const Text(
-        '添加书籍',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w500,
-          color: AppColors.ink,
-        ),
+      _label(
+        title,
+        12,
+        height: 16 / 12,
+        color: add
+            ? context.appTone(const Color(0xFF939CA8), context.appColors.muted)
+            : context.appColors.ink,
       ),
       const SizedBox(height: 5),
-      Text(
-        label,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 10, color: Color(0xFFA2A6AF)),
+      Row(
+        children: [
+          Expanded(
+            child: _label(
+              note,
+              10,
+              color: context.appColors.muted,
+              weight: FontWeight.normal,
+            ),
+          ),
+          ?trailing,
+        ],
       ),
     ],
   );
-}
-
-/// Dashed 1 px rounded rectangle — Flutter has no dashed border, so the tile
-/// paints its own outline instead of faking one with gaps in a solid border.
-class _DashedBorderPainter extends CustomPainter {
-  const _DashedBorderPainter({required this.color});
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
-    final rrect = RRect.fromRectAndRadius(
-      Offset.zero & size,
-      const Radius.circular(6),
-    );
-    final path = Path()..addRRect(rrect);
-    for (final metric in path.computeMetrics()) {
-      var distance = 0.0;
-      while (distance < metric.length) {
-        canvas.drawPath(metric.extractPath(distance, distance + 6), paint);
-        distance += 11;
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_DashedBorderPainter oldDelegate) =>
-      oldDelegate.color != color;
-}
-
-/// The check mark a book shows while 整理书架 is open.
-class _SelectionDot extends StatelessWidget {
-  const _SelectionDot({super.key, required this.selected});
-
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: 24,
-    height: 24,
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      color: selected ? AppColors.blue : Colors.white,
-      border: Border.all(
-        color: selected ? AppColors.blue : AppColors.line,
-        width: 1.5,
-      ),
-    ),
-    child: selected
-        ? const Icon(DesignIcons.check, size: 13, color: Colors.white)
-        : null,
-  );
-}
-
-class _GroupCard extends StatelessWidget {
-  const _GroupCard({
-    super.key,
-    required this.title,
-    required this.books,
-    required this.total,
-    required this.reading,
-    required this.controller,
-    required this.width,
-    required this.onTap,
-    this.onLongPress,
-  });
-  final String title;
-  final List<Book> books;
-  final int total;
-  final int reading;
-  final AppController controller;
-  final double width;
-  final VoidCallback onTap;
-  final VoidCallback? onLongPress;
-
-  @override
-  Widget build(BuildContext context) => GestureDetector(
-    onLongPress: onLongPress,
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: width,
-            height: width * 1.4,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(5),
-                  child: _Collage(
-                    books: books,
-                    controller: controller,
-                    emptyLabel: title,
-                  ),
-                ),
-                if (reading > 0)
-                  Positioned(
-                    right: 0,
-                    top: 0,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFF04438),
-                        borderRadius: BorderRadius.only(
-                          topRight: Radius.circular(5),
-                          bottomLeft: Radius.circular(5),
-                        ),
-                      ),
-                      child: Text(
-                        '在读 $reading',
-                        key: Key('shelf-group-reading-$title'),
-                        style: const TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+  Widget _addTile(double width, ShelfGroup? group) => InkWell(
+    key: Key(group == null ? 'shelf-add-card' : 'shelf-group-add-books'),
+    onTap: group == null ? _add : () => _pick(group),
+    child: _tileBody(
+      Container(
+        width: width,
+        height: width * 1.45,
+        decoration: BoxDecoration(
+          color: context.appTone(
+            const Color(0xFFFCFCFD),
+            context.appColors.panel,
+          ),
+          border: Border.all(
+            color: context.appTone(
+              const Color(0xFFECEEF2),
+              context.appColors.line,
             ),
           ),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: AppColors.ink,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '$total 本',
-            style: const TextStyle(fontSize: 12, color: AppColors.muted),
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
-class _Collage extends StatelessWidget {
-  const _Collage({
-    required this.books,
-    required this.controller,
-    required this.emptyLabel,
-  });
-  final List<Book> books;
-  final AppController controller;
-  final String emptyLabel;
-  static const _gap = 2.0;
-  @override
-  Widget build(BuildContext context) {
-    if (books.isEmpty) {
-      return ColoredBox(
-        color: const Color(0xFFF1F2F4),
-        child: Center(
-          child: Text(
-            emptyLabel,
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 11, color: Color(0xFF9AA1AD)),
+          borderRadius: BorderRadius.circular(3),
+        ),
+        child: Icon(
+          DesignIcons.plus,
+          size: 30,
+          color: context.appTone(
+            const Color(0xFFC6CDD5),
+            context.appColors.muted,
           ),
         ),
-      );
-    }
-    // A single book fills the cover. Two books sit side by side, and three
-    // or four use a 2×2 grid with the empty slot left blank.
-    if (books.length <= 1) return _slot(0);
-    final rows = books.length == 2 ? 1 : 2;
-    return Column(
-      children: [
-        for (var row = 0; row < rows; row++) ...[
-          if (row > 0) const SizedBox(height: _gap),
-          Expanded(
-            child: Row(
+      ),
+      '添加书籍',
+      group == null ? '导入 · 搜索' : '从书架选择',
+      add: true,
+    ),
+  );
+  Widget _folderTile(double width, ShelfGroup group, List<Book> members) {
+    final count = _status == _ShelfStatus.all
+        ? '${members.length} 本'
+        : '${members.where(_status.matches).length} 本${_status.label}';
+    final tight = MediaQuery.sizeOf(context).width <= 370;
+    final gap = tight ? 6.0 : 7.0;
+    Widget cell(int i) => Expanded(
+      child: i >= members.length
+          ? const SizedBox.shrink()
+          : LayoutBuilder(
+              builder: (_, c) => _cover(members[i], c.maxWidth, c.maxHeight),
+            ),
+    );
+    final collage = Container(
+      width: width,
+      height: width * 1.45,
+      padding: EdgeInsets.symmetric(
+        horizontal: tight ? 6 : 7,
+        vertical: tight ? 8 : 9,
+      ),
+      decoration: BoxDecoration(
+        color: context.appTone(
+          const Color(0xFFF7F8FA),
+          context.appColors.panel,
+        ),
+        border: Border.all(
+          color: context.appTone(
+            const Color(0xFFE8EBEF),
+            context.appColors.line,
+          ),
+        ),
+        borderRadius: BorderRadius.circular(3),
+      ),
+      child: members.isEmpty
+          ? Icon(
+              DesignIcons.folderOpen,
+              size: 29,
+              color: context.appTone(
+                const Color(0xFFC4CCD6),
+                context.appColors.muted,
+              ),
+            )
+          : Column(
               children: [
-                for (var column = 0; column < 2; column++) ...[
-                  if (column > 0) const SizedBox(width: _gap),
-                  Expanded(child: _slot(row * 2 + column)),
+                for (int row = 0; row < 2; row++) ...[
+                  if (row > 0) SizedBox(height: gap),
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        cell(row * 2),
+                        SizedBox(width: gap),
+                        cell(row * 2 + 1),
+                      ],
+                    ),
+                  ),
                 ],
               ],
+            ),
+    );
+    return InkWell(
+      key: Key('shelf-group-${group.id}'),
+      onTap: () => _openFolder(group.id),
+      onLongPress: () => _groupMenu(group),
+      child: _tileBody(collage, group.name, count),
+    );
+  }
+
+  String _location(String id) {
+    final labels = _app.shelfGroups
+        .where((g) => g.containsBook(id))
+        .map((g) => g.name);
+    return labels.isEmpty ? '书架' : labels.join('、');
+  }
+
+  Widget _bookTile(double width, Book b) {
+    final selected = _selected.contains(b.id);
+    final cover = Stack(
+      key: Key('book-${b.id}'),
+      clipBehavior: Clip.none,
+      children: [
+        _cover(b, width, width * 1.45),
+        if (_selecting) ...[
+          if (selected)
+            Positioned.fill(
+              left: -5,
+              right: -5,
+              top: -5,
+              bottom: -5,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: context.appTone(
+                      const Color(0xFF87B0E5),
+                      context.appColors.blue,
+                    ),
+                    width: 2,
+                  ),
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+            ),
+          Positioned(
+            right: -7,
+            top: -7,
+            child: Container(
+              key: Key('shelf-select-${b.id}'),
+              width: 24,
+              height: 24,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: selected
+                    ? context.appTone(
+                        const Color(0xFF5B94DF),
+                        context.appColors.blue,
+                      )
+                    : context.appColors.surface,
+                border: Border.all(
+                  color: selected
+                      ? context.appColors.surface
+                      : context.appTone(
+                          const Color(0xFFD8E0EB),
+                          context.appColors.line,
+                        ),
+                  width: selected ? 2 : 1,
+                ),
+              ),
+              child: selected
+                  ? Icon(
+                      DesignIcons.check,
+                      color: context.appColors.onPrimary,
+                      size: 13,
+                    )
+                  : null,
             ),
           ),
         ],
       ],
     );
-  }
-
-  /// [BookCover] takes explicit sizes, so every slot measures the box it was
-  /// given instead of stretching — an infinite size would break its painted
-  /// fallback.
-  Widget _slot(int index) => LayoutBuilder(
-    builder: (context, constraints) {
-      if (index >= books.length) {
-        return const ColoredBox(color: Color(0xFFF4F5F7));
-      }
-      return BookCover(
-        book: books[index],
-        imageLoader: controller.loadBookCover,
-        onMissingCover: controller.ensureBookCover,
-        width: constraints.maxWidth,
-        height: constraints.maxHeight,
-      );
-    },
-  );
-}
-
-class _ContinueReading extends StatelessWidget {
-  const _ContinueReading({
-    required this.book,
-    required this.controller,
-    required this.compact,
-    required this.onOpen,
-  });
-  final Book book;
-  final AppController controller;
-  final bool compact;
-  final VoidCallback onOpen;
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: EdgeInsets.symmetric(
-      horizontal: compact ? 15 : 24,
-      vertical: compact ? 16 : 24,
-    ),
-    decoration: BoxDecoration(
-      color: AppColors.panel,
-      borderRadius: BorderRadius.circular(compact ? 13 : 16),
-    ),
-    child: Row(
-      children: [
-        BookCover(
-          book: book,
-          imageLoader: controller.loadBookCover,
-          onMissingCover: controller.ensureBookCover,
-          width: compact ? 47 : 64,
-          height: compact ? 68 : 92,
-        ),
-        SizedBox(width: compact ? 14 : 20),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                book.hasStarted ? '接着上次，继续读' : '从这里，翻开新的一页',
-                style: const TextStyle(
-                  color: Color(0xFF9A9FA9),
-                  fontSize: 10,
-                  letterSpacing: .5,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                book.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.ink,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                _statusLine(book),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10, color: Color(0xFF999FAA)),
-              ),
-            ],
-          ),
-        ),
-        if (!compact) ...[
-          const SizedBox(width: 32),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(left: 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '读书，是另一种抵达。',
-                    style: Theme.of(context).textTheme.titleMedium,
+    return Semantics(
+      button: true,
+      selected: _selecting ? selected : null,
+      child: InkWell(
+        onTap: _selecting ? () => _toggle(b.id) : () => widget.onOpen(b),
+        onLongPress: _selecting ? null : () => _beginSelection(b.id),
+        child: _tileBody(
+          cover,
+          b.title,
+          _selecting ? _location(b.id) : b.progressLabel,
+          trailing: _selecting
+              ? null
+              : SizedBox(
+                  width: 24,
+                  height: 20,
+                  child: PopupMenuButton<String>(
+                    tooltip: '${b.title}的更多操作',
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(DesignIcons.ellipsis, size: 15),
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(value: 'detail', child: Text('书籍信息')),
+                      const PopupMenuItem(value: 'move', child: Text('分组到')),
+                      if (_group != null)
+                        const PopupMenuItem(value: 'root', child: Text('移出分组')),
+                      const PopupMenuItem(value: 'delete', child: Text('移出书架')),
+                    ],
+                    onSelected: (choice) {
+                      switch (choice) {
+                        case 'detail':
+                          widget.onDetails(b);
+                        case 'move':
+                          _move({b.id});
+                        case 'root':
+                          _move({b.id}, rootSelected: true);
+                        case 'delete':
+                          _remove({b.id});
+                      }
+                    },
                   ),
-                  const SizedBox(height: 10),
-                  Text(
-                    bookIntroText(book.description),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      height: 1.9,
-                      color: AppColors.muted,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-        const SizedBox(width: 8),
-        Tooltip(
-          message: '继续阅读${book.title}',
-          child: Material(
-            color: Colors.white,
-            elevation: 1,
-            shadowColor: const Color(0x14203050),
-            shape: const CircleBorder(),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              key: const Key('shelf-continue'),
-              onTap: onOpen,
-              customBorder: const CircleBorder(),
-              child: const SizedBox(
-                width: 35,
-                height: 35,
-                child: Icon(DesignIcons.play, size: 17, color: AppColors.blue),
-              ),
-            ),
-          ),
+                ),
         ),
-      ],
-    ),
-  );
-
-  static String _statusLine(Book book) {
-    if (!book.hasStarted || book.chapters.isEmpty) return book.progressLabel;
-    final index = book.position.chapterIndex.clamp(0, book.chapters.length - 1);
-    return '${book.chapters[index].title} · ${book.progressLabel}';
+      ),
+    );
   }
 }

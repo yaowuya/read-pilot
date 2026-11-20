@@ -55,14 +55,14 @@ class _NoteComposerState extends State<NoteComposer> {
             width: double.infinity,
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
-              color: AppColors.background,
+              color: context.appColors.background,
               borderRadius: BorderRadius.circular(10),
             ),
             child: Text(
               quote,
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(height: 1.8, color: AppColors.muted),
+              style: TextStyle(height: 1.8, color: context.appColors.muted),
             ),
           ),
           const SizedBox(height: 18),
@@ -103,7 +103,7 @@ class _NoteComposerState extends State<NoteComposer> {
                       } catch (error) {
                         if (context.mounted) {
                           setState(() => _saving = false);
-                          showMessage(context, errorMessage(error));
+                          showOperationError(context, errorMessage(error));
                         }
                       }
                     },

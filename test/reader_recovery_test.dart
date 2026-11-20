@@ -28,6 +28,7 @@ class _FailingProgressRepository extends AppRepository {
   _FailingProgressRepository(super.database);
   bool failWrites = false;
   int failedWrites = 0;
+  int progressWrites = 0;
   Completer<void>? pendingWrite;
   Completer<void>? pendingSettingsWrite;
 
@@ -44,6 +45,7 @@ class _FailingProgressRepository extends AppRepository {
     bool? finished,
     Book? expectedBook,
   }) async {
+    progressWrites++;
     if (failWrites) {
       failedWrites++;
       throw StateError('Storage write failed');
@@ -518,6 +520,49 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'a finger-driven turn does not rebuild the outgoing text at halfway',
+    (tester) async {
+      await tester.runAsync(() async {
+        await controller.updateSettings(
+          controller.settings.copyWith(flow: ReaderFlow.paged),
+        );
+        await controller.savePosition(_bookId, const ReadingPosition());
+      });
+      await openReader(tester);
+      final view = find.byKey(const Key('reader-paged-view'));
+      final rect = tester.getRect(view);
+      final pages = tester.widget<PageView>(view).controller!;
+      final drag = await tester.startGesture(
+        Offset(rect.right - 8, rect.center.dy),
+      );
+      await drag.moveBy(const Offset(-24, 0)); // Win the drag arena first.
+      await tester.pump();
+      await drag.moveBy(Offset(-rect.width * .28, 0));
+      await tester.pump();
+      final body = find
+          .descendant(of: view, matching: find.byType(ReaderParagraph))
+          .first
+          .evaluate()
+          .single;
+      final outgoing = body.widget;
+      await drag.moveBy(Offset(-rect.width * .38, 0));
+      await tester.pump();
+      await tester.pump();
+      expect(pages.page, inInclusiveRange(.50, .72));
+      expect(body.mounted, isTrue);
+      expect(
+        identical(body.widget, outgoing),
+        isTrue,
+        reason:
+            'only the scroll transform needs to move while the finger is down',
+      );
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(pages.page, 1);
+    },
+  );
+
   testWidgets('page edges still turn pages while controls are hidden', (
     tester,
   ) async {
@@ -557,10 +602,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('reader-back')), findsOneWidget);
     expect(scrollController.offset, offset);
-    await tester.tapAt(tester.getRect(scrolling).center);
+    final bounds = tester.getRect(scrolling);
+    await tester.tapAt(Offset(bounds.right - 12, bounds.center.dy));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('reader-back')), findsNothing);
     expect(scrollController.offset, offset);
+    // Finish the 500 ms scroll-save debounce and the in-memory store's yield.
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
@@ -580,7 +630,7 @@ void main() {
     },
   );
 
-  testWidgets('tapping page edges animates paging and the middle stays put', (
+  testWidgets('tapping page edges cuts directly and the middle stays put', (
     tester,
   ) async {
     await tester.runAsync(() async {
@@ -600,13 +650,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(pages.page, 0);
 
-    await tester.tapAt(Offset(rect.right - 12, rect.center.dy));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(pages.page, greaterThan(0));
-    expect(pages.page, lessThan(1));
-    await tester.pumpAndSettle();
-    expect(pages.page, 1);
+    Future<void> tapAndExpectPage(double x, int target) async {
+      await tester.tapAt(Offset(x, rect.center.dy));
+      await tester.pump(); // First frame after tap up, without advancing time.
+      expect(pages.page, target.toDouble());
+      expect(pages.position.isScrollingNotifier.value, isFalse);
+    }
+
+    await tapAndExpectPage(rect.right - 12, 1);
+    await tapAndExpectPage(rect.right - 12, 2);
+    await tapAndExpectPage(rect.left + 12, 1);
     await tester.pump(const Duration(seconds: 2));
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
@@ -620,48 +673,59 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('reader-back')), findsOneWidget);
     expect(pages.page, 1);
-    await tester.tapAt(Offset(rect.left + 12, rect.center.dy));
+    expect(find.bySemanticsLabel('收起阅读工具栏'), findsWidgets);
+    expect(find.bySemanticsLabel('下一页'), findsNothing);
+    Future<void> dismissThenTurn(double x, int from, int to) async {
+      await tapAndExpectPage(x, from);
+      expect(find.byKey(const Key('reader-back')), findsNothing);
+      await tapAndExpectPage(x, to);
+    }
+
+    await dismissThenTurn(rect.right - 12, 1, 2);
+    await tester.tapAt(rect.center);
     await tester.pumpAndSettle();
-    expect(pages.page, 0);
+    expect(find.byKey(const Key('reader-back')), findsOneWidget);
+    await dismissThenTurn(rect.left + 12, 2, 1);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('paged reader uses compact top spacing and fills its viewport', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(375, 812));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.runAsync(() async {
-      await controller.updateSettings(
-        controller.settings.copyWith(flow: ReaderFlow.paged),
+  testWidgets(
+    'paged reader uses the draft title spacing and fills its viewport',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(375, 812));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.runAsync(() async {
+        await controller.updateSettings(
+          controller.settings.copyWith(flow: ReaderFlow.paged),
+        );
+        await controller.savePosition(_bookId, const ReadingPosition());
+      });
+      await openReader(tester);
+      final paged = find.byKey(const Key('reader-paged-view'));
+      final viewport = tester.getRect(paged);
+      final title = find.descendant(
+        of: paged,
+        matching: find.text('First chapter'),
       );
-      await controller.savePosition(_bookId, const ReadingPosition());
-    });
-    await openReader(tester);
-    final paged = find.byKey(const Key('reader-paged-view'));
-    final viewport = tester.getRect(paged);
-    final title = find.descendant(
-      of: paged,
-      matching: find.text('First chapter'),
-    );
-    final heading = tester.getRect(title);
-    expect(heading.top - viewport.top, lessThanOrEqualTo(16));
-    final bodyParagraphs = find.descendant(
-      of: paged,
-      matching: find.byType(ReaderParagraph),
-    );
-    final fragments = bodyParagraphs
-        .evaluate()
-        .map((element) => tester.getRect(find.byWidget(element.widget)))
-        .toList();
-    expect(fragments, isNotEmpty);
-    expect(fragments.first.top - heading.bottom, lessThanOrEqualTo(24));
-    final lastBottom = fragments
-        .map((rect) => rect.bottom)
-        .reduce((left, right) => left > right ? left : right);
-    expect(viewport.bottom - lastBottom, lessThan(100));
-    expect(tester.takeException(), isNull);
-  });
+      final heading = tester.getRect(title);
+      expect(heading.top - viewport.top, closeTo(20, .01));
+      final bodyParagraphs = find.descendant(
+        of: paged,
+        matching: find.byType(ReaderParagraph),
+      );
+      final fragments = bodyParagraphs
+          .evaluate()
+          .map((element) => tester.getRect(find.byWidget(element.widget)))
+          .toList();
+      expect(fragments, isNotEmpty);
+      expect(fragments.first.top - heading.bottom, closeTo(14, .01));
+      final lastBottom = fragments
+          .map((rect) => rect.bottom)
+          .reduce((left, right) => left > right ? left : right);
+      expect(viewport.bottom - lastBottom, lessThan(100));
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'short reader viewport safely falls back instead of overflowing',
@@ -807,7 +871,7 @@ void main() {
     expect(controller.book(_bookId)!.position.chapterIndex, 1);
     await tester.tap(find.byKey(const Key('reader-tool-toc')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('倒序'), findsWidgets);
+    expect(find.byTooltip('改为正序'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('toc-chapter-1')),
@@ -837,6 +901,13 @@ void main() {
       await tester.tap(find.byKey(const Key('reader-tool-toc')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('reader-toc-order')));
+      await tester.pumpAndSettle();
+      expect(paged, findsNothing); // Independent directory covers the reader.
+      final back = find.byType(BackButton);
+      final tooltip = MaterialLocalizations.of(
+        tester.element(back),
+      ).backButtonTooltip;
+      await tester.tap(find.byTooltip(tooltip));
       await tester.pumpAndSettle();
       expect(tester.widget<PageView>(paged).controller, same(pages));
       expect(controller.settings.paragraphSpacing, 32);
@@ -1053,6 +1124,276 @@ void main() {
     expect(controller.book(_bookId)!.position.chapterIndex, 1);
     expect(tester.takeException(), isNull);
   });
+
+  Future<void> openBoundaryReader(
+    WidgetTester tester,
+    int index, {
+    bool uncachedMiddle = false,
+  }) async {
+    final original = controller.book(_bookId)!;
+    await tester.runAsync(() async {
+      await controller.removeBook(_bookId);
+      await controller.addBook(
+        original.copyWith(
+          chapters: [
+            for (var i = 0; i < 3; i++)
+              Chapter(
+                id: 'c$i',
+                title: 'chapter $i',
+                url: 'https://books.example/b/$i',
+                paragraphs: i == 1 && uncachedMiddle ? [] : ['body $i'],
+              ),
+          ],
+          position: ReadingPosition(chapterIndex: index),
+        ),
+      );
+      await controller.updateSettings(
+        controller.settings.copyWith(flow: ReaderFlow.paged),
+      );
+    });
+    await openReader(tester);
+  }
+
+  final pagedView = find.byKey(const Key('reader-paged-view'));
+  bool bodyOnScreen(WidgetTester tester, String text) {
+    final body = find.byWidgetPredicate(
+      (widget) => widget is ReaderParagraph && widget.text == text,
+    );
+    return body.evaluate().any((element) {
+      final match = find.byElementPredicate((e) => identical(e, element));
+      return tester.getRect(pagedView).contains(tester.getCenter(match));
+    });
+  }
+
+  testWidgets('edge taps cut to cached chapters in either direction', (
+    tester,
+  ) async {
+    await openBoundaryReader(tester, 1);
+    final rect = tester.getRect(pagedView);
+    for (final (x, index) in [(rect.right - 12, 2), (rect.left + 12, 1)]) {
+      await tester.tapAt(Offset(x, rect.center.dy));
+      await tester.pump();
+      expect(bodyOnScreen(tester, 'body $index'), isTrue);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await tester.pumpAndSettle();
+      expect(controller.book(_bookId)!.position.chapterIndex, index);
+      expect(engine.requests, 0);
+    }
+  });
+
+  testWidgets(
+    'a cached chapter boundary follows the finger and can be reversed',
+    (tester) async {
+      await openBoundaryReader(tester, 0);
+      final original = tester.widget<PageView>(pagedView).controller!;
+      final rect = tester.getRect(pagedView);
+      final gesture = await tester.startGesture(
+        Offset(rect.right - 8, rect.center.dy),
+      );
+      await gesture.moveBy(const Offset(-24, 0)); // Win the drag arena first.
+      await tester.pump();
+      await gesture.moveBy(Offset(-rect.width * .30, 0));
+      await tester.pump();
+      await gesture.moveBy(Offset(-rect.width * .34, 0));
+      await tester.pump();
+      await tester.pump();
+      expect(
+        tester.widget<PageView>(pagedView).controller,
+        same(original),
+        reason: 'do not snap to a new chapter halfway through a drag',
+      );
+      expect(original.page, inInclusiveRange(.55, .7));
+      await gesture.moveBy(Offset(rect.width * .53, 0));
+      await tester.pump(const Duration(milliseconds: 150));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(bodyOnScreen(tester, 'body 0'), isTrue);
+      expect(controller.book(_bookId)!.position.chapterIndex, 0);
+    },
+  );
+
+  testWidgets(
+    'cached previous swipe lands on real body, not the previous sentinel',
+    (tester) async {
+      await openBoundaryReader(tester, 2);
+      expect(bodyOnScreen(tester, 'body 2'), isTrue);
+      await tester.drag(pagedView, const Offset(720, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('正在打开上一章…').hitTestable(), findsNothing);
+      expect(bodyOnScreen(tester, 'body 1'), isTrue);
+      expect(controller.book(_bookId)!.position.chapterIndex, 1);
+      expect(engine.requests, 0);
+    },
+  );
+
+  testWidgets('cached next swipe shows text even while progress is saving', (
+    tester,
+  ) async {
+    await openBoundaryReader(tester, 0);
+    final pending = repository.pendingWrite = Completer<void>();
+    await tester.drag(pagedView, const Offset(-720, 0));
+    await tester.pumpAndSettle();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('正在打开下一章…').hitTestable(), findsNothing);
+    expect(bodyOnScreen(tester, 'body 1'), isTrue);
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(controller.book(_bookId)!.position.chapterIndex, 1);
+    expect(bodyOnScreen(tester, 'body 1'), isTrue);
+    expect(engine.requests, 0);
+  });
+
+  testWidgets(
+    'cached next toolbar action never lands on the previous sentinel',
+    (tester) async {
+      await openBoundaryReader(tester, 0);
+      await showChrome(tester);
+      await tester.tap(find.byKey(const Key('reader-next')));
+      await tester.pumpAndSettle();
+      expect(find.text('正在打开上一章…').hitTestable(), findsNothing);
+      expect(bodyOnScreen(tester, 'body 1'), isTrue);
+      expect(controller.book(_bookId)!.position.chapterIndex, 1);
+    },
+  );
+
+  testWidgets('a repeated chapter turn waits for the first progress save', (
+    tester,
+  ) async {
+    await openBoundaryReader(tester, 0);
+    await showChrome(tester);
+    final pending = repository.pendingWrite = Completer<void>();
+    final writes = repository.progressWrites;
+    final next = find.byKey(const Key('reader-next'));
+    await tester.tap(next);
+    await tester.pump();
+    await tester.tap(next);
+    await tester.pump();
+    expect(repository.progressWrites - writes, 1);
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(bodyOnScreen(tester, 'body 1'), isTrue);
+    expect(controller.book(_bookId)!.position.chapterIndex, 1);
+  });
+
+  testWidgets(
+    'a failed boundary save returns to readable text and allows another swipe',
+    (tester) async {
+      await openBoundaryReader(tester, 2);
+      repository.failWrites = true;
+      await tester.drag(pagedView, const Offset(720, 0));
+      await tester.pumpAndSettle();
+      expect(find.text(_saveError), findsOneWidget);
+      expect(controller.book(_bookId)!.position.chapterIndex, 2);
+      expect(bodyOnScreen(tester, 'body 2'), isTrue);
+      repository.failWrites = false;
+      await tester.drag(pagedView, const Offset(720, 0));
+      await tester.pumpAndSettle();
+      expect(bodyOnScreen(tester, 'body 1'), isTrue);
+      expect(controller.book(_bookId)!.position.chapterIndex, 1);
+    },
+  );
+
+  testWidgets(
+    'slow uncached previous chapter can retry and lands on its last page',
+    (tester) async {
+      final response = engine.pendingResponse = Completer<void>();
+      await openBoundaryReader(tester, 2, uncachedMiddle: true);
+      await tester.drag(pagedView, const Offset(720, 0));
+      // The chapter request is committed on landing, not when the finger
+      // crosses the midpoint. Advance the spring with the response held.
+      final loading = find.bySemanticsLabel('正在加载章节');
+      for (var frame = 0; frame < 30 && loading.evaluate().isEmpty; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(
+        loading,
+        findsOneWidget,
+        reason:
+            'The swipe should land and request the missing chapter within 480 ms.',
+      );
+      expect(bodyOnScreen(tester, 'body 2'), isTrue);
+      expect(engine.requestedChapterIds, ['c1']);
+      response.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('临时网络错误'), findsOneWidget);
+      expect(controller.book(_bookId)!.position.chapterIndex, 2);
+      engine.failRequests = false;
+      final retry = engine.pendingResponse = Completer<void>();
+      await tester.tap(find.text('重新加载'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(bodyOnScreen(tester, 'body 2'), isTrue);
+      retry.complete();
+      await tester.pumpAndSettle();
+      expect(engine.requestedChapterIds, ['c1', 'c1']);
+      expect(controller.book(_bookId)!.position.chapterIndex, 1);
+      final counter = tester
+          .widget<Text>(
+            find.byKey(const Key('reader-page-indicator'), skipOffstage: false),
+          )
+          .data!
+          .split('/');
+      expect(int.parse(counter.last), greaterThan(1));
+      expect(counter.first, counter.last);
+      await tester.drag(pagedView, const Offset(-720, 0));
+      await tester.pumpAndSettle();
+      expect(bodyOnScreen(tester, 'body 2'), isTrue);
+      expect(controller.book(_bookId)!.position.chapterIndex, 2);
+    },
+  );
+
+  testWidgets(
+    'selecting another cached chapter wins over a late boundary download',
+    (tester) async {
+      final response = engine.pendingResponse = Completer<void>();
+      engine.failRequests = false;
+      await openBoundaryReader(tester, 2, uncachedMiddle: true);
+      await showChrome(tester);
+      await tester.tap(find.text('上一章'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(bodyOnScreen(tester, 'body 2'), isTrue);
+      expect(find.bySemanticsLabel('正在加载章节'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('reader-tool-toc')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.byKey(const Key('toc-chapter-0')));
+      await tester.pumpAndSettle();
+      expect(bodyOnScreen(tester, 'body 0'), isTrue);
+      response.complete();
+      await tester.pumpAndSettle();
+      expect(bodyOnScreen(tester, 'body 0'), isTrue);
+      expect(controller.book(_bookId)!.position.chapterIndex, 0);
+      expect(engine.requestedChapterIds, ['c1']);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'leaving during a boundary download preserves the last read chapter',
+    (tester) async {
+      final response = engine.pendingResponse = Completer<void>();
+      engine.failRequests = false;
+      await openBoundaryReader(tester, 0, uncachedMiddle: true);
+      await showChrome(tester);
+      await tester.tap(find.byKey(const Key('reader-next')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      final save = repository.pendingWrite = Completer<void>();
+      await tester.tap(find.byKey(const Key('reader-back')));
+      await tester.pump();
+      response.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(bodyOnScreen(tester, 'body 0'), isTrue);
+      save.complete();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('shelf-title')), findsOneWidget);
+      expect(controller.book(_bookId)!.position.chapterIndex, 0);
+    },
+  );
 
   testWidgets('chapter load failure restores hidden reader controls', (
     tester,

@@ -104,7 +104,8 @@ void main() {
   testWidgets('new chapter keeps its heading visible', (tester) async {
     await tester.pumpWidget(ReadPilotApp(controller: controller));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('shelf-continue')));
+    await tester.ensureVisible(find.byKey(const Key('book-public-fusheng')));
+    await tester.tap(find.byKey(const Key('book-public-fusheng')));
     await tester.pumpAndSettle();
     // 沉浸态的紧凑页头高 36，正文标题从它下面开始，不能被挡住。
     final body =
@@ -125,12 +126,15 @@ void main() {
   ) async {
     await tester.pumpWidget(ReadPilotApp(controller: controller));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('shelf-continue')));
+    await tester.ensureVisible(find.byKey(const Key('book-public-fusheng')));
+    await tester.tap(find.byKey(const Key('book-public-fusheng')));
     await tester.pumpAndSettle();
     await showChrome(tester);
     await tester.tap(find.byKey(const Key('reader-settings')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('夜间'));
+    final night = find.bySemanticsLabel('阅读背景 夜间');
+    await tester.ensureVisible(night);
+    await tester.tap(night);
     await tester.pumpAndSettle();
     expect(controller.settings.theme, ReaderTheme.dark);
     final saved = await tester.runAsync(controller.repository.settings);
@@ -178,7 +182,8 @@ void main() {
     expect(find.text('阅读记录'), findsOneWidget);
     await tester.tap(find.text('阅读记录'));
     await tester.pumpAndSettle();
-    expect(find.text('每一次翻页，都在这里'), findsOneWidget);
+    expect(find.text('本周阅读时长'), findsOneWidget);
+    expect(find.byKey(const Key('history-stat-duration')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

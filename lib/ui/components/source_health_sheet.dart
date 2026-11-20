@@ -65,7 +65,7 @@ class _SourceHealthSheetState extends State<SourceHealthSheet> {
       );
       if (mounted) setState(() => _report = report);
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) {
         setState(() {
@@ -81,7 +81,7 @@ class _SourceHealthSheetState extends State<SourceHealthSheet> {
     try {
       await widget.controller.updateSourceCheckSettings(settings);
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     }
   }
 
@@ -148,8 +148,8 @@ class _SourceHealthSheetState extends State<SourceHealthSheet> {
         const SizedBox(height: 4),
         Text(
           '超时上限 ${settings.timeout.inSeconds} 秒（整轮共用）',
-          style: const TextStyle(
-            color: AppColors.muted,
+          style: TextStyle(
+            color: context.appColors.muted,
             fontSize: 12,
             height: 1.5,
           ),
@@ -192,7 +192,7 @@ class _SourceHealthSheetState extends State<SourceHealthSheet> {
             Text(
               '仅对“${widget.source.name}”执行一次有限检查，不展示正文、请求头或响应内容。'
               '结论会写回书源：响应时间、失效分组和失败原因都会留在书源列表里。',
-              style: const TextStyle(color: AppColors.muted, height: 1.7),
+              style: TextStyle(color: context.appColors.muted, height: 1.7),
             ),
             const SizedBox(height: 12),
             Row(
@@ -227,8 +227,11 @@ class _SourceHealthSheetState extends State<SourceHealthSheet> {
                   child: Text(
                     '已标记：${report.tags.join('、')}',
                     key: const Key('source-health-tags'),
-                    style: const TextStyle(
-                      color: Color(0xFFAE5A43),
+                    style: TextStyle(
+                      color: context.appTone(
+                        const Color(0xFFAE5A43),
+                        AppPalette.dark.danger,
+                      ),
                       fontSize: 12,
                       height: 1.5,
                     ),
@@ -278,7 +281,11 @@ class _SettingsSwitch extends StatelessWidget {
     title: Text(title),
     subtitle: Text(
       subtitle,
-      style: const TextStyle(color: AppColors.muted, fontSize: 12, height: 1.5),
+      style: TextStyle(
+        color: context.appColors.muted,
+        fontSize: 12,
+        height: 1.5,
+      ),
     ),
     value: value,
     onChanged: onChanged,
@@ -297,12 +304,18 @@ class _StageRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final status = result?.status;
     final color = switch (status) {
-      SourceHealthStatus.passed => const Color(0xFF34785A),
-      SourceHealthStatus.skipped => AppColors.muted,
+      SourceHealthStatus.passed => context.appTone(
+        const Color(0xFF34785A),
+        AppPalette.dark.positive,
+      ),
+      SourceHealthStatus.skipped => context.appColors.muted,
       SourceHealthStatus.failed ||
       SourceHealthStatus.timedOut ||
-      SourceHealthStatus.cancelled => const Color(0xFFAE5A43),
-      null => AppColors.muted,
+      SourceHealthStatus.cancelled => context.appTone(
+        const Color(0xFFAE5A43),
+        AppPalette.dark.danger,
+      ),
+      null => context.appColors.muted,
     };
     final icon = switch (status) {
       SourceHealthStatus.passed => Icons.check_circle_outline,
@@ -331,8 +344,8 @@ class _StageRow extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   result?.summary ?? '尚未开始。',
-                  style: const TextStyle(
-                    color: AppColors.muted,
+                  style: TextStyle(
+                    color: context.appColors.muted,
                     fontSize: 12,
                     height: 1.5,
                   ),
