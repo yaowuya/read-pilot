@@ -55,7 +55,7 @@ class _ReaderMarksSheetState extends State<ReaderMarksSheet> {
     try {
       await widget.controller.deleteReaderMark(mark.id);
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _deletingId = null);
     }
@@ -88,9 +88,9 @@ class _ReaderMarksSheetState extends State<ReaderMarksSheet> {
               children: [
                 Text('段落标注管理', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   '只管理当前书的本机段落标注；正文或来源变化后，旧标注不会跳转到其他内容。',
-                  style: TextStyle(color: AppColors.muted, height: 1.7),
+                  style: TextStyle(color: context.appColors.muted, height: 1.7),
                 ),
                 const SizedBox(height: 16),
                 Wrap(
@@ -162,20 +162,20 @@ class _ReaderMarksSheetState extends State<ReaderMarksSheet> {
                                         ),
                                       ),
                                       if (location == null)
-                                        const Icon(
+                                        Icon(
                                           DesignIcons.linkOff,
                                           size: 18,
-                                          color: AppColors.muted,
+                                          color: context.appColors.muted,
                                         ),
                                     ],
                                   ),
                                   if (mark.selectedText != null) ...[
                                     const SizedBox(height: 8),
-                                    const Text(
+                                    Text(
                                       '选区标注',
                                       style: TextStyle(
                                         fontSize: 12,
-                                        color: AppColors.muted,
+                                        color: context.appColors.muted,
                                       ),
                                     ),
                                   ],
@@ -184,8 +184,8 @@ class _ReaderMarksSheetState extends State<ReaderMarksSheet> {
                                     preview,
                                     maxLines: 3,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: AppColors.muted,
+                                    style: TextStyle(
+                                      color: context.appColors.muted,
                                       height: 1.65,
                                     ),
                                   ),
@@ -215,10 +215,10 @@ class _ReaderMarksSheetState extends State<ReaderMarksSheet> {
                                           label: const Text('回到段落'),
                                         )
                                       else
-                                        const Text(
+                                        Text(
                                           '无法回到段落',
                                           style: TextStyle(
-                                            color: AppColors.muted,
+                                            color: context.appColors.muted,
                                             fontSize: 12,
                                           ),
                                         ),

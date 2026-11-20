@@ -77,19 +77,19 @@ class _ReaderSearchSheetState extends State<ReaderSearchSheet> {
                           liveRegion: true,
                           child: Text(
                             '仅检索已缓存的 ${widget.book.cachedChapters} / ${widget.book.chapters.length} 章',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 13,
-                              color: AppColors.muted,
+                              color: context.appColors.muted,
                             ),
                           ),
                         ),
                         if (widget.displayRulesActive) ...[
                           const SizedBox(height: 8),
-                          const Text(
+                          Text(
                             '书内查找基于原始缓存；正文替换仅影响显示。',
                             style: TextStyle(
                               fontSize: 12,
-                              color: AppColors.muted,
+                              color: context.appColors.muted,
                             ),
                           ),
                         ],
@@ -129,7 +129,7 @@ class _ReaderSearchSheetState extends State<ReaderSearchSheet> {
                             child: Text(
                               _error!,
                               key: const Key('reader-search-error'),
-                              style: const TextStyle(color: Color(0xFFB54444)),
+                              style: TextStyle(color: context.appColors.danger),
                             ),
                           ),
                         if (result != null) ...[
@@ -141,9 +141,9 @@ class _ReaderSearchSheetState extends State<ReaderSearchSheet> {
                           Text(
                             '已完整检索 ${result.scannedChapters} / ${result.cachedChapters} 个缓存章节'
                             '${result.truncated ? ' · 结果达到单次上限' : ''}',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12,
-                              color: AppColors.muted,
+                              color: context.appColors.muted,
                             ),
                           ),
                         ],
@@ -165,7 +165,7 @@ class _ReaderSearchSheetState extends State<ReaderSearchSheet> {
                           return Padding(
                             padding: const EdgeInsets.only(bottom: 8),
                             child: Material(
-                              color: Colors.white,
+                              color: context.appColors.surface,
                               borderRadius: BorderRadius.circular(12),
                               child: InkWell(
                                 key: Key(
@@ -202,9 +202,9 @@ class _ReaderSearchSheetState extends State<ReaderSearchSheet> {
                                                 hit.highlightStart,
                                                 hit.highlightEnd,
                                               ),
-                                              style: const TextStyle(
+                                              style: TextStyle(
                                                 fontWeight: FontWeight.w700,
-                                                color: AppColors.blue,
+                                                color: context.appColors.blue,
                                               ),
                                             ),
                                             TextSpan(
@@ -216,10 +216,10 @@ class _ReaderSearchSheetState extends State<ReaderSearchSheet> {
                                         ),
                                         maxLines: 3,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                           fontSize: 14,
                                           height: 1.6,
-                                          color: AppColors.ink,
+                                          color: context.appColors.ink,
                                         ),
                                       ),
                                     ],

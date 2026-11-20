@@ -15,9 +15,9 @@
 | 05 我的 | 57 像素头像、三项本地统计和分组列表；周时长与记录页共用计算规则，书签和划线均计入笔记。 | [我的](<../lib/ui/screens/profile_screen.dart>) |
 | 06 搜索 | 确认的来源范围才生效；停止保留已返回的结果，继续只请求未完成源。取消范围选择不会发新请求。 | [搜索](<../lib/ui/screens/search_screen.dart>) · [按源请求计数测试](<../test/search_scope_design_test.dart>) |
 | 07 书籍详情 | 底部抽屉改独立页，封面、统计、简介、目录和底部操作分开。可先预览目录而不入架；从指定章开始阅读前明确加入书架。 | [详情](<../lib/ui/components/book_details.dart>) · [回归](<../test/book_details_test.dart>) |
-| 08 沉浸阅读 | 页眉书名/来源、页脚章名/进度、纸底、宋体与首段顶格；已缓存的章节双向衔接。 | [阅读器](<../lib/ui/screens/reader_screen.dart>) · [同文排版回归](<../test/reader_visual_design_test.dart>) |
+| 08 沉浸阅读 | 页眉书名/来源、页脚章名/进度；按后续阅读截图收紧上下留白，纸底宋体，所有自然段首行缩进两字，跨页续段不重复缩进。已缓存的章节双向衔接。 | [阅读器](<../lib/ui/screens/reader_screen.dart>) · [同文排版回归](<../test/reader_visual_design_test.dart>) |
 | 09 阅读工具 | 点击中央切换工具栏；进度、四个底部入口及顶栏操作不挤压正文或改变分页。 | [阅读器](<../lib/ui/screens/reader_screen.dart>) · [翻页及恢复测试](<../test/reader_recovery_test.dart>) |
-| 10 换源 | 按来源名或章节线索筛选；字数排序对未知值不伪造。切换成功能打开目录校正，而不是只给一条提示。 | [换源面板](<../lib/ui/components/source_switch_sheet.dart>) |
+| 10 换源 | 按来源名或章节线索筛选；「字数降序」在「候选书源」标题右侧，未知字数不伪造。切换成功能打开目录校正，而不是只给一条提示。 | [换源面板](<../lib/ui/components/source_switch_sheet.dart>) |
 | 11 目录与书签 | 白底独立页，按需创建章节行、定位当前章、筛选全部标题、实时缓存标记；书签保留原段落。返回恢复上一级。 | [目录](<../lib/ui/components/reader_toc_sheet.dart>) · [万章及书签测试](<../test/reader_toc_sheet_test.dart>) |
 | 12 阅读设置 | 单面板内字号、明暗、字体、行距、背景及翻页方式可操作并保存；切宋体/黑体会改变正文，亮度只影响阅读器。 | [设置面板](<../lib/ui/components/reader_preferences.dart>) |
 | 13 夜间阅读 | 正文 `#C3C0B8`、背景 `#202225`；设置面板、按钮和选中态有深色变体，切换时保持阅读位置。 | [阅读色板](<../lib/ui/reader/reader_palette.dart>) |

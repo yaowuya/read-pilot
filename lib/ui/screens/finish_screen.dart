@@ -58,7 +58,7 @@ class FinishScreen extends StatelessWidget {
         ? '<0.1'
         : (minutes / 60).toStringAsFixed(1);
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: context.appColors.surface,
       appBar: AppTopBar(
         onBack: onShelf,
         actions: [
@@ -70,7 +70,9 @@ class FinishScreen extends StatelessWidget {
                 final message = await exportNotesText(entries, save: saveFile);
                 if (context.mounted) showMessage(context, message);
               } catch (_) {
-                if (context.mounted) showMessage(context, '未能导出，请检查目标位置并重试。');
+                if (context.mounted) {
+                  showOperationError(context, '未能导出，请检查目标位置并重试。');
+                }
               }
             },
             icon: DesignIcons.share,
@@ -89,17 +91,20 @@ class FinishScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 31),
-          const Text(
+          Text(
             '又读完了，一段旅程',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 10,
               letterSpacing: 2,
-              color: Color(0xff78889e),
+              color: context.appTone(
+                const Color(0xFF78889E),
+                context.appColors.muted,
+              ),
             ),
           ),
           const SizedBox(height: 10),
-          const Text(
+          Text(
             '合上书\n也把一些东西留在心里',
             textAlign: TextAlign.center,
             style: TextStyle(
@@ -108,17 +113,17 @@ class FinishScreen extends StatelessWidget {
               height: 1.8,
               letterSpacing: 2,
               fontWeight: FontWeight.w500,
-              color: AppColors.ink,
+              color: context.appColors.ink,
             ),
           ),
           const SizedBox(height: 10),
           Text(
             '${book.title} · 阅读完成',
             textAlign: TextAlign.center,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11,
               height: 1.9,
-              color: AppColors.muted,
+              color: context.appColors.muted,
             ),
           ),
           const SizedBox(height: 28),
@@ -126,9 +131,9 @@ class FinishScreen extends StatelessWidget {
             message: '时长按本机相邻阅读足迹估算，间隔超过 30 分钟不计；天数按有足迹的日期统计。',
             child: Row(
               children: [
-                _stat(hours, '小时相伴（估）'),
-                _stat('$notes', '条笔记'),
-                _stat(days == 0 ? '—' : '$days', '天的阅读'),
+                _stat(context, hours, '小时相伴（估）'),
+                _stat(context, '$notes', '条笔记'),
+                _stat(context, days == 0 ? '—' : '$days', '天的阅读'),
               ],
             ),
           ),
@@ -151,8 +156,14 @@ class FinishScreen extends StatelessWidget {
           OutlinedButton.icon(
             key: const Key('finish-assistant'),
             style: OutlinedButton.styleFrom(
-              backgroundColor: const Color(0xfff2f5fa),
-              foregroundColor: const Color(0xff54749d),
+              backgroundColor: context.appTone(
+                const Color(0xFFF2F5FA),
+                context.appColors.panel,
+              ),
+              foregroundColor: context.appTone(
+                const Color(0xFF54749D),
+                context.appColors.blue,
+              ),
               side: BorderSide.none,
               minimumSize: const Size.fromHeight(46),
             ),
@@ -165,31 +176,28 @@ class FinishScreen extends StatelessWidget {
                     barrierColor: const Color(0x3D141B26),
                     backgroundColor: Colors.transparent,
                     constraints: const BoxConstraints(maxWidth: 620),
-                    builder: (_) => Theme(
-                      data: appTheme(),
-                      child: ReadingAssistantSheet.forAnchor(
-                        controller: controller,
-                        book: current,
-                        chapterIndex: chapter,
-                        paragraphIndex: paragraph,
-                        recap: true,
-                        onOpenReference: anchor == null
-                            ? null
-                            : () => onOpenNote(
-                                Bookmark(
-                                  id: 'finish-reference',
-                                  bookId: current.id,
-                                  chapterIndex: chapter,
-                                  paragraphIndex: paragraph,
-                                  chapterId: anchor.chapterId,
-                                  sourceId: anchor.sourceId,
-                                  paragraphFingerprint: anchor.fingerprint,
-                                  quote: anchor.quote,
-                                  note: '',
-                                  createdAt: DateTime.now(),
-                                ),
+                    builder: (_) => ReadingAssistantSheet.forAnchor(
+                      controller: controller,
+                      book: current,
+                      chapterIndex: chapter,
+                      paragraphIndex: paragraph,
+                      recap: true,
+                      onOpenReference: anchor == null
+                          ? null
+                          : () => onOpenNote(
+                              Bookmark(
+                                id: 'finish-reference',
+                                bookId: current.id,
+                                chapterIndex: chapter,
+                                paragraphIndex: paragraph,
+                                chapterId: anchor.chapterId,
+                                sourceId: anchor.sourceId,
+                                paragraphFingerprint: anchor.fingerprint,
+                                quote: anchor.quote,
+                                note: '',
+                                createdAt: DateTime.now(),
                               ),
-                      ),
+                            ),
                     ),
                   ),
             icon: const Icon(DesignIcons.sparkles, size: 17),
@@ -206,31 +214,35 @@ class FinishScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 24),
-          const Text(
+          Text(
             '读过的字句，会成为你的另一种记忆。',
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, height: 2, color: AppColors.muted),
+            style: TextStyle(
+              fontSize: 13,
+              height: 2,
+              color: context.appColors.muted,
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _stat(String value, String label) => Expanded(
+  Widget _stat(BuildContext context, String value, String label) => Expanded(
     child: Column(
       children: [
         Text(
           value,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 24,
             fontWeight: FontWeight.w400,
-            color: AppColors.ink,
+            color: context.appColors.ink,
           ),
         ),
         const SizedBox(height: 8),
         Text(
           label,
-          style: const TextStyle(fontSize: 11, color: AppColors.muted),
+          style: TextStyle(fontSize: 11, color: context.appColors.muted),
         ),
       ],
     ),

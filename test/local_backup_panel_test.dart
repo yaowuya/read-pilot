@@ -145,7 +145,7 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('backup-import')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('backup-error')), findsOneWidget);
+    expect(find.byTooltip('关闭错误提示').hitTestable(), findsOneWidget);
     expect(target.books, hasLength(3));
     expect(target.book('my-txt'), isNull);
     expect(tester.takeException(), isNull);

@@ -36,7 +36,9 @@ class _ImportScreenState extends State<ImportScreen> {
         Navigator.of(context).pop();
       }
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) {
+        showOperationError(context, errorMessage(error), title: '导入书籍失败');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -96,9 +98,9 @@ class _ImportScreenState extends State<ImportScreen> {
                         Text(book.title, style: const TextStyle(fontSize: 16)),
                         Text(
                           '${book.author} · 本地试读',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
-                            color: AppColors.muted,
+                            color: sheet.appColors.muted,
                           ),
                         ),
                       ],
@@ -149,13 +151,19 @@ class _ImportScreenState extends State<ImportScreen> {
                 width: 82,
                 height: 82,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF0F5FD),
+                  color: context.appTone(
+                    const Color(0xFFF0F5FD),
+                    context.appColors.softBlue,
+                  ),
                   borderRadius: BorderRadius.circular(24),
                 ),
-                child: const Icon(
+                child: Icon(
                   DesignIcons.bookUp,
                   size: 35,
-                  color: Color(0xFF7D9ECB),
+                  color: context.appTone(
+                    const Color(0xFF7D9ECB),
+                    context.appColors.blue,
+                  ),
                 ),
               ),
             ),
@@ -171,12 +179,12 @@ class _ImportScreenState extends State<ImportScreen> {
               ),
             ),
             const SizedBox(height: 12),
-            const Text(
+            Text(
               '喜欢的书籍，熟悉的阅读方式\n从一份文件开始就好',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 12,
-                color: AppColors.muted,
+                color: context.appColors.muted,
                 height: 1.9,
               ),
             ),
@@ -206,27 +214,37 @@ class _ImportScreenState extends State<ImportScreen> {
             Container(
               padding: const EdgeInsets.symmetric(vertical: 17, horizontal: 15),
               decoration: BoxDecoration(
-                color: const Color(0xFFF7F9FC),
+                color: context.appTone(
+                  const Color(0xFFF7F9FC),
+                  context.appColors.panel,
+                ),
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: const Text(
+              child: Text(
                 '只读取你主动选择的文件。\n书籍保存在本机，随时可以备份。',
                 style: TextStyle(
                   fontSize: 11,
                   height: 1.9,
-                  color: AppColors.muted,
+                  color: context.appColors.muted,
                 ),
               ),
             ),
             const SizedBox(height: 22),
-            const Row(
+            Row(
               children: [
-                Icon(DesignIcons.info, size: 14, color: AppColors.muted),
+                Icon(
+                  DesignIcons.info,
+                  size: 14,
+                  color: context.appColors.muted,
+                ),
                 SizedBox(width: 6),
                 Expanded(
                   child: Text(
                     'TXT 和 EPUB 都在本机解析，无需上传文件。',
-                    style: TextStyle(fontSize: 10, color: AppColors.muted),
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: context.appColors.muted,
+                    ),
                   ),
                 ),
               ],
@@ -254,10 +272,15 @@ class _OptionTile extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(top: 13),
     child: Material(
-      color: Colors.white,
+      color: context.appColors.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
-        side: const BorderSide(color: Color(0xFFE9EDF3)),
+        side: BorderSide(
+          color: context.appTone(
+            const Color(0xFFE9EDF3),
+            context.appColors.line,
+          ),
+        ),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
@@ -266,7 +289,14 @@ class _OptionTile extends StatelessWidget {
           padding: const EdgeInsets.all(17),
           child: Row(
             children: [
-              Icon(icon, size: 23, color: const Color(0xFF7C93B2)),
+              Icon(
+                icon,
+                size: 23,
+                color: context.appTone(
+                  const Color(0xFF7C93B2),
+                  context.appColors.blue,
+                ),
+              ),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -283,18 +313,21 @@ class _OptionTile extends StatelessWidget {
                     const SizedBox(height: 6),
                     Text(
                       description,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 10,
                         height: 1.5,
-                        color: AppColors.muted,
+                        color: context.appColors.muted,
                       ),
                     ),
                   ],
                 ),
               ),
-              const Icon(
+              Icon(
                 DesignIcons.chevronRight,
-                color: Color(0xFFB0B8C3),
+                color: context.appTone(
+                  const Color(0xFFB0B8C3),
+                  context.appColors.muted,
+                ),
                 size: 16,
               ),
             ],

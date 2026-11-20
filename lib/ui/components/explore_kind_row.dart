@@ -5,9 +5,6 @@ import 'package:flutter/material.dart';
 import '../../domain/explore_kind.dart';
 import '../theme.dart';
 
-/// 发现分类按钮的底片。
-const _chipFill = Color(0xFFF0F1F4);
-
 /// 发现页里一条书源的分类行。
 ///
 /// legado 的发现页把书源自己的 [ExploreKind] 渲染成一行可点击的格子：
@@ -47,6 +44,9 @@ class ExploreKindRow extends StatefulWidget {
 class _ExploreKindRowState extends State<ExploreKindRow> {
   final _textControllers = <String, TextEditingController>{};
   final _debounces = <String, Timer>{};
+
+  Color get _tileFill =>
+      context.appTone(const Color(0xFFF0F1F4), AppPalette.dark.panel);
 
   @override
   void dispose() {
@@ -130,7 +130,9 @@ class _ExploreKindRowState extends State<ExploreKindRow> {
     bool filled = false,
   }) => Material(
     key: key,
-    color: filled ? AppColors.ink : _chipFill,
+    color: filled
+        ? context.appTone(AppColors.ink, AppPalette.dark.blue)
+        : _tileFill,
     borderRadius: BorderRadius.circular(12),
     child: InkWell(
       borderRadius: BorderRadius.circular(12),
@@ -146,7 +148,9 @@ class _ExploreKindRowState extends State<ExploreKindRow> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 14,
-                color: filled ? Colors.white : AppColors.ink,
+                color: filled
+                    ? context.appColors.onPrimary
+                    : context.appColors.ink,
               ),
             ),
           ),
@@ -157,7 +161,10 @@ class _ExploreKindRowState extends State<ExploreKindRow> {
 
   Widget _errorTile(ExploreKind kind) => Material(
     key: ValueKey('explore-kind-${widget.source}-error'),
-    color: const Color(0xFFFDECEC),
+    color: context.appTone(
+      const Color(0xFFFDECEC),
+      AppPalette.dark.danger.withValues(alpha: .12),
+    ),
     borderRadius: BorderRadius.circular(12),
     child: InkWell(
       borderRadius: BorderRadius.circular(12),
@@ -169,7 +176,7 @@ class _ExploreKindRowState extends State<ExploreKindRow> {
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Text(
               '分类规则有误',
-              style: const TextStyle(fontSize: 13, color: Color(0xFFB54444)),
+              style: TextStyle(fontSize: 13, color: context.appColors.danger),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -224,7 +231,7 @@ class _ExploreKindRowState extends State<ExploreKindRow> {
       child: Container(
         height: 46,
         decoration: BoxDecoration(
-          color: _chipFill,
+          color: _tileFill,
           borderRadius: BorderRadius.circular(12),
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -235,10 +242,14 @@ class _ExploreKindRowState extends State<ExploreKindRow> {
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14, color: AppColors.ink),
+                style: TextStyle(fontSize: 14, color: context.appColors.ink),
               ),
             ),
-            const Icon(Icons.arrow_drop_down, size: 18, color: AppColors.muted),
+            Icon(
+              Icons.arrow_drop_down,
+              size: 18,
+              color: context.appColors.muted,
+            ),
           ],
         ),
       ),
@@ -249,7 +260,7 @@ class _ExploreKindRowState extends State<ExploreKindRow> {
     key: ValueKey('explore-kind-${widget.source}-${kind.title}'),
     height: 46,
     decoration: BoxDecoration(
-      color: _chipFill,
+      color: _tileFill,
       borderRadius: BorderRadius.circular(12),
     ),
     padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -262,12 +273,12 @@ class _ExploreKindRowState extends State<ExploreKindRow> {
           _debounces[kind.key]?.cancel();
           widget.onValueChanged(kind, value);
         },
-        style: const TextStyle(fontSize: 14, color: AppColors.ink),
+        style: TextStyle(fontSize: 14, color: context.appColors.ink),
         decoration: InputDecoration(
           isDense: true,
           border: InputBorder.none,
           hintText: kind.title,
-          hintStyle: const TextStyle(fontSize: 14, color: AppColors.muted),
+          hintStyle: TextStyle(fontSize: 14, color: context.appColors.muted),
           contentPadding: EdgeInsets.zero,
         ),
       ),

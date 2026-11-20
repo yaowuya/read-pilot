@@ -18,23 +18,29 @@ import 'search_screen.dart';
 const _pageBookLimit = 60;
 
 /// 设计稿 `.discovery-*` 用到的辅助色，只在本页出现。
-const _hintInk = Color(0xFFA0A6B0);
-const _quietInk = Color(0xFF979EAA);
-const _helpInk = Color(0xFFA3AAB5);
-const _footInk = Color(0xFFB1B7C0);
-const _chipFill = Color(0xFFF5F6F8);
-const _chipInk = Color(0xFF5B626D);
-const _addInk = Color(0xFF7D92AF);
-const _rowTitle = Color(0xFF343942);
-const _rowDescription = Color(0xFF959DA9);
-const _searchOnlyFill = Color(0xFFF2F4F6);
-const _searchOnlyInk = Color(0xFF8A929F);
-const _rowChevron = Color(0xFFAFB6C0);
-const _sectionHeading = TextStyle(
-  fontSize: 17,
-  fontWeight: FontWeight.w600,
-  color: AppColors.ink,
-);
+extension _DiscoverAppearance on BuildContext {
+  Color get hintInk => appTone(const Color(0xFFA0A6B0), AppPalette.dark.muted);
+  Color get quietInk => appTone(const Color(0xFF979EAA), AppPalette.dark.muted);
+  Color get helpInk => appTone(const Color(0xFFA3AAB5), AppPalette.dark.muted);
+  Color get footInk => appTone(const Color(0xFFB1B7C0), AppPalette.dark.muted);
+  Color get chipFill => appTone(const Color(0xFFF5F6F8), AppPalette.dark.panel);
+  Color get chipInk => appTone(const Color(0xFF5B626D), AppPalette.dark.muted);
+  Color get addInk => appTone(const Color(0xFF7D92AF), AppPalette.dark.blue);
+  Color get rowTitle => appTone(const Color(0xFF343942), AppPalette.dark.ink);
+  Color get rowDescription =>
+      appTone(const Color(0xFF959DA9), AppPalette.dark.muted);
+  Color get searchOnlyFill =>
+      appTone(const Color(0xFFF2F4F6), AppPalette.dark.panel);
+  Color get searchOnlyInk =>
+      appTone(const Color(0xFF8A929F), AppPalette.dark.muted);
+  Color get rowChevron =>
+      appTone(const Color(0xFFAFB6C0), AppPalette.dark.muted);
+  TextStyle get sectionHeading => TextStyle(
+    fontSize: 17,
+    fontWeight: FontWeight.w600,
+    color: appColors.ink,
+  );
+}
 
 /// 发现页，按设计稿重排：大标题、搜索框、最近搜索、浏览书源。
 ///
@@ -248,12 +254,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Future<void> _onKindButton(BookSource source, ExploreKind kind) async {
     if (kind.isError) {
-      showMessage(context, '这条书源的发现分类规则解析失败。');
+      showOperationError(context, '这条书源的发现分类规则解析失败。');
       return;
     }
     // legado 的 button 类执行书源声明的动作；当前运行时没有脚本能力，
     // 因此明确告诉用户这条分类需要在支持脚本的客户端里执行。
-    showMessage(context, '“${kind.title}”需要在支持脚本的书源客户端里执行。');
+    showOperationError(context, '“${kind.title}”需要在支持脚本的书源客户端里执行。');
   }
 
   Future<void> _openKind(
@@ -380,20 +386,20 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         const SizedBox(height: 10),
         Text(
           canSearchOnline ? '搜索书架与已启用的书源' : '可以先搜索书架与本地书籍',
-          style: const TextStyle(fontSize: 10, height: 1.7, color: _hintInk),
+          style: TextStyle(fontSize: 10, height: 1.7, color: context.hintInk),
         ),
         if (_history.isNotEmpty) ...[
           const SizedBox(height: 21),
           Row(
             children: [
-              const Expanded(child: Text('最近搜索', style: _sectionHeading)),
+              Expanded(child: Text('最近搜索', style: context.sectionHeading)),
               TextButton(
                 key: const Key('discover-history-clear'),
                 onPressed: () => unawaited(_clearHistory()),
                 style: TextButton.styleFrom(
                   minimumSize: const Size(0, 32),
                   padding: const EdgeInsets.only(left: 12),
-                  foregroundColor: _quietInk,
+                  foregroundColor: context.quietInk,
                   textStyle: const TextStyle(
                     fontFamily: 'NotoSansSC',
                     fontSize: 11,
@@ -424,7 +430,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     selected: _group == null,
                     showCheckmark: false,
                     backgroundColor: Colors.transparent,
-                    selectedColor: AppColors.softBlue,
+                    selectedColor: context.appColors.softBlue,
                     side: BorderSide.none,
                     onSelected: (_) => setState(() => _group = null),
                   ),
@@ -438,7 +444,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       selected: _group == group,
                       showCheckmark: false,
                       backgroundColor: Colors.transparent,
-                      selectedColor: AppColors.softBlue,
+                      selectedColor: context.appColors.softBlue,
                       side: BorderSide.none,
                       onSelected: (_) => setState(() => _group = group),
                     ),
@@ -476,7 +482,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             onPressed: widget.onSources,
             style: TextButton.styleFrom(
               minimumSize: const Size.fromHeight(54),
-              foregroundColor: _addInk,
+              foregroundColor: context.addInk,
               textStyle: const TextStyle(
                 fontFamily: 'NotoSansSC',
                 fontSize: 12,
@@ -491,21 +497,25 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               ],
             ),
           ),
-          const Text(
+          Text(
             '分类由各书源提供。只有搜索功能的书源，\n也可以通过顶部搜索找到书。',
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 10, height: 1.9, color: _helpInk),
+            style: TextStyle(fontSize: 10, height: 1.9, color: context.helpInk),
           ),
         ],
         const SizedBox(height: 29),
-        const Row(
+        Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(DesignIcons.info, size: 12, color: _footInk),
+            Icon(DesignIcons.info, size: 12, color: context.footInk),
             SizedBox(width: 5),
             Text(
               '书源与分类都由你自己维护',
-              style: TextStyle(fontSize: 9, height: 1.8, color: _footInk),
+              style: TextStyle(
+                fontSize: 9,
+                height: 1.8,
+                color: context.footInk,
+              ),
             ),
           ],
         ),
@@ -545,13 +555,20 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   Widget _buildSearchRow() => Container(
     height: 52,
     decoration: BoxDecoration(
-      color: const Color(0xFFF5F6F8),
+      color: context.appTone(const Color(0xFFF5F6F8), AppPalette.dark.panel),
       borderRadius: BorderRadius.circular(12),
     ),
     padding: const EdgeInsets.only(left: 14),
     child: Row(
       children: [
-        const Icon(DesignIcons.search, size: 19, color: Color(0xFF949AA5)),
+        Icon(
+          DesignIcons.search,
+          size: 19,
+          color: context.appTone(
+            const Color(0xFF949AA5),
+            AppPalette.dark.muted,
+          ),
+        ),
         const SizedBox(width: 10),
         Expanded(
           child: TextField(
@@ -559,9 +576,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             controller: _searchQuery,
             onSubmitted: (_) => unawaited(_openSearch()),
             textAlignVertical: TextAlignVertical.center,
-            style: const TextStyle(fontSize: 14, color: Color(0xFF2B2E35)),
-            cursorColor: AppColors.blue,
-            decoration: const InputDecoration(
+            style: TextStyle(
+              fontSize: 14,
+              color: context.appTone(
+                const Color(0xFF2B2E35),
+                AppPalette.dark.ink,
+              ),
+            ),
+            cursorColor: context.appColors.blue,
+            decoration: InputDecoration(
               isDense: true,
               filled: false,
               contentPadding: EdgeInsets.zero,
@@ -569,19 +592,32 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               enabledBorder: InputBorder.none,
               focusedBorder: InputBorder.none,
               hintText: '搜索书名、作者',
-              hintStyle: TextStyle(fontSize: 14, color: Color(0xFF9DA3AD)),
+              hintStyle: TextStyle(
+                fontSize: 14,
+                color: context.appTone(
+                  const Color(0xFF9DA3AD),
+                  AppPalette.dark.muted,
+                ),
+              ),
             ),
           ),
         ),
         DecoratedBox(
-          decoration: const BoxDecoration(
-            border: Border(left: BorderSide(color: Color(0xFFE5E8ED))),
+          decoration: BoxDecoration(
+            border: Border(
+              left: BorderSide(
+                color: context.appTone(
+                  const Color(0xFFE5E8ED),
+                  AppPalette.dark.line,
+                ),
+              ),
+            ),
           ),
           child: TextButton(
             key: const Key('discover-search-submit'),
             onPressed: () => unawaited(_openSearch()),
             style: TextButton.styleFrom(
-              foregroundColor: AppColors.blue,
+              foregroundColor: context.appColors.blue,
               minimumSize: const Size(37, 40),
               padding: const EdgeInsets.only(left: 10, right: 14),
               textStyle: const TextStyle(
@@ -610,14 +646,14 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             constraints: const BoxConstraints(maxWidth: 220),
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
             decoration: BoxDecoration(
-              color: _chipFill,
+              color: context.chipFill,
               borderRadius: BorderRadius.circular(7),
             ),
             child: Text(
               query,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, color: _chipInk),
+              style: TextStyle(fontSize: 12, color: context.chipInk),
             ),
           ),
         ),
@@ -626,11 +662,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Widget _buildSourcesHead(List<BookSource> sources) => Row(
     children: [
-      const Expanded(child: Text('浏览书源', style: _sectionHeading)),
+      Expanded(child: Text('浏览书源', style: context.sectionHeading)),
       if (sources.isNotEmpty)
         Text(
           '${sources.length} 个已启用',
-          style: const TextStyle(fontSize: 10, color: _quietInk),
+          style: TextStyle(fontSize: 10, color: context.quietInk),
         ),
       if (widget.controller.exploreSourcesInGroup(_group).isNotEmpty) ...[
         const SizedBox(width: 6),
@@ -671,8 +707,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     return Container(
       padding: const EdgeInsets.fromLTRB(23, 25, 23, 12),
       decoration: BoxDecoration(
-        color: const Color(0xFFFAFBFC),
-        border: Border.all(color: const Color(0xFFF0F2F5)),
+        color: context.appTone(const Color(0xFFFAFBFC), AppPalette.dark.panel),
+        border: Border.all(
+          color: context.appTone(const Color(0xFFF0F2F5), AppPalette.dark.line),
+        ),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
@@ -681,34 +719,43 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             width: 48,
             height: 48,
             decoration: BoxDecoration(
-              color: const Color(0xFFEEF3FA),
+              color: context.appTone(
+                const Color(0xFFEEF3FA),
+                AppPalette.dark.softBlue,
+              ),
               borderRadius: BorderRadius.circular(14),
             ),
-            child: const Icon(
+            child: Icon(
               DesignIcons.libraryBig,
               size: 24,
-              color: Color(0xFF8CA6CC),
+              color: context.appTone(
+                const Color(0xFF8CA6CC),
+                AppPalette.dark.blue,
+              ),
             ),
           ),
           const SizedBox(height: 15),
           Text(
             title,
             textAlign: TextAlign.center,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 16,
               height: 1.6,
               fontWeight: FontWeight.w500,
-              color: Color(0xFF474D57),
+              color: context.appTone(
+                const Color(0xFF474D57),
+                AppPalette.dark.ink,
+              ),
             ),
           ),
           const SizedBox(height: 10),
           Text(
             hint,
             textAlign: TextAlign.center,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11,
               height: 1.95,
-              color: AppColors.muted,
+              color: context.appColors.muted,
             ),
           ),
           const SizedBox(height: 18),
@@ -737,7 +784,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           if (widget.onImport != null)
             TextButton(
               style: TextButton.styleFrom(
-                foregroundColor: const Color(0xFF78869A),
+                foregroundColor: context.appTone(
+                  const Color(0xFF78869A),
+                  AppPalette.dark.muted,
+                ),
                 textStyle: const TextStyle(
                   fontFamily: 'NotoSansSC',
                   fontSize: 11,
@@ -780,11 +830,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   source.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -.3,
-                    color: AppColors.ink,
+                    color: context.appColors.ink,
                   ),
                 ),
               ),
@@ -814,7 +864,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               if (source.groups.isNotEmpty) ...[
                 Text(
                   source.groups.join(' · '),
-                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: context.appColors.muted,
+                  ),
                 ),
                 const SizedBox(height: 8),
               ],
@@ -823,10 +876,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   source.comment,
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
                     height: 1.6,
-                    color: AppColors.muted,
+                    color: context.appColors.muted,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -834,12 +887,18 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               if (kinds.isUnsupported)
                 Text(
                   kinds.unsupportedReason ?? '这条书源的发现分类无法加载。',
-                  style: const TextStyle(fontSize: 13, color: AppColors.muted),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: context.appColors.muted,
+                  ),
                 )
               else if (kinds.kinds.isEmpty)
-                const Text(
+                Text(
                   '这条书源没有声明发现分类。',
-                  style: TextStyle(fontSize: 13, color: AppColors.muted),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: context.appColors.muted,
+                  ),
                 )
               else
                 ExploreKindRow(
@@ -895,10 +954,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       for (final source in sources)
                         DropdownMenuItem(
                           value: source.id,
-                          child: Text(
-                            source.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          // Flutter 的下拉路由会保留打开时的文字样式；在菜单内取色，
+                          // 才能让已展开的书源名称跟着菜单背景切换。
+                          child: Builder(
+                            builder: (context) => Text(
+                              source.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: context.appColors.ink),
+                            ),
                           ),
                         ),
                     ],
@@ -960,7 +1024,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       label: Text(kind.title),
                       selected: kind.key == selected.key,
                       showCheckmark: false,
-                      selectedColor: AppColors.softBlue,
+                      selectedColor: context.appColors.softBlue,
                       side: BorderSide.none,
                       onSelected: (_) => unawaited(_setKind(source.id, kind)),
                     ),
@@ -1041,11 +1105,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     page.source.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.w700,
                       letterSpacing: -.3,
-                      color: AppColors.ink,
+                      color: context.appColors.ink,
                     ),
                   ),
                   const SizedBox(height: 2),
@@ -1053,9 +1117,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     page.kind.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12,
-                      color: AppColors.muted,
+                      color: context.appColors.muted,
                     ),
                   ),
                 ],
@@ -1098,7 +1162,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             padding: const EdgeInsets.only(bottom: 6),
             child: Text(
               '共 ${books.length} 本',
-              style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              style: TextStyle(fontSize: 12, color: context.appColors.muted),
             ),
           ),
         for (final book in books.take(_pageBookLimit))
@@ -1165,8 +1229,8 @@ class _DiscoverSourceRow extends StatelessWidget {
       child: Container(
         constraints: const BoxConstraints(minHeight: 94),
         padding: const EdgeInsets.symmetric(vertical: 20),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: AppColors.line)),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: context.appColors.line)),
         ),
         child: Row(
           children: [
@@ -1174,13 +1238,17 @@ class _DiscoverSourceRow extends StatelessWidget {
               width: 43,
               height: 43,
               decoration: BoxDecoration(
-                color: browseable ? AppColors.softBlue : _searchOnlyFill,
+                color: browseable
+                    ? context.appColors.softBlue
+                    : context.searchOnlyFill,
                 borderRadius: BorderRadius.circular(11),
               ),
               child: Icon(
                 browseable ? DesignIcons.libraryBig : DesignIcons.search,
                 size: 20,
-                color: browseable ? AppColors.blue : _searchOnlyInk,
+                color: browseable
+                    ? context.appColors.blue
+                    : context.searchOnlyInk,
               ),
             ),
             const SizedBox(width: 12),
@@ -1192,10 +1260,10 @@ class _DiscoverSourceRow extends StatelessWidget {
                     source.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w500,
-                      color: _rowTitle,
+                      color: context.rowTitle,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -1203,9 +1271,9 @@ class _DiscoverSourceRow extends StatelessWidget {
                     description,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10,
-                      color: _rowDescription,
+                      color: context.rowDescription,
                     ),
                   ),
                 ],
@@ -1220,7 +1288,7 @@ class _DiscoverSourceRow extends StatelessWidget {
             Icon(
               browseable ? DesignIcons.chevronRight : DesignIcons.search,
               size: 15,
-              color: _rowChevron,
+              color: context.rowChevron,
             ),
           ],
         ),
@@ -1287,9 +1355,9 @@ class _ExploreBookTile extends StatelessWidget {
                         meta,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 13,
-                          color: AppColors.ink,
+                          color: context.appColors.ink,
                         ),
                       ),
                     ],
@@ -1299,18 +1367,21 @@ class _ExploreBookTile extends StatelessWidget {
                         intro,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12,
                           height: 1.6,
-                          color: AppColors.muted,
+                          color: context.appColors.muted,
                         ),
                       ),
                     ],
                     if (inShelf) ...[
                       const SizedBox(height: 6),
-                      const Text(
+                      Text(
                         '已在书架',
-                        style: TextStyle(fontSize: 12, color: AppColors.muted),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: context.appColors.muted,
+                        ),
                       ),
                     ],
                   ],

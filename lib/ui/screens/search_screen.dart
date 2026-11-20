@@ -14,36 +14,56 @@ import '../design_icons.dart';
 import '../theme.dart';
 
 /// 设计稿里搜索页用的一组中性灰，主题色板没有收录。
-const _scopeInk = Color(0xFF687484);
-const _scopeIconInk = Color(0xFF8994A3);
-const _exactInk = Color(0xFF7D8692);
-const _checkBorder = Color(0xFFBDC5D0);
-const _headInk = Color(0xFF657183);
-const _headStrongInk = Color(0xFF303946);
-const _progressInk = Color(0xFF929AA6);
-const _completeInk = Color(0xFFA1A8B2);
-const _titleInk = Color(0xFF30333B);
-const _originFill = Color(0xFFF0F4FA);
-const _originInk = Color(0xFF6F8CAF);
-const _authorInk = Color(0xFF7C8796);
-const _latestInk = Color(0xFF909AA7);
-const _descriptionInk = Color(0xFF7F8997);
-const _tagBorder = Color(0xFFE9EDF2);
-const _tagInk = Color(0xFFA0A8B2);
-const _sectionTitleInk = Color(0xFF414A57);
-const _historyInk = Color(0xFF697483);
-const _historyMutedInk = Color(0xFFA4ABB6);
-const _idleIconFill = Color(0xFFF6F8FB);
-const _idleIconInk = Color(0xFFB3C2D6);
-const _idleTitleInk = Color(0xFF959FAA);
-const _idleInk = Color(0xFFABB3BE);
-const _emptyIconInk = Color(0xFFB5C4D8);
-const _emptyTitleInk = Color(0xFF5C6879);
-const _emptyInk = Color(0xFFA0A9B6);
-const _footInk = Color(0xFFAFB7C2);
-const _rowBorder = Color(0xFFEEF0F3);
-const _historyBorder = Color(0xFFF2F3F6);
-const _searchFill = Color(0xFFF4F5F7);
+extension _SearchAppearance on BuildContext {
+  Color get scopeInk => appTone(const Color(0xFF687484), AppPalette.dark.muted);
+  Color get scopeIconInk =>
+      appTone(const Color(0xFF8994A3), AppPalette.dark.muted);
+  Color get exactInk => appTone(const Color(0xFF7D8692), AppPalette.dark.muted);
+  Color get checkBorder =>
+      appTone(const Color(0xFFBDC5D0), AppPalette.dark.muted);
+  Color get headInk => appTone(const Color(0xFF657183), AppPalette.dark.muted);
+  Color get headStrongInk =>
+      appTone(const Color(0xFF303946), AppPalette.dark.ink);
+  Color get progressInk =>
+      appTone(const Color(0xFF929AA6), AppPalette.dark.muted);
+  Color get completeInk =>
+      appTone(const Color(0xFFA1A8B2), AppPalette.dark.muted);
+  Color get titleInk => appTone(const Color(0xFF30333B), AppPalette.dark.ink);
+  Color get originFill =>
+      appTone(const Color(0xFFF0F4FA), AppPalette.dark.softBlue);
+  Color get originInk => appTone(const Color(0xFF6F8CAF), AppPalette.dark.blue);
+  Color get authorInk =>
+      appTone(const Color(0xFF7C8796), AppPalette.dark.muted);
+  Color get latestInk =>
+      appTone(const Color(0xFF909AA7), AppPalette.dark.muted);
+  Color get descriptionInk =>
+      appTone(const Color(0xFF7F8997), AppPalette.dark.muted);
+  Color get tagBorder => appTone(const Color(0xFFE9EDF2), AppPalette.dark.line);
+  Color get tagInk => appTone(const Color(0xFFA0A8B2), AppPalette.dark.muted);
+  Color get sectionTitleInk =>
+      appTone(const Color(0xFF414A57), AppPalette.dark.ink);
+  Color get historyInk => appTone(const Color(0xFF697483), AppPalette.dark.ink);
+  Color get historyMutedInk =>
+      appTone(const Color(0xFFA4ABB6), AppPalette.dark.muted);
+  Color get idleIconFill =>
+      appTone(const Color(0xFFF6F8FB), AppPalette.dark.panel);
+  Color get idleIconInk =>
+      appTone(const Color(0xFFB3C2D6), AppPalette.dark.blue);
+  Color get idleTitleInk =>
+      appTone(const Color(0xFF959FAA), AppPalette.dark.ink);
+  Color get idleInk => appTone(const Color(0xFFABB3BE), AppPalette.dark.muted);
+  Color get emptyIconInk =>
+      appTone(const Color(0xFFB5C4D8), AppPalette.dark.blue);
+  Color get emptyTitleInk =>
+      appTone(const Color(0xFF5C6879), AppPalette.dark.ink);
+  Color get emptyInk => appTone(const Color(0xFFA0A9B6), AppPalette.dark.muted);
+  Color get footInk => appTone(const Color(0xFFAFB7C2), AppPalette.dark.muted);
+  Color get rowBorder => appTone(const Color(0xFFEEF0F3), AppPalette.dark.line);
+  Color get historyBorder =>
+      appTone(const Color(0xFFF2F3F6), AppPalette.dark.line);
+  Color get searchFill =>
+      appTone(const Color(0xFFF4F5F7), AppPalette.dark.panel);
+}
 
 /// 搜索：按设计稿整页呈现条件、结果与历史。
 ///
@@ -307,7 +327,6 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.white,
       appBar: AppTopBar(
         onBack: () => Navigator.of(context).maybePop(),
         title: '搜索',
@@ -350,7 +369,10 @@ class _SearchScreenState extends State<SearchScreen> {
                   style: TextButton.styleFrom(
                     minimumSize: const Size(31, 44),
                     padding: const EdgeInsets.symmetric(vertical: 12),
-                    foregroundColor: const Color(0xFF3279DC),
+                    foregroundColor: context.appTone(
+                      const Color(0xFF3279DC),
+                      AppPalette.dark.blue,
+                    ),
                     textStyle: const TextStyle(
                       fontFamily: 'NotoSansSC',
                       fontSize: 14,
@@ -380,7 +402,7 @@ class _SearchScreenState extends State<SearchScreen> {
       },
       visualDensity: VisualDensity.compact,
       iconSize: 16,
-      color: AppColors.muted,
+      color: context.appColors.muted,
       icon: const Icon(DesignIcons.close),
     ),
   );
@@ -389,8 +411,8 @@ class _SearchScreenState extends State<SearchScreen> {
     height: 58,
     margin: const EdgeInsets.only(top: 4),
     padding: const EdgeInsets.symmetric(horizontal: AppSpacing.page),
-    decoration: const BoxDecoration(
-      border: Border(bottom: BorderSide(color: AppColors.line)),
+    decoration: BoxDecoration(
+      border: Border(bottom: BorderSide(color: context.appColors.line)),
     ),
     child: Row(
       children: [
@@ -406,10 +428,10 @@ class _SearchScreenState extends State<SearchScreen> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(
+                    Icon(
                       DesignIcons.layers,
                       size: 15,
-                      color: _scopeIconInk,
+                      color: context.scopeIconInk,
                     ),
                     const SizedBox(width: 6),
                     Flexible(
@@ -417,14 +439,14 @@ class _SearchScreenState extends State<SearchScreen> {
                         _scopeLabel,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, color: _scopeInk),
+                        style: TextStyle(fontSize: 12, color: context.scopeInk),
                       ),
                     ),
                     const SizedBox(width: 6),
-                    const Icon(
+                    Icon(
                       DesignIcons.chevronDown,
                       size: 12,
-                      color: _scopeIconInk,
+                      color: context.scopeIconInk,
                     ),
                   ],
                 ),
@@ -445,17 +467,19 @@ class _SearchScreenState extends State<SearchScreen> {
                   width: 14,
                   height: 14,
                   decoration: BoxDecoration(
-                    color: _exact ? AppColors.blue : Colors.transparent,
+                    color: _exact ? context.appColors.blue : Colors.transparent,
                     border: Border.all(
-                      color: _exact ? AppColors.blue : _checkBorder,
+                      color: _exact
+                          ? context.appColors.blue
+                          : context.checkBorder,
                     ),
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: _exact
-                      ? const Icon(
+                      ? Icon(
                           DesignIcons.check,
                           size: 11,
-                          color: Colors.white,
+                          color: context.appColors.onPrimary,
                         )
                       : null,
                 ),
@@ -464,7 +488,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   '精确搜索',
                   style: TextStyle(
                     fontSize: 11,
-                    color: _exact ? AppColors.blue : _exactInk,
+                    color: _exact ? context.appColors.blue : context.exactInk,
                   ),
                 ),
               ],
@@ -500,8 +524,13 @@ class _SearchScreenState extends State<SearchScreen> {
                   ? null
                   : (_processed / _total).clamp(0.0, 1.0).toDouble(),
               minHeight: 2,
-              backgroundColor: const Color(0xFFEDF2F8),
-              valueColor: const AlwaysStoppedAnimation(Color(0xFF7EAfea)),
+              backgroundColor: context.appTone(
+                const Color(0xFFEDF2F8),
+                AppPalette.dark.softBlue,
+              ),
+              valueColor: AlwaysStoppedAnimation(
+                context.appTone(const Color(0xFF7EAfea), AppPalette.dark.blue),
+              ),
             ),
           ),
         if (count == 0)
@@ -538,11 +567,14 @@ class _SearchScreenState extends State<SearchScreen> {
                         child: InkWell(
                           key: const Key('search-manage-sources'),
                           onTap: widget.onManageSources,
-                          child: const Text(
+                          child: Text(
                             ' 管理书源',
                             style: TextStyle(
                               fontSize: 12,
-                              color: Color(0xFF7C9DCA),
+                              color: context.appTone(
+                                const Color(0xFF7C9DCA),
+                                AppPalette.dark.blue,
+                              ),
                             ),
                           ),
                         ),
@@ -550,10 +582,13 @@ class _SearchScreenState extends State<SearchScreen> {
                   ],
                 ),
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 10,
                   height: 1.8,
-                  color: Color(0xFF9AA4B1),
+                  color: context.appTone(
+                    const Color(0xFF9AA4B1),
+                    AppPalette.dark.muted,
+                  ),
                 ),
               ),
             ),
@@ -563,13 +598,22 @@ class _SearchScreenState extends State<SearchScreen> {
             margin: const EdgeInsets.only(top: 18),
             padding: const EdgeInsets.all(13),
             decoration: BoxDecoration(
-              color: const Color(0xFFF7F9FC),
+              color: context.appTone(
+                const Color(0xFFF7F9FC),
+                AppPalette.dark.panel,
+              ),
               borderRadius: BorderRadius.circular(7),
             ),
-            child: const Text(
+            child: Text(
               '搜索已停止，已找到的结果会保留。',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 11, color: Color(0xFF98A3B1)),
+              style: TextStyle(
+                fontSize: 11,
+                color: context.appTone(
+                  const Color(0xFF98A3B1),
+                  AppPalette.dark.muted,
+                ),
+              ),
             ),
           ),
         _demoNote(),
@@ -592,7 +636,10 @@ class _SearchScreenState extends State<SearchScreen> {
         style: TextButton.styleFrom(
           minimumSize: const Size(0, 32),
           padding: const EdgeInsets.only(left: 12),
-          foregroundColor: const Color(0xFF979EAA),
+          foregroundColor: context.appTone(
+            const Color(0xFF979EAA),
+            AppPalette.dark.muted,
+          ),
           textStyle: const TextStyle(fontFamily: 'NotoSansSC', fontSize: 11),
         ),
         child: const Text('停止'),
@@ -604,7 +651,10 @@ class _SearchScreenState extends State<SearchScreen> {
         style: TextButton.styleFrom(
           minimumSize: const Size(0, 32),
           padding: const EdgeInsets.only(left: 12),
-          foregroundColor: const Color(0xFF979EAA),
+          foregroundColor: context.appTone(
+            const Color(0xFF979EAA),
+            AppPalette.dark.muted,
+          ),
           textStyle: const TextStyle(fontFamily: 'NotoSansSC', fontSize: 11),
         ),
         child: const Text('继续'),
@@ -612,7 +662,7 @@ class _SearchScreenState extends State<SearchScreen> {
     } else {
       trailing = Text(
         searchingSources == 0 ? '仅搜索本地' : '搜索完成',
-        style: const TextStyle(fontSize: 10, color: _completeInk),
+        style: TextStyle(fontSize: 10, color: context.completeInk),
       );
     }
     return Container(
@@ -626,20 +676,20 @@ class _SearchScreenState extends State<SearchScreen> {
                 children: [
                   TextSpan(
                     text: '$count',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w500,
-                      color: _headStrongInk,
+                      color: context.headStrongInk,
                     ),
                   ),
                   const TextSpan(text: ' 本书'),
                   TextSpan(
                     text: status,
-                    style: const TextStyle(fontSize: 10, color: _progressInk),
+                    style: TextStyle(fontSize: 10, color: context.progressInk),
                   ),
                 ],
               ),
-              style: const TextStyle(fontSize: 11, color: _headInk),
+              style: TextStyle(fontSize: 11, color: context.headInk),
             ),
           ),
           trailing,
@@ -671,22 +721,26 @@ class _SearchScreenState extends State<SearchScreen> {
           Icon(
             _searching ? DesignIcons.search : DesignIcons.bookOpen,
             size: 34,
-            color: _emptyIconInk,
+            color: context.emptyIconInk,
           ),
           const SizedBox(height: 22),
           Text(
             title,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w500,
-              color: _emptyTitleInk,
+              color: context.emptyTitleInk,
             ),
           ),
           const SizedBox(height: 14),
           Text(
             help,
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 12, height: 1.9, color: _emptyInk),
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.9,
+              color: context.emptyInk,
+            ),
           ),
           const SizedBox(height: 25),
           if (!_searching) ...[
@@ -718,12 +772,12 @@ class _SearchScreenState extends State<SearchScreen> {
     padding: const EdgeInsets.only(top: 29, bottom: 10),
     child: Row(
       mainAxisAlignment: MainAxisAlignment.center,
-      children: const [
-        Icon(DesignIcons.info, size: 12, color: _footInk),
+      children: [
+        Icon(DesignIcons.info, size: 12, color: context.footInk),
         SizedBox(width: 5),
         Text(
           '搜索进度与来源数来自各书源',
-          style: TextStyle(fontSize: 9, height: 1.8, color: _footInk),
+          style: TextStyle(fontSize: 9, height: 1.8, color: context.footInk),
         ),
       ],
     ),
@@ -756,13 +810,13 @@ class _SearchScreenState extends State<SearchScreen> {
         const SizedBox(height: 23),
         Row(
           children: [
-            const Expanded(
+            Expanded(
               child: Text(
                 '搜索历史',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w500,
-                  color: _sectionTitleInk,
+                  color: context.sectionTitleInk,
                 ),
               ),
             ),
@@ -773,7 +827,10 @@ class _SearchScreenState extends State<SearchScreen> {
                 style: TextButton.styleFrom(
                   minimumSize: const Size(0, 32),
                   padding: const EdgeInsets.only(left: 12),
-                  foregroundColor: const Color(0xFF979EAA),
+                  foregroundColor: context.appTone(
+                    const Color(0xFF979EAA),
+                    AppPalette.dark.muted,
+                  ),
                   textStyle: const TextStyle(
                     fontFamily: 'NotoSansSC',
                     fontSize: 11,
@@ -789,7 +846,7 @@ class _SearchScreenState extends State<SearchScreen> {
             padding: const EdgeInsets.symmetric(vertical: 15),
             child: Text(
               draft.isEmpty ? '暂无搜索记录' : '没有匹配的历史记录',
-              style: const TextStyle(fontSize: 12, color: _historyMutedInk),
+              style: TextStyle(fontSize: 12, color: context.historyMutedInk),
             ),
           )
         else
@@ -800,20 +857,20 @@ class _SearchScreenState extends State<SearchScreen> {
             Container(
               width: 50,
               height: 50,
-              decoration: const BoxDecoration(
-                color: _idleIconFill,
+              decoration: BoxDecoration(
+                color: context.idleIconFill,
                 shape: BoxShape.circle,
               ),
-              child: const Icon(
+              child: Icon(
                 DesignIcons.search,
                 size: 22,
-                color: _idleIconInk,
+                color: context.idleIconInk,
               ),
             ),
             const SizedBox(height: 18),
-            const Text(
+            Text(
               '从一本想读的书开始',
-              style: TextStyle(fontSize: 14, color: _idleTitleInk),
+              style: TextStyle(fontSize: 14, color: context.idleTitleInk),
             ),
             const SizedBox(height: 12),
             Text(
@@ -821,10 +878,10 @@ class _SearchScreenState extends State<SearchScreen> {
                   ? '输入书名或作者，点击搜索。\n也可以查找书架与本地书籍。'
                   : '输入书名或作者，点击搜索。\n在 ${sources.length} 个已启用书源中查找。',
               textAlign: TextAlign.center,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 11,
                 height: 1.9,
-                color: _idleInk,
+                color: context.idleInk,
               ),
             ),
           ],
@@ -835,8 +892,8 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _historyRow(String keyword) => Container(
     constraints: const BoxConstraints(minHeight: 53),
-    decoration: const BoxDecoration(
-      border: Border(bottom: BorderSide(color: _historyBorder)),
+    decoration: BoxDecoration(
+      border: Border(bottom: BorderSide(color: context.historyBorder)),
     ),
     child: Row(
       children: [
@@ -851,10 +908,13 @@ class _SearchScreenState extends State<SearchScreen> {
               padding: const EdgeInsets.symmetric(vertical: 14),
               child: Row(
                 children: [
-                  const Icon(
+                  Icon(
                     DesignIcons.rotateCcw,
                     size: 16,
-                    color: Color(0xFFB2BBC7),
+                    color: context.appTone(
+                      const Color(0xFFB2BBC7),
+                      AppPalette.dark.muted,
+                    ),
                   ),
                   const SizedBox(width: 13),
                   Expanded(
@@ -862,7 +922,7 @@ class _SearchScreenState extends State<SearchScreen> {
                       keyword,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, color: _historyInk),
+                      style: TextStyle(fontSize: 13, color: context.historyInk),
                     ),
                   ),
                 ],
@@ -875,7 +935,10 @@ class _SearchScreenState extends State<SearchScreen> {
           tooltip: '删除搜索记录：$keyword',
           onPressed: () => _deleteHistory(keyword),
           iconSize: 15,
-          color: const Color(0xFFBAC1CB),
+          color: context.appTone(
+            const Color(0xFFBAC1CB),
+            AppPalette.dark.muted,
+          ),
           icon: const Icon(DesignIcons.close),
         ),
       ],
@@ -903,7 +966,6 @@ class _SearchScreenState extends State<SearchScreen> {
     final choice = await showModalBottomSheet<_ScopeAction>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
           top: Radius.circular(AppRadii.sheet),
@@ -977,7 +1039,10 @@ class _SearchScreenState extends State<SearchScreen> {
                           key: const Key('search-scope-cancel'),
                           tooltip: '取消范围选择',
                           onPressed: () => Navigator.of(sheetContext).pop(),
-                          color: const Color(0xFF8F99A7),
+                          color: sheetContext.appTone(
+                            const Color(0xFF8F99A7),
+                            AppPalette.dark.muted,
+                          ),
                           icon: const Icon(DesignIcons.close, size: 20),
                         ),
                         const Expanded(
@@ -997,7 +1062,7 @@ class _SearchScreenState extends State<SearchScreen> {
                           ).pop(_ScopeAction.apply),
                           style: TextButton.styleFrom(
                             minimumSize: const Size(44, 44),
-                            foregroundColor: AppColors.blue,
+                            foregroundColor: sheetContext.appColors.blue,
                             textStyle: const TextStyle(
                               fontFamily: 'NotoSansSC',
                               fontSize: 14,
@@ -1020,17 +1085,17 @@ class _SearchScreenState extends State<SearchScreen> {
                             height: 40,
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             decoration: BoxDecoration(
-                              color: _searchFill,
+                              color: sheetContext.searchFill,
                               borderRadius: BorderRadius.circular(
                                 AppRadii.pill,
                               ),
                             ),
                             child: Row(
                               children: [
-                                const Icon(
+                                Icon(
                                   DesignIcons.search,
                                   size: 17,
-                                  color: AppColors.muted,
+                                  color: sheetContext.appColors.muted,
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(
@@ -1041,13 +1106,13 @@ class _SearchScreenState extends State<SearchScreen> {
                                           keyword = value.trim().toLowerCase(),
                                     ),
                                     style: const TextStyle(fontSize: 13),
-                                    decoration: const InputDecoration(
+                                    decoration: InputDecoration(
                                       isDense: true,
                                       border: InputBorder.none,
                                       hintText: '筛选分组或书源',
                                       hintStyle: TextStyle(
                                         fontSize: 13,
-                                        color: AppColors.muted,
+                                        color: sheetContext.appColors.muted,
                                       ),
                                     ),
                                   ),
@@ -1089,11 +1154,11 @@ class _SearchScreenState extends State<SearchScreen> {
                                         horizontal: 12,
                                       ),
                                       backgroundColor: tab == entry.$1
-                                          ? AppColors.softBlue
+                                          ? sheetContext.appColors.softBlue
                                           : Colors.transparent,
                                       foregroundColor: tab == entry.$1
-                                          ? AppColors.blue
-                                          : AppColors.muted,
+                                          ? sheetContext.appColors.blue
+                                          : sheetContext.appColors.muted,
                                       textStyle: const TextStyle(
                                         fontFamily: 'NotoSansSC',
                                         fontSize: 12,
@@ -1108,7 +1173,7 @@ class _SearchScreenState extends State<SearchScreen> {
                             child: ListView(
                               padding: EdgeInsets.zero,
                               children: rows.isEmpty
-                                  ? const [
+                                  ? [
                                       Padding(
                                         padding: EdgeInsets.symmetric(
                                           vertical: 22,
@@ -1117,7 +1182,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                           '没有符合条件的书源或分组',
                                           style: TextStyle(
                                             fontSize: 12,
-                                            color: _historyMutedInk,
+                                            color: sheetContext.historyMutedInk,
                                           ),
                                         ),
                                       ),
@@ -1129,11 +1194,11 @@ class _SearchScreenState extends State<SearchScreen> {
                             padding: const EdgeInsets.only(top: 8, bottom: 14),
                             child: Column(
                               children: [
-                                const Text(
+                                Text(
                                   '可多选分组或书源，点击完成后生效。',
                                   style: TextStyle(
                                     fontSize: 11,
-                                    color: _historyMutedInk,
+                                    color: sheetContext.historyMutedInk,
                                   ),
                                 ),
                                 if (widget.onManageSources != null)
@@ -1143,7 +1208,10 @@ class _SearchScreenState extends State<SearchScreen> {
                                       sheetContext,
                                     ).pop(_ScopeAction.manage),
                                     style: TextButton.styleFrom(
-                                      foregroundColor: const Color(0xFF7C9DCA),
+                                      foregroundColor: sheetContext.appTone(
+                                        const Color(0xFF7C9DCA),
+                                        AppPalette.dark.blue,
+                                      ),
                                       textStyle: const TextStyle(
                                         fontFamily: 'NotoSansSC',
                                         fontSize: 12,
@@ -1219,8 +1287,15 @@ class _ScopeOption extends StatelessWidget {
     child: Container(
       constraints: const BoxConstraints(minHeight: 68),
       padding: const EdgeInsets.symmetric(vertical: 13),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: Color(0xFFEEF1F5))),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: context.appTone(
+              const Color(0xFFEEF1F5),
+              AppPalette.dark.line,
+            ),
+          ),
+        ),
       ),
       child: Row(
         children: [
@@ -1232,9 +1307,12 @@ class _ScopeOption extends StatelessWidget {
                 Text(
                   title,
                   maxLines: 2,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
-                    color: Color(0xFF535E6D),
+                    color: context.appTone(
+                      const Color(0xFF535E6D),
+                      AppPalette.dark.ink,
+                    ),
                   ),
                 ),
                 if (subtitle.isNotEmpty) ...[
@@ -1243,9 +1321,12 @@ class _ScopeOption extends StatelessWidget {
                     subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10,
-                      color: Color(0xFFA0A9B5),
+                      color: context.appTone(
+                        const Color(0xFFA0A9B5),
+                        AppPalette.dark.muted,
+                      ),
                     ),
                   ),
                 ],
@@ -1257,14 +1338,23 @@ class _ScopeOption extends StatelessWidget {
             width: 20,
             height: 20,
             decoration: BoxDecoration(
-              color: selected ? AppColors.blue : Colors.transparent,
+              color: selected ? context.appColors.blue : Colors.transparent,
               border: Border.all(
-                color: selected ? AppColors.blue : const Color(0xFFD6DDE6),
+                color: selected
+                    ? context.appColors.blue
+                    : context.appTone(
+                        const Color(0xFFD6DDE6),
+                        AppPalette.dark.muted,
+                      ),
               ),
               borderRadius: BorderRadius.circular(6),
             ),
             child: selected
-                ? const Icon(DesignIcons.check, size: 13, color: Colors.white)
+                ? Icon(
+                    DesignIcons.check,
+                    size: 13,
+                    color: context.appColors.onPrimary,
+                  )
                 : null,
           ),
         ],
@@ -1302,8 +1392,8 @@ class _ResultRow extends StatelessWidget {
       onTap: onDetails,
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 19),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: _rowBorder)),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: context.rowBorder)),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1330,14 +1420,20 @@ class _ResultRow extends StatelessWidget {
                         width: 18,
                         height: 18,
                         decoration: BoxDecoration(
-                          color: const Color(0xFF6C95CB),
+                          color: context.appTone(
+                            const Color(0xFF6C95CB),
+                            AppPalette.dark.blue,
+                          ),
                           shape: BoxShape.circle,
-                          border: Border.all(color: Colors.white, width: 2),
+                          border: Border.all(
+                            color: context.appColors.surface,
+                            width: 2,
+                          ),
                         ),
-                        child: const Icon(
+                        child: Icon(
                           DesignIcons.check,
                           size: 10,
-                          color: Colors.white,
+                          color: context.appColors.onPrimary,
                         ),
                       ),
                     ),
@@ -1356,11 +1452,11 @@ class _ResultRow extends StatelessWidget {
                           book.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 15,
                             height: 1.5,
                             fontWeight: FontWeight.w600,
-                            color: _titleInk,
+                            color: context.titleInk,
                           ),
                         ),
                       ),
@@ -1372,14 +1468,14 @@ class _ResultRow extends StatelessWidget {
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: _originFill,
+                            color: context.originFill,
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
                             '$sourceCount 个源',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 10,
-                              color: _originInk,
+                              color: context.originInk,
                             ),
                           ),
                         ),
@@ -1391,10 +1487,10 @@ class _ResultRow extends StatelessWidget {
                       book.author,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
                         height: 1.7,
-                        color: _authorInk,
+                        color: context.authorInk,
                       ),
                     ),
                   if (latest.isNotEmpty) ...[
@@ -1403,10 +1499,10 @@ class _ResultRow extends StatelessWidget {
                       '最新：$latest',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11,
                         height: 1.7,
-                        color: _latestInk,
+                        color: context.latestInk,
                       ),
                     ),
                   ],
@@ -1415,10 +1511,10 @@ class _ResultRow extends StatelessWidget {
                     intro.isEmpty ? '暂无简介' : intro,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12,
                       height: 1.8,
-                      color: _descriptionInk,
+                      color: context.descriptionInk,
                     ),
                   ),
                   if (tags.isNotEmpty) ...[
@@ -1434,14 +1530,14 @@ class _ResultRow extends StatelessWidget {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              border: Border.all(color: _tagBorder),
+                              border: Border.all(color: context.tagBorder),
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: Text(
                               tag,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 10,
-                                color: _tagInk,
+                                color: context.tagInk,
                               ),
                             ),
                           ),
@@ -1476,8 +1572,15 @@ class _LocalRow extends StatelessWidget {
     child: Container(
       constraints: const BoxConstraints(minHeight: 54),
       padding: const EdgeInsets.symmetric(vertical: 11),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: Color(0xFFF1F3F5))),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: context.appTone(
+              const Color(0xFFF1F3F5),
+              AppPalette.dark.line,
+            ),
+          ),
+        ),
       ),
       child: Row(
         children: [
@@ -1500,10 +1603,13 @@ class _LocalRow extends StatelessWidget {
                   book.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
                     height: 1.6,
-                    color: Color(0xFF576170),
+                    color: context.appTone(
+                      const Color(0xFF576170),
+                      AppPalette.dark.ink,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 4),
@@ -1511,15 +1617,18 @@ class _LocalRow extends StatelessWidget {
                   book.author,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 10, color: _tagInk),
+                  style: TextStyle(fontSize: 10, color: context.tagInk),
                 ),
               ],
             ),
           ),
-          const Icon(
+          Icon(
             DesignIcons.chevronRight,
             size: 15,
-            color: Color(0xFFB4BDC8),
+            color: context.appTone(
+              const Color(0xFFB4BDC8),
+              AppPalette.dark.muted,
+            ),
           ),
         ],
       ),

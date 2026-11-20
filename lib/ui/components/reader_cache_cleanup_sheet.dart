@@ -134,7 +134,7 @@ class _ReaderCacheCleanupSheetState extends State<ReaderCacheCleanupSheet> {
         });
       }
     } catch (error) {
-      if (mounted) setState(() => _error = errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -186,18 +186,21 @@ class _ReaderCacheCleanupSheetState extends State<ReaderCacheCleanupSheet> {
                     valid
                         ? '可清理 ${eligible.length} / ${current!.cachedChapters} 章已缓存'
                         : '书籍来源或目录已变化，请关闭后重新打开。',
-                    style: const TextStyle(color: AppColors.muted),
+                    style: TextStyle(color: context.appColors.muted),
                   ),
                   const SizedBox(height: 8),
-                  const Text(
+                  Text(
                     '当前阅读章、带书签的章节及正在下载的章节不可清理。每次最多选择 5 章。',
-                    style: TextStyle(fontSize: 12, color: AppColors.muted),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.appColors.muted,
+                    ),
                   ),
                   const SizedBox(height: 16),
                   if (eligible.isEmpty)
-                    const Text(
+                    Text(
                       '没有可安全清理的缓存章节。',
-                      style: TextStyle(color: AppColors.muted),
+                      style: TextStyle(color: context.appColors.muted),
                     )
                   else
                     SizedBox(
@@ -211,7 +214,7 @@ class _ReaderCacheCleanupSheetState extends State<ReaderCacheCleanupSheet> {
                             key: Key('cache-clear-chapter-$index'),
                             contentPadding: EdgeInsets.zero,
                             controlAffinity: ListTileControlAffinity.leading,
-                            activeColor: AppColors.blue,
+                            activeColor: context.appColors.blue,
                             title: Text(
                               current!.chapters[index].title,
                               maxLines: 1,
@@ -245,7 +248,7 @@ class _ReaderCacheCleanupSheetState extends State<ReaderCacheCleanupSheet> {
                       child: Text(
                         _error!,
                         key: const Key('cache-clear-error'),
-                        style: const TextStyle(color: Color(0xFFB54444)),
+                        style: TextStyle(color: context.appColors.danger),
                       ),
                     ),
                 ],

@@ -19,6 +19,11 @@ class SelectablePageSurface extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       excludeFromSemantics: true,
       onTapUp: (details) {
+        // With the tools open, the exposed paper is one dismiss target.
+        if (chromeVisible) {
+          onTapZone(0);
+          return;
+        }
         final fraction = details.localPosition.dx / size.maxWidth;
         onTapZone(
           fraction < 1 / 3
@@ -34,7 +39,7 @@ class SelectablePageSurface extends StatelessWidget {
           Positioned.fill(
             child: Row(
               children: [
-                for (final zone in [-1, 0, 1])
+                for (final zone in chromeVisible ? const [0] : const [-1, 0, 1])
                   Expanded(
                     child: Semantics(
                       container: true,

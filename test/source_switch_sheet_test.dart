@@ -6,6 +6,7 @@ import 'package:read_pilot/application/app_controller.dart';
 import 'package:read_pilot/data/app_repository.dart';
 import 'package:read_pilot/domain/book.dart';
 import 'package:read_pilot/domain/book_source.dart';
+import 'package:read_pilot/domain/reader_settings.dart';
 import 'package:read_pilot/domain/source_switch_candidate.dart';
 import 'package:read_pilot/services/source_engine.dart';
 import 'package:read_pilot/ui/components/source_switch_sheet.dart';
@@ -276,19 +277,10 @@ void main() {
     },
   );
 
-  testWidgets('header is just the title row plus the filter field', (
-    tester,
-  ) async {
-    controller.candidates = [
-      _book('z-first', 'Zeta', '原作者'),
-      _book('a-second', 'Alpha', '原作者'),
-      _book('a-third', 'Alpha', '另一作者'),
-    ];
+  testWidgets('sort is on the right of the candidate heading', (tester) async {
     await openSheet(tester);
     await tester.pumpAndSettle();
 
-    // 书名/当前书源/当前章节/缓存提示四行说明块整块去掉：换源时看的是候选，
-    // 说明块只会把候选挤出这半屏。书名本身仍出现在候选行上。
     expect(find.text('当前书源：旧源'), findsNothing);
     expect(
       find.byKey(const Key('source-switch-current-chapter')),
@@ -296,23 +288,61 @@ void main() {
     );
     expect(find.byKey(const Key('source-switch-cache-status')), findsNothing);
 
-    // 候选计数与「相关度」都挪到「换源」这一行，搜索框单独一行压在下面。
     final title = tester.getRect(find.text('换源'));
     final count = tester.getRect(find.text('候选 3 · 2 个书源'));
     final sort = tester.getRect(find.byKey(const Key('source-switch-sort')));
     final filter = tester.getRect(
       find.byKey(const Key('source-switch-filter')),
     );
-    expect(count.center.dy, closeTo(title.center.dy, 12));
-    expect(sort.center.dy, closeTo(title.center.dy, 12));
+    expect(count.center.dy, closeTo(title.center.dy, 1));
     expect(filter.top, greaterThan(title.bottom));
     expect(filter.height, lessThan(56));
+    expect(sort.top, greaterThanOrEqualTo(filter.bottom));
 
-    // 头部瘦下来之后，初始面板中搜索框和第一张候选不重叠。
+    final heading = tester.getRect(find.text('候选书源'));
     final firstRow = tester.getRect(
       find.byKey(const Key('source-candidate-z-first')),
     );
-    expect(filter.bottom, lessThan(firstRow.top));
+    expect(sort.center.dy, closeTo(heading.center.dy, 1));
+    expect(sort.left, greaterThan(heading.right));
+    expect(sort.height, greaterThanOrEqualTo(kMinInteractiveDimension));
+    expect(sort.width, greaterThanOrEqualTo(kMinInteractiveDimension));
+    expect(sort.bottom, lessThanOrEqualTo(firstRow.top));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('narrow night sheet keeps enlarged sort control tappable', (
+    tester,
+  ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.runAsync(
+      () => controller.updateSettings(
+        controller.settings.copyWith(theme: ReaderTheme.dark),
+      ),
+    );
+    await openSheet(tester, size: const Size(320, 900));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final heading = tester.getRect(find.text('候选书源'));
+    final button = tester.getRect(find.byTooltip('排序'));
+    final sheet = tester.getRect(find.byType(SourceSwitchSheet));
+    expect(button.left, greaterThan(heading.right));
+    expect(button.center.dy, closeTo(heading.center.dy, 1));
+    expect(button.right, lessThanOrEqualTo(sheet.right));
+    expect(button.height, greaterThanOrEqualTo(kMinInteractiveDimension));
+    expect(
+      Theme.of(tester.element(find.text('候选书源'))).brightness,
+      Brightness.dark,
+    );
+
+    // Tap the padded edge, not the centre of the glyphs.
+    await tester.tapAt(button.topRight + const Offset(-2, 2));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<bool>, '书源名称'));
+    await tester.pumpAndSettle();
+    expect(find.text('书源名称'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -644,50 +674,73 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets(
-    'source-name sort is stable and word count restores configured order',
-    (tester) async {
-      await openSheet(tester, size: const Size(800, 2000));
-      await tester.pumpAndSettle();
-      final first = find.byKey(const Key('source-candidate-z-first'));
-      final second = find.byKey(const Key('source-candidate-a-second'));
-      final third = find.byKey(const Key('source-candidate-a-third'));
-      expect(
-        tester.getTopLeft(first).dy,
-        lessThan(tester.getTopLeft(second).dy),
-      );
+  for (final byWordCount in [true, false]) {
+    final defaultOrder = byWordCount ? '字数降序' : '相关度';
+    testWidgets(
+      'source-name sort restores $defaultOrder without searching again',
+      (tester) async {
+        await tester.runAsync(
+          () => controller.updateChangeSourceSettings(
+            controller.changeSourceSettings.copyWith(
+              sortByWordCount: byWordCount,
+            ),
+          ),
+        );
+        controller.pendingSearch = Future.value(
+          SourceCandidateSearchResult(
+            controller.candidates,
+            candidateInfoById: const {
+              'z-first': SourceCandidateInfo(),
+              'a-second': SourceCandidateInfo(wordCount: 0),
+              'a-third': SourceCandidateInfo(wordCount: 120),
+            },
+          ),
+        );
+        await openSheet(tester, size: const Size(800, 2000));
+        await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('source-switch-sort')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(CheckedPopupMenuItem<bool>, '书源名称'));
-      await tester.pumpAndSettle();
+        void expectOrder(List<String> expected) {
+          final tops = expected
+              .map(
+                (id) => tester
+                    .getTopLeft(find.byKey(Key('source-candidate-$id')))
+                    .dy,
+              )
+              .toList();
+          expect(tops[0], lessThan(tops[1]));
+          expect(tops[1], lessThan(tops[2]));
+        }
 
-      expect(
-        tester.getTopLeft(second).dy,
-        lessThan(tester.getTopLeft(third).dy),
-      );
-      expect(
-        tester.getTopLeft(third).dy,
-        lessThan(tester.getTopLeft(first).dy),
-      );
-      await tester.tap(find.byKey(const Key('source-switch-sort')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(CheckedPopupMenuItem<bool>, '字数降序'));
-      await tester.pumpAndSettle();
+        Future<void> selectOrder(String label) async {
+          await tester.tap(find.byTooltip('排序'));
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.widgetWithText(CheckedPopupMenuItem<bool>, label),
+          );
+          await tester.pumpAndSettle();
+        }
 
-      expect(
-        tester.getTopLeft(first).dy,
-        lessThan(tester.getTopLeft(second).dy),
-      );
-      expect(controller.candidates.map((book) => book.id), [
-        'z-first',
-        'a-second',
-        'a-third',
-      ]);
-      expect(controller.searches, 1);
-      expect(tester.takeException(), isNull);
-    },
-  );
+        final configured = byWordCount
+            ? ['a-third', 'a-second', 'z-first']
+            : ['z-first', 'a-second', 'a-third'];
+        expectOrder(configured);
+        expect(find.text('字数：暂未获取'), findsOneWidget);
+        expect(find.text('字数：0'), findsOneWidget);
+        await selectOrder('书源名称');
+        expectOrder(['a-second', 'a-third', 'z-first']);
+        await selectOrder(defaultOrder);
+        expectOrder(configured);
+        expect(find.text('候选 3 · 2 个书源'), findsOneWidget);
+        expect(controller.searches, 1);
+        expect(controller.candidates.map((book) => book.id), [
+          'z-first',
+          'a-second',
+          'a-third',
+        ]);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets(
     'search options persist the author filter and refresh the candidates',

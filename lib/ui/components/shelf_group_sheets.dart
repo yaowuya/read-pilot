@@ -83,7 +83,7 @@ class ShelfGroupManagerSheet extends StatelessWidget {
             await controller.renameShelfGroup(group.id, name);
           }
         } catch (error) {
-          if (context.mounted) showMessage(context, errorMessage(error));
+          if (context.mounted) showOperationError(context, errorMessage(error));
         }
       }
 
@@ -98,16 +98,16 @@ class ShelfGroupManagerSheet extends StatelessWidget {
         try {
           await controller.deleteShelfGroup(group.id);
         } catch (error) {
-          if (context.mounted) showMessage(context, errorMessage(error));
+          if (context.mounted) showOperationError(context, errorMessage(error));
         }
       }
 
       return _SheetBody(
         children: [
           _Heading('管理分组', closeKey: const Key('shelf-group-close')),
-          const Text(
+          Text(
             '按自己的方式整理书籍。删除分组不会删除书或阅读记录。',
-            style: TextStyle(color: AppColors.muted),
+            style: TextStyle(color: context.appColors.muted),
           ),
           for (final group in controller.shelfGroups)
             ListTile(
@@ -203,15 +203,21 @@ class _ShelfMoveSheetState extends State<ShelfMoveSheet> {
                 children: [
                   Text(
                     '已选择 ${widget.bookIds.length} 本书',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11,
-                      color: Color(0xff8494a9),
+                      color: context.appTone(
+                        const Color(0xFF8494A9),
+                        context.appColors.muted,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 7),
-                  const Text(
+                  Text(
                     '选择一个分组，完成后移动',
-                    style: TextStyle(fontSize: 9, color: AppColors.muted),
+                    style: TextStyle(
+                      fontSize: 9,
+                      color: context.appColors.muted,
+                    ),
                   ),
                 ],
               ),
@@ -301,7 +307,7 @@ class _ShelfMoveSheetState extends State<ShelfMoveSheet> {
       trailing: Icon(
         _choice == id ? DesignIcons.circleCheck : DesignIcons.circle,
         size: 20,
-        color: _choice == id ? AppColors.blue : AppColors.muted,
+        color: _choice == id ? context.appColors.blue : context.appColors.muted,
       ),
       onTap: () => setState(() => _choice = id),
     ),
@@ -336,7 +342,7 @@ class _ShelfBookPickerState extends State<ShelfBookPicker> {
         const _Heading('添加书籍'),
         Text(
           '选中的书会移入「${widget.group.name}」。',
-          style: const TextStyle(color: AppColors.muted),
+          style: TextStyle(color: context.appColors.muted),
         ),
         const SizedBox(height: 12),
         TextField(

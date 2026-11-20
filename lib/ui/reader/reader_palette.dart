@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
+import 'package:flutter/services.dart';
+
 import '../../domain/reader_settings.dart';
+import '../components/design.dart';
+import '../theme.dart';
 
 /// Fixed reader colors are local, curated, and never sourced from the device.
 final class ReaderPalette {
@@ -27,7 +31,7 @@ final class ReaderPalette {
   static const _paper = ReaderPalette._(
     label: '纸张',
     brightness: Brightness.light,
-    background: Color(0xFFF6F3EC),
+    background: Color(0xFFF4EFDC),
     ink: Color(0xFF37342F),
     muted: Color(0xFF858B96),
     errorBackground: Color(0xFFFFEDEA),
@@ -71,6 +75,15 @@ final class ReaderPalette {
     errorInk: Color(0xFF8B1C25),
   );
 
+  /// Display-only: system night never replaces the user's paper preference.
+  static ReaderPalette effective(
+    BuildContext context,
+    ReaderTheme preference,
+  ) => MediaQuery.platformBrightnessOf(context) == Brightness.dark
+      ? _dark
+      : of(preference);
+
+  /// The unmodified color of a named paper, including its settings swatch.
   static ReaderPalette of(ReaderTheme theme) => switch (theme) {
     ReaderTheme.paper => _paper,
     ReaderTheme.light => _light,
@@ -78,4 +91,38 @@ final class ReaderPalette {
     ReaderTheme.sage => _sage,
     ReaderTheme.mist => _mist,
   };
+}
+
+/// Keep native controls and system bars legible on the effective reading paper.
+class ReaderPaper extends StatelessWidget {
+  const ReaderPaper({super.key, required this.palette, required this.child});
+  final ReaderPalette palette;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final inherited = Theme.of(context);
+    final base = inherited.brightness == palette.brightness
+        ? inherited
+        : appTheme(palette.brightness);
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: appSystemBars(
+        palette.brightness,
+      ).copyWith(systemNavigationBarColor: palette.background),
+      child: Theme(
+        data: base.copyWith(
+          iconTheme: IconThemeData(color: palette.ink),
+          extensions: [
+            ...base.extensions.values.where((e) => e is! ChromeColors),
+            ChromeColors(
+              ink: palette.ink,
+              muted: palette.muted,
+              surface: palette.background,
+            ),
+          ],
+        ),
+        child: child,
+      ),
+    );
+  }
 }

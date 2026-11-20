@@ -14,6 +14,7 @@ import '../theme.dart';
 
 const _buildName = String.fromEnvironment('FLUTTER_BUILD_NAME');
 
+/// Local preferences and navigation to reading layout, sources and backups.
 class AppSettingsScreen extends StatefulWidget {
   const AppSettingsScreen({
     super.key,
@@ -39,7 +40,7 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
       await controller.updateSettings(value);
       if (mounted && message != null) showMessage(context, message);
     } catch (_) {
-      if (mounted) showMessage(context, '未能保存本机设置，请重试。');
+      if (mounted) showOperationError(context, '未能保存本机设置，请重试。');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -171,14 +172,14 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                 ),
               ],
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(0, 32, 0, 12),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(0, 32, 0, 12),
               child: Center(
                 child: Text(
                   '简单一点，读得久一点。',
                   style: TextStyle(
                     fontFamily: 'serif',
-                    color: AppColors.muted,
+                    color: context.appColors.muted,
                     fontSize: 13,
                   ),
                 ),
@@ -255,7 +256,10 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                   remote.isEmpty
                       ? '暂无书源书籍可缓存。导入的本地书籍无需下载。'
                       : '仅统计书源书籍的缓存；本地书籍无需下载。',
-                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: context.appColors.muted,
+                  ),
                 ),
                 for (final book in remote)
                   ListTile(

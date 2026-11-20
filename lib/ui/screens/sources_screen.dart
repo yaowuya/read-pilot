@@ -146,7 +146,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   _filtering
                       ? '${visible.length} / ${sources.length} 个'
                       : '${sources.length} 个',
-                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: context.appColors.muted,
+                  ),
                 ),
               ),
             if (sources.isEmpty)
@@ -175,14 +178,12 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   key: const Key('sources-help-what'),
                   icon: DesignIcons.circleHelp,
                   title: '什么是书源？',
-                  iconColor: const Color(0xFF747E8B),
                   onTap: _showHelp,
                 ),
                 ListRow(
                   key: const Key('sources-help-import'),
                   icon: DesignIcons.fileJson,
                   title: '从 JSON 文件导入',
-                  iconColor: const Color(0xFF747E8B),
                   onTap: _import,
                 ),
               ],
@@ -190,12 +191,15 @@ class _SourcesScreenState extends State<SourcesScreen> {
             const SizedBox(height: 20),
             _buildCatalogNote(),
             const SizedBox(height: 10),
-            const Text(
+            Text(
               '校验会向书源地址发起真实请求；失败只影响该来源，不会动到已有书架。',
               style: TextStyle(
                 fontSize: 10,
                 height: 1.8,
-                color: Color(0xFFA7ADB7),
+                color: context.appTone(
+                  const Color(0xFFA7ADB7),
+                  AppPalette.dark.muted,
+                ),
               ),
             ),
           ],
@@ -212,9 +216,11 @@ class _SourcesScreenState extends State<SourcesScreen> {
       key: const Key('sources-summary'),
       padding: const EdgeInsets.fromLTRB(19, 14, 12, 14),
       decoration: BoxDecoration(
-        color: const Color(0xFFFAFCFF),
+        color: context.appTone(const Color(0xFFFAFCFF), AppPalette.dark.panel),
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: const Color(0xFFE5EBF3)),
+        border: Border.all(
+          color: context.appTone(const Color(0xFFE5EBF3), AppPalette.dark.line),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -228,15 +234,24 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   children: [
                     Text(
                       '$enabled',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 26,
                         height: 1.1,
-                        color: Color(0xFF476F9D),
+                        color: context.appTone(
+                          const Color(0xFF476F9D),
+                          AppPalette.dark.blue,
+                        ),
                       ),
                     ),
-                    const Text(
+                    Text(
                       '个书源已启用',
-                      style: TextStyle(fontSize: 11, color: Color(0xFF9EAABA)),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: context.appTone(
+                          const Color(0xFF9EAABA),
+                          AppPalette.dark.muted,
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -245,8 +260,8 @@ class _SourcesScreenState extends State<SourcesScreen> {
                 key: const Key('sources-validate'),
                 onPressed: _validating || !canValidate ? null : _validateAll,
                 style: TextButton.styleFrom(
-                  foregroundColor: AppColors.blue,
-                  disabledForegroundColor: AppColors.muted,
+                  foregroundColor: context.appColors.blue,
+                  disabledForegroundColor: context.appColors.muted,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
                     vertical: 6,
@@ -269,10 +284,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
                 : enabled == 0
                 ? '已停用所有书源，书架与本地搜索不受影响。'
                 : '只保留常用来源，找书也可以很简单。',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11,
               height: 1.7,
-              color: Color(0xFF97A5B7),
+              color: context.appTone(
+                const Color(0xFF97A5B7),
+                AppPalette.dark.muted,
+              ),
             ),
           ),
         ],
@@ -299,10 +317,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
               key: const Key('source-search-clear'),
               tooltip: '清除搜索',
               onPressed: () => setState(_search.clear),
-              icon: const Icon(
+              icon: Icon(
                 DesignIcons.close,
                 size: 16,
-                color: AppColors.muted,
+                color: context.appColors.muted,
               ),
             ),
           ),
@@ -431,9 +449,9 @@ class _SourcesScreenState extends State<SourcesScreen> {
             TextButton(
               key: const Key('source-batch-delete'),
               onPressed: _selected.isEmpty ? null : _deleteSelected,
-              child: const Text(
+              child: Text(
                 '删除',
-                style: TextStyle(color: Color(0xFFB54444)),
+                style: TextStyle(color: context.appColors.danger),
               ),
             ),
           ],
@@ -447,10 +465,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
       children: [
         const Text('没有匹配的书源', style: TextStyle(fontWeight: FontWeight.w600)),
         const SizedBox(height: 8),
-        const Text(
+        Text(
           '换个关键词，或者把分组切回「全部」。',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 12, color: AppColors.muted),
+          style: TextStyle(fontSize: 12, color: context.appColors.muted),
         ),
         const SizedBox(height: 12),
         OutlinedButton(
@@ -468,24 +486,37 @@ class _SourcesScreenState extends State<SourcesScreen> {
     key: const Key('sources-notice'),
     padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
     decoration: BoxDecoration(
-      color: const Color(0xFFFBF7EF),
+      color: context.appTone(
+        const Color(0xFFFBF7EF),
+        AppPalette.dark.warning.withValues(alpha: .12),
+      ),
       borderRadius: BorderRadius.circular(8),
     ),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(top: 2),
-          child: Icon(DesignIcons.info, size: 15, color: Color(0xFFAC9874)),
+          child: Icon(
+            DesignIcons.info,
+            size: 15,
+            color: context.appTone(
+              const Color(0xFFAC9874),
+              AppPalette.dark.warning,
+            ),
+          ),
         ),
         const SizedBox(width: 8),
-        const Expanded(
+        Expanded(
           child: Text(
             '书源决定可以搜索到的内容。失效时，先校验或换个来源即可。',
             style: TextStyle(
               fontSize: 10,
               height: 1.8,
-              color: Color(0xFFAC9874),
+              color: context.appTone(
+                const Color(0xFFAC9874),
+                AppPalette.dark.warning,
+              ),
             ),
           ),
         ),
@@ -499,8 +530,14 @@ class _SourcesScreenState extends State<SourcesScreen> {
       key: const Key('sources-add'),
       onPressed: _import,
       style: TextButton.styleFrom(
-        backgroundColor: const Color(0xFFF2F5FA),
-        foregroundColor: const Color(0xFF54749D),
+        backgroundColor: context.appTone(
+          const Color(0xFFF2F5FA),
+          AppPalette.dark.softBlue,
+        ),
+        foregroundColor: context.appTone(
+          const Color(0xFF54749D),
+          AppPalette.dark.blue,
+        ),
         minimumSize: const Size.fromHeight(46),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -514,18 +551,28 @@ class _SourcesScreenState extends State<SourcesScreen> {
   Widget _buildCatalogNote() => Row(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const Padding(
+      Padding(
         padding: EdgeInsets.only(top: 1),
-        child: Icon(DesignIcons.bookOpen, size: 14, color: Color(0xFFA7ADB7)),
+        child: Icon(
+          DesignIcons.bookOpen,
+          size: 14,
+          color: context.appTone(
+            const Color(0xFFA7ADB7),
+            AppPalette.dark.muted,
+          ),
+        ),
       ),
       const SizedBox(width: 6),
       Expanded(
         child: Text(
           '阅读 · 公版书库：${widget.controller.catalog.length} 部经典节选，内置离线可用。',
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 10,
             height: 1.8,
-            color: Color(0xFFA7ADB7),
+            color: context.appTone(
+              const Color(0xFFA7ADB7),
+              AppPalette.dark.muted,
+            ),
           ),
         ),
       ),
@@ -557,8 +604,15 @@ class _SourcesScreenState extends State<SourcesScreen> {
         constraints: const BoxConstraints(minHeight: 78),
         padding: EdgeInsets.symmetric(vertical: compact ? 12 : 19),
         decoration: BoxDecoration(
-          color: selected ? AppColors.softBlue : null,
-          border: const Border(bottom: BorderSide(color: Color(0xFFEDF0F5))),
+          color: selected ? context.appColors.softBlue : null,
+          border: Border(
+            bottom: BorderSide(
+              color: context.appTone(
+                const Color(0xFFEDF0F5),
+                AppPalette.dark.line,
+              ),
+            ),
+          ),
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -572,7 +626,9 @@ class _SourcesScreenState extends State<SourcesScreen> {
                     child: Icon(
                       selected ? DesignIcons.circleCheck : DesignIcons.circle,
                       size: 20,
-                      color: selected ? AppColors.blue : AppColors.muted,
+                      color: selected
+                          ? context.appColors.blue
+                          : context.appColors.muted,
                     ),
                   ),
                 Container(
@@ -580,13 +636,19 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   height: 39,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF2F5FA),
+                    color: context.appTone(
+                      const Color(0xFFF2F5FA),
+                      AppPalette.dark.softBlue,
+                    ),
                     borderRadius: BorderRadius.circular(9),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     DesignIcons.globe,
                     size: 19,
-                    color: Color(0xFF8CA1BD),
+                    color: context.appTone(
+                      const Color(0xFF8CA1BD),
+                      AppPalette.dark.blue,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -602,11 +664,11 @@ class _SourcesScreenState extends State<SourcesScreen> {
                               key: Key('source-name-${source.id}'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 15,
                                 height: 1.3,
                                 fontWeight: FontWeight.w500,
-                                color: AppColors.ink,
+                                color: context.appColors.ink,
                               ),
                             ),
                           ),
@@ -618,7 +680,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
                                     ? DesignIcons.chevronUp
                                     : DesignIcons.chevronDown,
                                 size: 13,
-                                color: AppColors.muted,
+                                color: context.appColors.muted,
                                 semanticLabel: expanded ? '收起详情' : '展开详情',
                               ),
                             ),
@@ -641,10 +703,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
                               _statusLine(source),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 10,
                                 height: 1.5,
-                                color: Color(0xFF939DAA),
+                                color: context.appTone(
+                                  const Color(0xFF939DAA),
+                                  AppPalette.dark.muted,
+                                ),
                               ),
                             ),
                           ),
@@ -691,9 +756,12 @@ class _SourcesScreenState extends State<SourcesScreen> {
                       source.id,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 10,
-                        color: Color(0xFFA7B0BE),
+                        color: context.appTone(
+                          const Color(0xFFA7B0BE),
+                          AppPalette.dark.muted,
+                        ),
                       ),
                     ),
                     if (source.groups.any(
@@ -719,10 +787,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
                         source.comment,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11,
                           height: 1.6,
-                          color: Color(0xFFA7B0BE),
+                          color: context.appTone(
+                            const Color(0xFFA7B0BE),
+                            AppPalette.dark.muted,
+                          ),
                         ),
                       ),
                     ],
@@ -743,10 +814,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
                         PopupMenuButton<String>(
                           key: Key('source-menu-${source.id}'),
                           tooltip: '${source.name}的更多操作',
-                          icon: const Icon(
+                          icon: Icon(
                             DesignIcons.ellipsis,
                             size: 20,
-                            color: AppColors.muted,
+                            color: context.appColors.muted,
                           ),
                           onSelected: (value) => _onMenu(source, value),
                           itemBuilder: (context) => [
@@ -769,11 +840,15 @@ class _SourcesScreenState extends State<SourcesScreen> {
                               value: 'copy',
                               child: Text('复制 JSON'),
                             ),
-                            const PopupMenuItem(
+                            PopupMenuItem(
                               value: 'delete',
-                              child: Text(
-                                '删除',
-                                style: TextStyle(color: Color(0xFFB54444)),
+                              child: Builder(
+                                builder: (context) => Text(
+                                  '删除',
+                                  style: TextStyle(
+                                    color: context.appColors.danger,
+                                  ),
+                                ),
                               ),
                             ),
                           ],
@@ -791,9 +866,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
 
   /// 状态点沿用设计稿的三种语义色：正常 / 需注意 / 已停用。
   Color _statusDotColor(BookSource source) {
-    if (source.invalidGroups.isNotEmpty) return const Color(0xFFC7AA70);
-    if (!source.enabled) return const Color(0xFFA6AFBD);
-    return const Color(0xFF74AA92);
+    if (source.invalidGroups.isNotEmpty) {
+      return context.appTone(const Color(0xFFC7AA70), AppPalette.dark.warning);
+    }
+    if (!source.enabled) {
+      return context.appTone(const Color(0xFFA6AFBD), AppPalette.dark.muted);
+    }
+    return context.appTone(const Color(0xFF74AA92), AppPalette.dark.positive);
   }
 
   // ---------------------------------------------------------- 校验与说明
@@ -804,7 +883,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
         if (source.enabled) source,
     ];
     if (targets.isEmpty) {
-      showMessage(context, '没有可校验的书源。');
+      showOperationError(context, '没有可校验的书源。');
       return;
     }
     setState(() => _validating = true);
@@ -821,10 +900,11 @@ class _SourcesScreenState extends State<SourcesScreen> {
     if (!mounted) return;
     setState(() => _validating = false);
     final usable = targets.length - failed;
-    showMessage(
-      context,
-      failed == 0 ? '校验完成，$usable 个书源都可用。' : '校验完成：$usable 个可用，$failed 个需要处理。',
-    );
+    if (failed == 0) {
+      showMessage(context, '校验完成，$usable 个书源都可用。');
+    } else {
+      showOperationError(context, '校验完成：$usable 个可用，$failed 个需要处理。');
+    }
   }
 
   void _showHelp() => showDialog<void>(
@@ -882,7 +962,6 @@ class _SourcesScreenState extends State<SourcesScreen> {
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
       constraints: const BoxConstraints(maxWidth: 600),
       builder: (context) => SafeArea(
         top: false,
@@ -911,7 +990,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
                       title: const Text('全部'),
                       trailing: Text(
                         '${sources.length}',
-                        style: const TextStyle(color: AppColors.muted),
+                        style: TextStyle(color: context.appColors.muted),
                       ),
                       selected: _group == null,
                       onTap: () => Navigator.pop(context, ''),
@@ -922,7 +1001,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
                         title: Text(group),
                         trailing: Text(
                           '${sources.where((source) => source.groups.contains(group)).length}',
-                          style: const TextStyle(color: AppColors.muted),
+                          style: TextStyle(color: context.appColors.muted),
                         ),
                         selected: _group == group,
                         onTap: () => Navigator.pop(context, group),
@@ -945,7 +1024,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     try {
       await widget.controller.setSourceEnabled(source, enabled);
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _pending.remove(source.id));
     }
@@ -960,7 +1039,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
       try {
         await widget.controller.setSourceEnabled(source, enabled);
       } catch (error) {
-        if (mounted) showMessage(context, errorMessage(error));
+        if (mounted) showOperationError(context, errorMessage(error));
         break;
       }
     }
@@ -988,7 +1067,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
       });
       showMessage(context, '已移除 ${ids.length} 个书源。');
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     }
   }
 
@@ -1010,13 +1089,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
       count = sources.length;
     }
     if (count == 0) {
-      showMessage(context, '没有可导出的书源。');
+      showOperationError(context, '没有可导出的书源。');
       return;
     }
     try {
       await Clipboard.setData(ClipboardData(text: text));
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
       return;
     }
     if (mounted) {
@@ -1043,7 +1122,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     try {
       await widget.controller.moveSourceToTop(source.id);
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     }
   }
 
@@ -1061,7 +1140,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
             : '“${source.name}”已开启发现。',
       );
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     }
   }
 
@@ -1070,7 +1149,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     try {
       await Clipboard.setData(ClipboardData(text: json));
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
       return;
     }
     if (mounted) showMessage(context, '书源 JSON 已复制。');
@@ -1087,7 +1166,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     try {
       await widget.controller.deleteSources([source.id]);
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     }
   }
 
@@ -1160,12 +1239,12 @@ class _GroupTag extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
     decoration: BoxDecoration(
-      color: AppColors.softBlue,
+      color: context.appColors.softBlue,
       borderRadius: BorderRadius.circular(6),
     ),
     child: Text(
       label,
-      style: const TextStyle(fontSize: 11, color: AppColors.blue),
+      style: TextStyle(fontSize: 11, color: context.appColors.blue),
     ),
   );
 }

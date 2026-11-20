@@ -60,43 +60,48 @@ class _StartupErrorState extends State<_StartupError> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
+    themeMode: ThemeMode.system,
     theme: appTheme(),
-    builder: (context, _) => Scaffold(
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const BrandMark(size: 48),
-              const SizedBox(height: 24),
-              const Text(
-                '阅读',
-                style: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 4,
+    darkTheme: appTheme(Brightness.dark),
+    builder: (context, _) => AnnotatedRegion<SystemUiOverlayStyle>(
+      value: appSystemBars(Theme.of(context).brightness),
+      child: Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const BrandMark(size: 48),
+                const SizedBox(height: 24),
+                const Text(
+                  '阅读',
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 4,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 20),
-              const Text(
-                '暂时无法打开本地书库。请检查存储空间，\n或确认浏览器允许此站点存储数据。',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: AppColors.muted, height: 1.8),
-              ),
-              const SizedBox(height: 20),
-              FilledButton(
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        FocusScope.of(context).unfocus();
-                        setState(() => _busy = true);
-                        await widget.onRetry();
-                        if (mounted) setState(() => _busy = false);
-                      },
-                child: Text(_busy ? '正在重试…' : '重试'),
-              ),
-            ],
+                const SizedBox(height: 20),
+                Text(
+                  '暂时无法打开本地书库。请检查存储空间，\n或确认浏览器允许此站点存储数据。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: context.appColors.muted, height: 1.8),
+                ),
+                const SizedBox(height: 20),
+                FilledButton(
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          FocusScope.of(context).unfocus();
+                          setState(() => _busy = true);
+                          await widget.onRetry();
+                          if (mounted) setState(() => _busy = false);
+                        },
+                  child: Text(_busy ? '正在重试…' : '重试'),
+                ),
+              ],
+            ),
           ),
         ),
       ),

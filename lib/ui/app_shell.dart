@@ -47,8 +47,13 @@ class _AppShellState extends State<AppShell> {
 
   void _select(int index) => setState(() => _selected = index);
 
-  Future<void> _open(Book book, {ReadingPosition? position}) async {
+  Future<void> _open(
+    Book book, {
+    ReadingPosition? position,
+    BuildContext? origin,
+  }) async {
     if (_opening) return;
+    final page = origin ?? context;
     _opening = true;
     try {
       final added = await widget.controller.addBook(book);
@@ -67,7 +72,9 @@ class _AppShellState extends State<AppShell> {
         ),
       );
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (page.mounted) {
+        showOperationError(page, errorMessage(error), title: '打开书籍失败');
+      }
     } finally {
       _opening = false;
     }
@@ -123,9 +130,6 @@ class _AppShellState extends State<AppShell> {
         showMessage(context, message);
       }
       return true;
-    } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
-      return false;
     } finally {
       _importing = false;
     }
@@ -164,42 +168,48 @@ class _AppShellState extends State<AppShell> {
   );
 
   void _notes([String? bookId]) => _push(
-    NotesScreen(
-      bookId: bookId,
-      controller: widget.controller,
-      onOpen: (note) {
-        final book = widget.controller.book(note.bookId);
-        if (book == null) return;
-        _open(
-          book,
-          position: ReadingPosition(
-            chapterIndex: note.chapterIndex,
-            paragraphIndex: note.paragraphIndex,
-          ),
-        );
-      },
+    Builder(
+      builder: (page) => NotesScreen(
+        bookId: bookId,
+        controller: widget.controller,
+        onOpen: (note) {
+          final book = widget.controller.book(note.bookId);
+          if (book == null) return;
+          _open(
+            book,
+            origin: page,
+            position: ReadingPosition(
+              chapterIndex: note.chapterIndex,
+              paragraphIndex: note.paragraphIndex,
+            ),
+          );
+        },
+      ),
     ),
   );
 
   void _history() => _push(
-    ReadingHistoryScreen(
-      controller: widget.controller,
-      onResume: _open,
-      onOpen: (activity) {
-        final book = widget.controller.book(activity.bookId);
-        if (book == null ||
-            book.sourceId != activity.sourceId ||
-            activity.chapterIndex < 0 ||
-            activity.chapterIndex >= book.chapters.length ||
-            book.chapters[activity.chapterIndex].id != activity.chapterId) {
-          showMessage(context, '书籍来源或章节已变化，无法打开这条阅读足迹。');
-          return;
-        }
-        _open(
-          book,
-          position: ReadingPosition(chapterIndex: activity.chapterIndex),
-        );
-      },
+    Builder(
+      builder: (page) => ReadingHistoryScreen(
+        controller: widget.controller,
+        onResume: (book) => _open(book, origin: page),
+        onOpen: (activity) {
+          final book = widget.controller.book(activity.bookId);
+          if (book == null ||
+              book.sourceId != activity.sourceId ||
+              activity.chapterIndex < 0 ||
+              activity.chapterIndex >= book.chapters.length ||
+              book.chapters[activity.chapterIndex].id != activity.chapterId) {
+            showOperationError(page, '书籍来源或章节已变化，无法打开这条阅读足迹。');
+            return;
+          }
+          _open(
+            book,
+            origin: page,
+            position: ReadingPosition(chapterIndex: activity.chapterIndex),
+          );
+        },
+      ),
     ),
   );
 
@@ -261,7 +271,7 @@ class _AppShellState extends State<AppShell> {
                           SizedBox(
                             width: 224,
                             child: ColoredBox(
-                              color: Colors.white,
+                              color: context.appColors.surface,
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 22,
@@ -287,7 +297,7 @@ class _AppShellState extends State<AppShell> {
                                         ],
                                       ),
                                     ),
-                                    const Padding(
+                                    Padding(
                                       padding: EdgeInsets.only(
                                         left: 12,
                                         top: 14,
@@ -296,7 +306,7 @@ class _AppShellState extends State<AppShell> {
                                         '让阅读，自由发生',
                                         style: TextStyle(
                                           fontSize: 12,
-                                          color: AppColors.muted,
+                                          color: context.appColors.muted,
                                         ),
                                       ),
                                     ),
@@ -312,7 +322,10 @@ class _AppShellState extends State<AppShell> {
                                         ),
                                         child: Material(
                                           color: _selected == index
-                                              ? const Color(0xFFEEF0F3)
+                                              ? context.appTone(
+                                                  const Color(0xFFEEF0F3),
+                                                  context.appColors.panel,
+                                                )
                                               : Colors.transparent,
                                           borderRadius: BorderRadius.circular(
                                             10,
@@ -335,8 +348,10 @@ class _AppShellState extends State<AppShell> {
                                                     _icons[index],
                                                     size: 21,
                                                     color: _selected == index
-                                                        ? AppColors.ink
-                                                        : AppColors.muted,
+                                                        ? context.appColors.ink
+                                                        : context
+                                                              .appColors
+                                                              .muted,
                                                   ),
                                                   const SizedBox(width: 16),
                                                   Text(
@@ -348,8 +363,12 @@ class _AppShellState extends State<AppShell> {
                                                           ? FontWeight.w600
                                                           : FontWeight.w400,
                                                       color: _selected == index
-                                                          ? AppColors.ink
-                                                          : AppColors.muted,
+                                                          ? context
+                                                                .appColors
+                                                                .ink
+                                                          : context
+                                                                .appColors
+                                                                .muted,
                                                     ),
                                                   ),
                                                 ],
@@ -366,7 +385,7 @@ class _AppShellState extends State<AppShell> {
                                         key: const Key('nav-sources'),
                                         borderRadius: BorderRadius.circular(10),
                                         onTap: _sources,
-                                        child: const Padding(
+                                        child: Padding(
                                           padding: EdgeInsets.symmetric(
                                             horizontal: 18,
                                             vertical: 15,
@@ -376,14 +395,15 @@ class _AppShellState extends State<AppShell> {
                                               Icon(
                                                 Icons.language_outlined,
                                                 size: 21,
-                                                color: AppColors.muted,
+                                                color: context.appColors.muted,
                                               ),
                                               SizedBox(width: 16),
                                               Text(
                                                 '书源管理',
                                                 style: TextStyle(
                                                   fontSize: 15,
-                                                  color: AppColors.muted,
+                                                  color:
+                                                      context.appColors.muted,
                                                 ),
                                               ),
                                             ],
@@ -411,17 +431,18 @@ class _AppShellState extends State<AppShell> {
                                           const SizedBox(height: 26),
                                           Row(
                                             children: [
-                                              const Icon(
+                                              Icon(
                                                 Icons.shield_outlined,
                                                 size: 16,
-                                                color: AppColors.muted,
+                                                color: context.appColors.muted,
                                               ),
                                               const SizedBox(width: 8),
                                               Text(
                                                 '本地阅读 · ${widget.controller.books.length} 本书',
-                                                style: const TextStyle(
+                                                style: TextStyle(
                                                   fontSize: 11,
-                                                  color: AppColors.muted,
+                                                  color:
+                                                      context.appColors.muted,
                                                 ),
                                               ),
                                             ],
@@ -464,9 +485,9 @@ class _TabBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    decoration: const BoxDecoration(
-      color: Colors.white,
-      border: Border(top: BorderSide(color: AppColors.line)),
+    decoration: BoxDecoration(
+      color: context.appColors.surface,
+      border: Border(top: BorderSide(color: context.appColors.line)),
     ),
     child: SafeArea(
       top: false,
@@ -492,8 +513,14 @@ class _TabBar extends StatelessWidget {
                           _AppShellState._icons[index],
                           size: 23,
                           color: selected == index
-                              ? const Color(0xFF202833)
-                              : const Color(0xFF999FA9),
+                              ? context.appTone(
+                                  const Color(0xFF202833),
+                                  context.appColors.ink,
+                                )
+                              : context.appTone(
+                                  const Color(0xFF999FA9),
+                                  context.appColors.muted,
+                                ),
                         ),
                         const SizedBox(height: 4),
                         Text(
@@ -505,8 +532,14 @@ class _TabBar extends StatelessWidget {
                                 ? FontWeight.w600
                                 : FontWeight.w400,
                             color: selected == index
-                                ? const Color(0xFF202833)
-                                : const Color(0xFF999FA9),
+                                ? context.appTone(
+                                    const Color(0xFF202833),
+                                    context.appColors.ink,
+                                  )
+                                : context.appTone(
+                                    const Color(0xFF999FA9),
+                                    context.appColors.muted,
+                                  ),
                           ),
                         ),
                         const SizedBox(height: 3),
@@ -515,7 +548,7 @@ class _TabBar extends StatelessWidget {
                           height: 4,
                           decoration: BoxDecoration(
                             color: selected == index
-                                ? AppColors.blue
+                                ? context.appColors.blue
                                 : Colors.transparent,
                             shape: BoxShape.circle,
                           ),

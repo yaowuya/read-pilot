@@ -29,7 +29,17 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
   Set<String> _selectedSourceIds = {};
   Set<String> _duplicates = {};
   String? _fileLabel;
-  String? _error;
+  String? _cancellation;
+
+  void _reportImportFailure(Object error) {
+    if (error is SourceImportException &&
+        error.kind == SourceImportErrorKind.cancelled) {
+      setState(() => _cancellation = error.message);
+    } else {
+      showOperationError(context, errorMessage(error), title: '导入书源失败');
+    }
+  }
+
   bool _busy = false;
   bool _committing = false;
   Completer<void>? _abort;
@@ -46,7 +56,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
     if (_busy) return;
     setState(() {
       _mode = mode;
-      _error = null;
+      _cancellation = null;
     });
   }
 
@@ -70,10 +80,10 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
       _text.text = utf8.decode(file.bytes!);
       setState(() {
         _fileLabel = file.name;
-        _error = null;
+        _cancellation = null;
       });
     } catch (error) {
-      if (mounted) setState(() => _error = errorMessage(error));
+      if (mounted) _reportImportFailure(error);
     }
   }
 
@@ -92,7 +102,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
     try {
       input = _input();
     } on FormatException {
-      setState(() => _error = '请输入完整的 HTTP(S) 书源 JSON 地址。');
+      showOperationError(context, '请输入完整的 HTTP(S) 书源 JSON 地址。');
       return;
     }
 
@@ -100,7 +110,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
     setState(() {
       _busy = true;
       _abort = abort;
-      _error = null;
+      _cancellation = null;
     });
     try {
       final preview = await widget.controller.prepareSourceImport(
@@ -127,8 +137,8 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
       });
     } catch (error) {
       if (mounted) {
+        _reportImportFailure(error);
         setState(() {
-          _error = errorMessage(error);
           _busy = false;
           _committing = false;
           _abort = null;
@@ -143,7 +153,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
     setState(() {
       _busy = true;
       _committing = true;
-      _error = null;
+      _cancellation = null;
     });
     try {
       final result = await widget.controller.commitSourceImport(
@@ -159,8 +169,8 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
       Navigator.pop(context, result);
     } catch (error) {
       if (mounted) {
+        _reportImportFailure(error);
         setState(() {
-          _error = errorMessage(error);
           _busy = false;
           _committing = false;
         });
@@ -178,7 +188,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
     setState(() {
       _preview = null;
       _selectedSourceIds = {};
-      _error = null;
+      _cancellation = null;
     });
   }
 
@@ -226,9 +236,13 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
       children: [
         Text('导入书源', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 6),
-        const Text(
+        Text(
           '选择自己的 JSON 来源，先预览，再决定是否导入。',
-          style: TextStyle(fontSize: 12, height: 1.6, color: AppColors.muted),
+          style: TextStyle(
+            fontSize: 12,
+            height: 1.6,
+            color: context.appColors.muted,
+          ),
         ),
         const SizedBox(height: 12),
         Wrap(
@@ -279,7 +293,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
             const SizedBox(height: 8),
             Text(
               '最大 ${SourceImporter.maxBytesLabel}，仅限 JSON。',
-              style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              style: TextStyle(fontSize: 12, color: context.appColors.muted),
             ),
           ],
           const SizedBox(height: 8),
@@ -296,7 +310,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
             ),
           ),
         ],
-        if (_error != null) _errorText(),
+        if (_cancellation != null) _cancellationText(),
         const SizedBox(height: 18),
         if (_busy)
           Row(
@@ -351,9 +365,9 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
                   ),
                   Text(
                     '${_selectedSourceIds.length}/${preview.sources.length}',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12,
-                      color: AppColors.muted,
+                      color: context.appColors.muted,
                     ),
                   ),
                 ],
@@ -371,27 +385,38 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
                             children: [
                               _previewCount(
                                 '新增 ${preview.sources.length - _duplicates.length}',
-                                AppColors.blue,
-                                AppColors.softBlue,
+                                context.appColors.blue,
+                                context.appColors.softBlue,
                               ),
                               _previewCount(
                                 '重复 ${_duplicates.length}',
-                                const Color(0xFF80683E),
-                                const Color(0xFFF9F4E9),
+                                context.appTone(
+                                  const Color(0xFF80683E),
+                                  AppPalette.dark.warning,
+                                ),
+                                context.appTone(
+                                  const Color(0xFFF9F4E9),
+                                  AppPalette.dark.warning.withValues(
+                                    alpha: .12,
+                                  ),
+                                ),
                               ),
                               _previewCount(
                                 '跳过 ${preview.skippedCount}',
-                                AppColors.muted,
-                                const Color(0xFFF4F5F7),
+                                context.appColors.muted,
+                                context.appTone(
+                                  const Color(0xFFF4F5F7),
+                                  AppPalette.dark.panel,
+                                ),
                               ),
                             ],
                           ),
                           const SizedBox(height: 9),
-                          const Text(
+                          Text(
                             '按书源地址比对。默认保留已有书源，勾选重复项才会更新规则。',
                             style: TextStyle(
                               fontSize: 12,
-                              color: AppColors.muted,
+                              color: context.appColors.muted,
                               height: 1.7,
                             ),
                           ),
@@ -446,7 +471,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
                   ],
                 ),
               ),
-              if (_error != null) _errorText(),
+              if (_cancellation != null) _cancellationText(),
               const SizedBox(height: 12),
               if (_busy)
                 Row(
@@ -504,9 +529,9 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: AppColors.softBlue,
+        color: context.appColors.softBlue,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppColors.line),
+        border: Border.all(color: context.appColors.line),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -514,7 +539,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
           Text(
             '跳过 ${preview.skippedCount} 个无法解析的书源，'
             '其余 ${preview.sources.length} 个可导入。',
-            style: const TextStyle(color: AppColors.ink, height: 1.6),
+            style: TextStyle(color: context.appColors.ink, height: 1.6),
           ),
           for (final group in shown)
             Padding(
@@ -523,7 +548,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
                 '· ${group.reason}（${group.count} 个）',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: AppColors.muted, height: 1.5),
+                style: TextStyle(color: context.appColors.muted, height: 1.5),
               ),
             ),
           if (hidden.isNotEmpty)
@@ -532,7 +557,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
               child: Text(
                 '· 另有 ${hidden.length} 类原因，共 '
                 '${hidden.fold(0, (sum, group) => sum + group.count)} 个。',
-                style: const TextStyle(color: AppColors.muted, height: 1.5),
+                style: TextStyle(color: context.appColors.muted, height: 1.5),
               ),
             ),
         ],
@@ -540,12 +565,8 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
     );
   }
 
-  Widget _errorText() => Padding(
+  Widget _cancellationText() => Padding(
     padding: const EdgeInsets.only(top: 14),
-    child: Text(
-      _error!,
-      key: const Key('source-error'),
-      style: const TextStyle(color: Color(0xFFB54444), height: 1.6),
-    ),
+    child: Semantics(liveRegion: true, child: Text(_cancellation!)),
   );
 }

@@ -206,7 +206,7 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
         _toast('回答已保存到读书笔记');
       }
     } catch (error) {
-      if (mounted) _toast(errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -238,7 +238,7 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
   Widget build(BuildContext context) => Padding(
     padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
     child: Material(
-      color: Colors.white,
+      color: context.appColors.surface,
       borderRadius: const BorderRadius.vertical(
         top: Radius.circular(AppRadii.sheet),
       ),
@@ -256,7 +256,10 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
                   width: 33,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFDFE3E9),
+                    color: context.appTone(
+                      const Color(0xFFDFE3E9),
+                      context.appColors.line,
+                    ),
                     borderRadius: BorderRadius.circular(4),
                   ),
                 ),
@@ -278,11 +281,17 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
               const SizedBox(height: 18),
               _inputBar(),
               const SizedBox(height: 10),
-              const Center(
+              Center(
                 child: Text(
                   '本地回顾 · 不连接模型',
                   key: Key('assistant-disclaimer'),
-                  style: TextStyle(fontSize: 9, color: Color(0xFFB0B7C2)),
+                  style: TextStyle(
+                    fontSize: 9,
+                    color: context.appTone(
+                      const Color(0xFFB0B7C2),
+                      context.appColors.muted,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -298,17 +307,20 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
         width: 33,
         height: 33,
         decoration: BoxDecoration(
-          color: AppColors.softBlue,
+          color: context.appColors.softBlue,
           borderRadius: BorderRadius.circular(10),
         ),
-        child: const Icon(
+        child: Icon(
           DesignIcons.sparkles,
           size: 18,
-          color: Color(0xFF5789CB),
+          color: context.appTone(
+            const Color(0xFF5789CB),
+            context.appColors.blue,
+          ),
         ),
       ),
       const SizedBox(width: 10),
-      const Expanded(
+      Expanded(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -319,7 +331,13 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
             SizedBox(height: 3),
             Text(
               '陪你读懂，也陪你想一想',
-              style: TextStyle(fontSize: 10, color: Color(0xFFA4ADBA)),
+              style: TextStyle(
+                fontSize: 10,
+                color: context.appTone(
+                  const Color(0xFFA4ADBA),
+                  context.appColors.muted,
+                ),
+              ),
             ),
           ],
         ),
@@ -328,7 +346,10 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
         key: const Key('assistant-close'),
         tooltip: '关闭阅读助手',
         iconSize: 18,
-        color: const Color(0xFF8E96A3),
+        color: context.appTone(
+          const Color(0xFF8E96A3),
+          context.appColors.muted,
+        ),
         onPressed: () => Navigator.of(context).maybePop(),
         icon: const Icon(DesignIcons.close),
       ),
@@ -339,17 +360,30 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
     key: const Key('assistant-context'),
     padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
     decoration: BoxDecoration(
-      color: const Color(0xFFF4F7FB),
+      color: context.appTone(const Color(0xFFF4F7FB), context.appColors.panel),
       borderRadius: BorderRadius.circular(6),
     ),
     child: Row(
       children: [
-        const Icon(DesignIcons.shieldCheck, size: 13, color: Color(0xFF8492A7)),
+        Icon(
+          DesignIcons.shieldCheck,
+          size: 13,
+          color: context.appTone(
+            const Color(0xFF8492A7),
+            context.appColors.muted,
+          ),
+        ),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
             '基于当前段落与已读章节 · 不涉及后文',
-            style: const TextStyle(fontSize: 10, color: Color(0xFF8492A7)),
+            style: TextStyle(
+              fontSize: 10,
+              color: context.appTone(
+                const Color(0xFF8492A7),
+                context.appColors.muted,
+              ),
+            ),
           ),
         ),
       ],
@@ -363,8 +397,11 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
       margin: const EdgeInsets.only(top: 14),
       padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
       constraints: const BoxConstraints(maxWidth: 300),
-      decoration: const BoxDecoration(
-        color: Color(0xFFEDF3FC),
+      decoration: BoxDecoration(
+        color: context.appTone(
+          const Color(0xFFEDF3FC),
+          context.appColors.softBlue,
+        ),
         borderRadius: BorderRadius.only(
           topLeft: Radius.circular(13),
           topRight: Radius.circular(13),
@@ -374,7 +411,13 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
       ),
       child: Text(
         _question,
-        style: const TextStyle(fontSize: 12, color: Color(0xFF687B95)),
+        style: TextStyle(
+          fontSize: 12,
+          color: context.appTone(
+            const Color(0xFF687B95),
+            context.appColors.ink,
+          ),
+        ),
       ),
     ),
   );
@@ -388,10 +431,13 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
           padding: const EdgeInsets.only(bottom: 10),
           child: Text(
             line,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 13,
               height: 1.95,
-              color: Color(0xFF5D6878),
+              color: context.appTone(
+                const Color(0xFF5D6878),
+                context.appColors.ink,
+              ),
             ),
           ),
         ),
@@ -406,7 +452,7 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
           ? null
           : () {
               if (widget.checkReference?.call() == false) {
-                _toast('原文或书源已变化，无法定位。');
+                showOperationError(context, '原文或书源已变化，无法定位。');
                 return;
               }
               Navigator.of(context).maybePop();
@@ -416,16 +462,22 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
         decoration: BoxDecoration(
-          color: const Color(0xFFF4F6F9),
+          color: context.appTone(
+            const Color(0xFFF4F6F9),
+            context.appColors.panel,
+          ),
           borderRadius: BorderRadius.circular(4),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
+            Icon(
               DesignIcons.bookOpen,
               size: 12,
-              color: Color(0xFF7D8DA2),
+              color: context.appTone(
+                const Color(0xFF7D8DA2),
+                context.appColors.muted,
+              ),
             ),
             const SizedBox(width: 4),
             ConstrainedBox(
@@ -435,14 +487,23 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
                     '${widget.book.title} · ${widget.chapterTitle}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10, color: Color(0xFF7D8DA2)),
+                style: TextStyle(
+                  fontSize: 10,
+                  color: context.appTone(
+                    const Color(0xFF7D8DA2),
+                    context.appColors.muted,
+                  ),
+                ),
               ),
             ),
             const SizedBox(width: 4),
-            const Icon(
+            Icon(
               DesignIcons.arrowUpRight,
               size: 12,
-              color: Color(0xFF7D8DA2),
+              color: context.appTone(
+                const Color(0xFF7D8DA2),
+                context.appColors.muted,
+              ),
             ),
           ],
         ),
@@ -458,7 +519,10 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
         iconSize: 16,
         constraints: const BoxConstraints.tightFor(width: 33, height: 33),
         padding: const EdgeInsets.all(7),
-        color: const Color(0xFFA3ABB8),
+        color: context.appTone(
+          const Color(0xFFA3ABB8),
+          context.appColors.muted,
+        ),
         onPressed: _copyAnswer,
         icon: const Icon(DesignIcons.copy),
       ),
@@ -468,7 +532,10 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
         iconSize: 16,
         constraints: const BoxConstraints.tightFor(width: 33, height: 33),
         padding: const EdgeInsets.all(7),
-        color: const Color(0xFFA3ABB8),
+        color: context.appTone(
+          const Color(0xFFA3ABB8),
+          context.appColors.muted,
+        ),
         onPressed:
             widget.onSaveAnswer == null ||
                 _saving ||
@@ -486,7 +553,13 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
           key: const Key('assistant-note-count'),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 9.5, color: Color(0xFFA3ABB8)),
+          style: TextStyle(
+            fontSize: 9.5,
+            color: context.appTone(
+              const Color(0xFFA3ABB8),
+              context.appColors.muted,
+            ),
+          ),
         ),
       ),
     ],
@@ -512,12 +585,23 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       decoration: BoxDecoration(
-        border: Border.all(color: const Color(0xFFE4E9F1)),
+        border: Border.all(
+          color: context.appTone(
+            const Color(0xFFE4E9F1),
+            context.appColors.line,
+          ),
+        ),
         borderRadius: BorderRadius.circular(6),
       ),
       child: Text(
         label,
-        style: const TextStyle(fontSize: 10, color: Color(0xFF8391A5)),
+        style: TextStyle(
+          fontSize: 10,
+          color: context.appTone(
+            const Color(0xFF8391A5),
+            context.appColors.muted,
+          ),
+        ),
       ),
     ),
   );
@@ -525,9 +609,11 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
   Widget _inputBar() => Container(
     padding: const EdgeInsets.fromLTRB(12, 7, 7, 7),
     decoration: BoxDecoration(
-      border: Border.all(color: const Color(0xFFE4E8EE)),
+      border: Border.all(
+        color: context.appTone(const Color(0xFFE4E8EE), context.appColors.line),
+      ),
       borderRadius: BorderRadius.circular(10),
-      color: const Color(0xFFFBFCFE),
+      color: context.appTone(const Color(0xFFFBFCFE), context.appColors.panel),
     ),
     child: Row(
       children: [
@@ -535,13 +621,25 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
           child: TextField(
             key: const Key('assistant-input'),
             controller: _input,
-            style: const TextStyle(fontSize: 12, color: Color(0xFF4B586C)),
-            decoration: const InputDecoration(
+            style: TextStyle(
+              fontSize: 12,
+              color: context.appTone(
+                const Color(0xFF4B586C),
+                context.appColors.ink,
+              ),
+            ),
+            decoration: InputDecoration(
               isDense: true,
               border: InputBorder.none,
               contentPadding: EdgeInsets.zero,
               hintText: '就这一段，再问一点…',
-              hintStyle: TextStyle(fontSize: 12, color: Color(0xFFA9B2C0)),
+              hintStyle: TextStyle(
+                fontSize: 12,
+                color: context.appTone(
+                  const Color(0xFFA9B2C0),
+                  context.appColors.muted,
+                ),
+              ),
             ),
             onSubmitted: _ask,
           ),
@@ -551,16 +649,19 @@ class _ReadingAssistantSheetState extends State<ReadingAssistantSheet> {
           width: 31,
           height: 31,
           child: Material(
-            color: const Color(0xFF6594DA),
+            color: context.appTone(
+              const Color(0xFF6594DA),
+              context.appColors.blue,
+            ),
             shape: const CircleBorder(),
             child: InkWell(
               key: const Key('assistant-send'),
               customBorder: const CircleBorder(),
               onTap: () => _ask(_input.text),
-              child: const Icon(
+              child: Icon(
                 DesignIcons.arrowUp,
                 size: 16,
-                color: Colors.white,
+                color: context.appColors.onPrimary,
               ),
             ),
           ),

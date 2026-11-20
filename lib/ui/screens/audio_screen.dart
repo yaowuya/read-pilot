@@ -179,7 +179,7 @@ class _AudioScreenState extends State<AudioScreen> with WidgetsBindingObserver {
       );
       if (resume && token == _playToken) unawaited(_play());
     } catch (error) {
-      if (mounted && !_closed) showMessage(context, errorMessage(error));
+      if (mounted && !_closed) showOperationError(context, errorMessage(error));
     } finally {
       if (!_closed && _loading) setState(() => _loading = false);
     }
@@ -250,7 +250,7 @@ class _AudioScreenState extends State<AudioScreen> with WidgetsBindingObserver {
               ],
             ),
             const SizedBox(height: 16),
-            Text(note, style: const TextStyle(color: AppColors.muted)),
+            Text(note, style: TextStyle(color: sheet.appColors.muted)),
           ],
         ),
       ),
@@ -396,7 +396,7 @@ class _AudioScreenState extends State<AudioScreen> with WidgetsBindingObserver {
         if (didPop) _close();
       },
       child: Scaffold(
-        backgroundColor: Colors.white,
+        backgroundColor: context.appColors.surface,
         appBar: AppTopBar(
           title: '听书',
           onBack: () => Navigator.of(context).maybePop(),
@@ -424,17 +424,17 @@ class _AudioScreenState extends State<AudioScreen> with WidgetsBindingObserver {
               Text(
                 book.title,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 21,
                   fontWeight: FontWeight.w700,
-                  color: AppColors.ink,
+                  color: context.appColors.ink,
                 ),
               ),
               const SizedBox(height: 11),
               Text(
                 '第 ${_index + 1} 章 · ${book.chapters[_index].title}',
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                style: TextStyle(color: context.appColors.muted, fontSize: 12),
               ),
               const SizedBox(height: 22),
               Semantics(
@@ -548,10 +548,10 @@ class _AudioScreenState extends State<AudioScreen> with WidgetsBindingObserver {
               const SizedBox(height: 18),
               Text(status, textAlign: TextAlign.center),
               const SizedBox(height: 6),
-              const Text(
+              Text(
                 '时间与跳转按字数估算，可能与实际朗读不同。',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: AppColors.muted),
+                style: TextStyle(fontSize: 12, color: context.appColors.muted),
               ),
             ],
           ),

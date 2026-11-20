@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../application/app_controller.dart';
 import '../../application/local_reading_notes.dart';
@@ -26,7 +27,7 @@ Future<ReadingPosition?> openBookDirectory(
       settings: const RouteSettings(name: '/book/directory'),
       builder: (routeContext) => ListenableBuilder(
         listenable: controller,
-        builder: (_, _) {
+        builder: (context, _) {
           final current = controller.book(book.id) ?? (shelved ? null : book);
           final night = controller.settings.theme == ReaderTheme.dark;
           if (current == null) {
@@ -42,7 +43,7 @@ Future<ReadingPosition?> openBookDirectory(
               final confirmed = await showDialog<bool>(
                 context: routeContext,
                 builder: (ctx) => Theme(
-                  data: bookPageTheme(routeContext, night: night),
+                  data: bookPageTheme(ctx, night: night),
                   child: AlertDialog(
                     title: const Text('开始阅读？'),
                     content: Text(
@@ -75,7 +76,7 @@ Future<ReadingPosition?> openBookDirectory(
           }
 
           return Theme(
-            data: bookPageTheme(routeContext, night: night),
+            data: bookPageTheme(context, night: night),
             child: ReaderTocSheet(
               key: ValueKey((current.sourceId, current.url)),
               book: current,
@@ -219,7 +220,7 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
     } catch (error) {
       if (mounted) {
         setState(() => _descending = previous);
-        showMessage(context, errorMessage(error));
+        showOperationError(context, errorMessage(error));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -228,81 +229,88 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final background = _night ? AppColors.night : Colors.white;
-    return Scaffold(
-      key: const Key('book-directory-page'),
-      backgroundColor: background,
-      appBar: AppBar(
+    final background = widget.controller?.settings.theme == ReaderTheme.dark
+        ? AppColors.night
+        : Theme.of(context).scaffoldBackgroundColor;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: appSystemBars(
+        Theme.of(context).brightness,
+      ).copyWith(systemNavigationBarColor: background),
+      child: Scaffold(
+        key: const Key('book-directory-page'),
         backgroundColor: background,
-        foregroundColor: _ink,
-        centerTitle: true,
-        toolbarHeight: 55,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        leading: BackButton(onPressed: () => Navigator.maybePop(context)),
-        title: const Text('目录'),
-        actions: [
-          IconButton(
-            tooltip: '搜索章节',
-            onPressed: () {
-              setState(() => _catalog = true);
-              _focus.requestFocus();
-            },
-            icon: const Icon(DesignIcons.search, size: 21),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final compact = constraints.maxHeight < 375;
-            final gutter = constraints.maxWidth < 350 ? 16.0 : 25.0;
-            if (constraints.maxHeight < 110) return _chapterList(gutter);
-            return Column(
-              children: [
-                if (!compact)
+        appBar: AppBar(
+          backgroundColor: background,
+          foregroundColor: _ink,
+          centerTitle: true,
+          toolbarHeight: 55,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          leading: BackButton(onPressed: () => Navigator.maybePop(context)),
+          title: const Text('目录'),
+          actions: [
+            IconButton(
+              tooltip: '搜索章节',
+              onPressed: () {
+                setState(() => _catalog = true);
+                _focus.requestFocus();
+              },
+              icon: const Icon(DesignIcons.search, size: 21),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          top: false,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxHeight < 375;
+              final gutter = constraints.maxWidth < 350 ? 16.0 : 25.0;
+              if (constraints.maxHeight < 110) return _chapterList(gutter);
+              return Column(
+                children: [
+                  if (!compact)
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(gutter, 14, gutter, 16),
+                      child: _intro(),
+                    ),
                   Padding(
-                    padding: EdgeInsets.fromLTRB(gutter, 14, gutter, 16),
-                    child: _intro(),
+                    padding: EdgeInsets.symmetric(horizontal: gutter),
+                    child: _searchBox(),
                   ),
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: gutter),
-                  child: _searchBox(),
-                ),
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: gutter),
-                  child: _tabs(),
-                ),
-                Expanded(
-                  child: _catalog
-                      ? _chapterList(gutter)
-                      : _bookmarkList(gutter),
-                ),
-                if (!compact)
                   Padding(
-                    key: const Key('toc-note'),
-                    padding: EdgeInsets.fromLTRB(gutter, 10, gutter, 14),
-                    child: Row(
-                      children: [
-                        Icon(DesignIcons.download, size: 13, color: _muted),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: Text(
-                            widget.selectionHint ?? '勾选标记表示本章已缓存，可离线阅读。',
-                            style: TextStyle(
-                              fontSize: 10,
-                              height: 1.7,
-                              color: _muted,
+                    padding: EdgeInsets.symmetric(horizontal: gutter),
+                    child: _tabs(),
+                  ),
+                  Expanded(
+                    child: _catalog
+                        ? _chapterList(gutter)
+                        : _bookmarkList(gutter),
+                  ),
+                  if (!compact)
+                    Padding(
+                      key: const Key('toc-note'),
+                      padding: EdgeInsets.fromLTRB(gutter, 10, gutter, 14),
+                      child: Row(
+                        children: [
+                          Icon(DesignIcons.download, size: 13, color: _muted),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              widget.selectionHint ?? '勾选标记表示本章已缓存，可离线阅读。',
+                              style: TextStyle(
+                                fontSize: 10,
+                                height: 1.7,
+                                color: _muted,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-              ],
-            );
-          },
+                ],
+              );
+            },
+          ),
         ),
       ),
     );

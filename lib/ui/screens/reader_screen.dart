@@ -33,6 +33,7 @@ import '../components/source_switch_sheet.dart';
 import '../reader/chapter_load_error.dart';
 import '../reader/reader_paginator.dart';
 import '../reader/reader_palette.dart';
+import '../reader/reader_sheet_route.dart';
 import '../reader/reader_paragraph.dart';
 import '../reader/reader_typography.dart';
 import '../theme.dart';
@@ -40,18 +41,40 @@ import 'audio_screen.dart';
 import 'finish_screen.dart';
 import 'notes_screen.dart';
 
+part 'reader_page_window.dart';
+
 /// 沉浸态 `.reader-head` 固定高度（与 CSS 一致）。
 const double _immersiveHeadHeight = 36;
 
 /// Reading line inside the scroll viewport, below the immersive heading.
 const double _scrollReadingLine = 20;
 
-// `.reader-paper` and its h1 have separate insets: continuation pages don't
-// inherit the title's extra 7 px. Pagination measures these same boxes.
-const double _paperTop = 25;
-const double _paperBottom = 20;
-const double _titleTop = 7;
-const double _titleBodyGap = 29;
+// The reference's first text row starts near y=121 on a 390×844 phone.
+// TextPainter supplies its own leading: don't add another inset for the title.
+// Both layout and pagination consume the same insets (including while tools are open).
+const double _paperTop = 20;
+const double _paperBottom = 12;
+const double _titleBodyGap = 14;
+
+// Keep PageView's native drag distance, velocity and target selection. Only
+// shorten the final spring: a slow release otherwise has a long, nearly
+// stationary tail before the chapter can be committed on ScrollEnd.
+class _ReaderSnapPhysics extends ScrollPhysics {
+  const _ReaderSnapPhysics({super.parent});
+
+  static final _snap = SpringDescription.withDampingRatio(
+    mass: 0.5,
+    stiffness: 500,
+    ratio: 1,
+  );
+
+  @override
+  SpringDescription get spring => _snap;
+
+  @override
+  _ReaderSnapPhysics applyTo(ScrollPhysics? ancestor) =>
+      _ReaderSnapPhysics(parent: buildParent(ancestor));
+}
 
 /// Keeps visible text and saved anchors tied to the current source binding.
 class ReaderScreen extends StatefulWidget {
@@ -83,6 +106,8 @@ class _ReaderScreenState extends State<ReaderScreen>
   int _requestedParagraphIndex = 0;
   bool _requestedLastPage = false;
   bool _savingJump = false;
+  // Only a cached boundary leaves the pager parked on a retractable sentinel.
+  bool _retractableTurn = false;
   ({int index, int paragraph, bool atEnd})? _pendingTurn;
   int _generation = 0;
   String? _bindingSourceId;
@@ -104,10 +129,12 @@ class _ReaderScreenState extends State<ReaderScreen>
   double _lastFont = 0;
   double _lastHeight = 0;
   PageController? _pageController;
-  ReaderPageLayout? _pageLayout;
-  String? _pageLayoutKey;
-  // Only the two adjacent edge pages are needed while dragging between chapters.
-  final _boundaryPages = <Chapter, ReaderPage?>{};
+  _ChapterPages? _pageLayout;
+  _PageGeometry? _pageGeometry;
+  // Chapters are immutable. A replacement body, even with the same ID, is a miss.
+  final _pageWindow = Map<Chapter, _ChapterPages>.identity();
+  bool _warmupQueued = false;
+  Completer<void>? _landingFrame;
   int _visiblePage = 0;
   bool _pagedFallback = false;
   // 进入阅读页默认沉浸式：只留紧凑标题与进度，点击正文中部再唤出工具栏。
@@ -134,12 +161,21 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
     _displayRaw = raw;
     _displayRulesRevision = revision;
-    final rules = controller.effectiveTextRules(widget.bookId);
-    final paragraphs = BookTextRules.applyChapter(raw.paragraphs, rules);
-    _displayChapter = identical(paragraphs, raw.paragraphs)
+    final prepared = _pageWindow[raw];
+    _displayChapter = prepared != null && _pageGeometry?.rules == revision
+        ? prepared.display
+        : _applyDisplayRules(raw);
+    return _displayChapter!;
+  }
+
+  Chapter _applyDisplayRules(Chapter raw) {
+    final paragraphs = BookTextRules.applyChapter(
+      raw.paragraphs,
+      controller.effectiveTextRules(widget.bookId),
+    );
+    return identical(paragraphs, raw.paragraphs)
         ? raw
         : raw.withParagraphs(paragraphs);
-    return _displayChapter!;
   }
 
   ({int paragraphIndex, String raw, String display})? _currentMarkTarget() {
@@ -245,7 +281,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   void _showMarkSheet() {
     final target = _currentMarkTarget();
     if (target == null) {
-      showMessage(context, '当前没有可标注的段落。');
+      showOperationError(context, '当前没有可标注的段落。');
       return;
     }
     final existing = controller.readerMarkAt(
@@ -257,28 +293,22 @@ class _ReaderScreenState extends State<ReaderScreen>
     final preview = target.display.length <= 1200
         ? target.display
         : '${target.display.substring(0, 1200)}…';
-    showModalBottomSheet<void>(
+    showReaderSheet<void>(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: _readerSheetColor,
-      constraints: const BoxConstraints(maxWidth: 600),
-      builder: (_) => Theme(
-        data: _readerSheetTheme(),
-        child: ReaderMarkSheet(
-          paragraph: preview,
-          mark: existing,
-          onSave: (color, note) => controller.addReaderMark(
-            widget.bookId,
-            _chapterIndex,
-            target.paragraphIndex,
-            color: color,
-            note: note,
-          ),
-          onDelete: existing == null
-              ? null
-              : () => controller.deleteReaderMark(existing.id),
+      preference: controller.settings.theme,
+      builder: (_) => ReaderMarkSheet(
+        paragraph: preview,
+        mark: existing,
+        onSave: (color, note) => controller.addReaderMark(
+          widget.bookId,
+          _chapterIndex,
+          target.paragraphIndex,
+          color: color,
+          note: note,
         ),
+        onDelete: existing == null
+            ? null
+            : () => controller.deleteReaderMark(existing.id),
       ),
     );
   }
@@ -291,12 +321,12 @@ class _ReaderScreenState extends State<ReaderScreen>
         _hasActiveDisplayRules ||
         selected.paragraphIndex < 0 ||
         selected.paragraphIndex >= rawChapter.paragraphs.length) {
-      showMessage(context, '当前没有可标注的唯一选中文字。');
+      showOperationError(context, '当前没有可标注的唯一选中文字。');
       return;
     }
     final raw = rawChapter.paragraphs[selected.paragraphIndex];
     if (!ReaderMark.hasUniqueOccurrence(raw, selected.quote)) {
-      showMessage(context, '选中文字已变化或在段落中不唯一。');
+      showOperationError(context, '选中文字已变化或在段落中不唯一。');
       return;
     }
     ReaderMark? existing;
@@ -311,57 +341,45 @@ class _ReaderScreenState extends State<ReaderScreen>
         break;
       }
     }
-    showModalBottomSheet<void>(
+    showReaderSheet<void>(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: _readerSheetColor,
-      constraints: const BoxConstraints(maxWidth: 600),
-      builder: (_) => Theme(
-        data: _readerSheetTheme(),
-        child: ReaderMarkSheet(
-          paragraph: selected.quote,
-          isSelectedText: true,
-          mark: existing,
-          onSave: (color, note) async {
-            final index = selected.resolve(controller.book(widget.bookId));
-            if (index == null) throw StateError('无法核对选中文字的原文。');
-            final mark = await controller.addReaderMark(
-              widget.bookId,
-              index,
-              selected.paragraphIndex,
-              color: color,
-              note: note,
-              selectedText: selected.quote,
-            );
-            if (mounted) setState(() => _selectedText = null);
-            return mark;
-          },
-          onDelete: existing == null
-              ? null
-              : () async {
-                  await controller.deleteReaderMark(existing!.id);
-                  if (mounted) setState(() => _selectedText = null);
-                },
-        ),
+      preference: controller.settings.theme,
+      builder: (_) => ReaderMarkSheet(
+        paragraph: selected.quote,
+        isSelectedText: true,
+        mark: existing,
+        onSave: (color, note) async {
+          final index = selected.resolve(controller.book(widget.bookId));
+          if (index == null) throw StateError('无法核对选中文字的原文。');
+          final mark = await controller.addReaderMark(
+            widget.bookId,
+            index,
+            selected.paragraphIndex,
+            color: color,
+            note: note,
+            selectedText: selected.quote,
+          );
+          if (mounted) setState(() => _selectedText = null);
+          return mark;
+        },
+        onDelete: existing == null
+            ? null
+            : () async {
+                await controller.deleteReaderMark(existing!.id);
+                if (mounted) setState(() => _selectedText = null);
+              },
       ),
     );
   }
 
   Future<void> _showMarkManager() async {
-    final location = await showModalBottomSheet<ReaderMarkLocation>(
+    final location = await showReaderSheet<ReaderMarkLocation>(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: _readerSheetColor,
-      constraints: const BoxConstraints(maxWidth: 600),
-      builder: (sheetContext) => Theme(
-        data: _readerSheetTheme(),
-        child: ReaderMarksSheet(
-          controller: controller,
-          bookId: widget.bookId,
-          onOpen: (target) => Navigator.pop(sheetContext, target),
-        ),
+      preference: controller.settings.theme,
+      builder: (sheetContext) => ReaderMarksSheet(
+        controller: controller,
+        bookId: widget.bookId,
+        onOpen: (target) => Navigator.pop(sheetContext, target),
       ),
     );
     if (!mounted || location == null) return;
@@ -497,6 +515,7 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   Future<void> _load(int index, int paragraph, {bool atEnd = false}) async {
     final generation = ++_generation;
+    _wakeLanding();
     final current = book;
     final target = current.chapters[index];
     final keepReading = _chapter != null && _matchesBinding(current);
@@ -515,9 +534,9 @@ class _ReaderScreenState extends State<ReaderScreen>
       _displayChapter = null;
       _displayRulesRevision = -1;
       _pageLayout = null;
-      _pageLayoutKey = null;
       _selectedText = null;
       _pendingTurn = null;
+      _retractableTurn = false;
     }
 
     bool stillRequested() {
@@ -543,6 +562,33 @@ class _ReaderScreenState extends State<ReaderScreen>
     try {
       final chapter = await controller.chapter(widget.bookId, index);
       if (!stillRequested()) return;
+      // A fast swipe can beat prewarming. Keep the settled edge on screen
+      // while finishing its existing cursor in slices, not in the landing build.
+      final published = book.chapters[index];
+      while (keepReading &&
+          controller.settings.flow == ReaderFlow.paged &&
+          !_pagedFallback) {
+        final landing = _pageWindow[chapter];
+        if (landing == null ||
+            !landing.pending ||
+            (!atEnd && paragraph == 0 && landing.hasOpeningSpread)) {
+          break;
+        }
+        await _nextLandingFrame(
+          requestFrame: _mayWorkAfterPaint && !_pageMoving,
+        );
+        if (!stillRequested()) return;
+        if (!identical(book.chapters[index], published)) {
+          // A refresh replaced the destination's body during a yielded frame.
+          await _load(index, paragraph, atEnd: atEnd);
+          return;
+        }
+        if (_mayWorkAfterPaint &&
+            !_pageMoving &&
+            identical(_pageWindow[chapter], landing)) {
+          _advancePageWork([landing]);
+        }
+      }
       setState(() {
         bindTarget();
         _chapter = chapter;
@@ -565,7 +611,8 @@ class _ReaderScreenState extends State<ReaderScreen>
         setState(() {
           // Remember the failed destination for retry, but do not discard the
           // last readable chapter or save a position in a failed download.
-          if (keepReading) _pageLayoutKey = null;
+          if (keepReading) _pageLayout = null;
+          _retractableTurn = false;
           _loading = false;
           _error = error;
           _chromeVisible = true;
@@ -776,9 +823,11 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   void _cancelPendingTurn() {
-    if (_pendingTurn == null) return;
+    if (_pendingTurn == null && !_retractableTurn) return;
+    _retractableTurn = false;
     // A new destination or close wins, even while its progress write is pending.
     ++_generation;
+    _wakeLanding();
     setState(() => _pendingTurn = null);
   }
 
@@ -804,10 +853,12 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
     _savingJump = true;
     if (_error == null) _cancelPendingTurn();
+    _retractableTurn = boundary && book.chapters[index].isCached;
     final generation = _generation;
     try {
       unawaited(_readAloud.stop());
       if (!await _persist()) {
+        _retractableTurn = false;
         if (boundary && _canUseLoad(generation)) _returnToContentPage();
         return;
       }
@@ -835,6 +886,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _schedulePageWarmup();
       _scheduleChapterPrefetch(_generation);
     } else {
       ++_prefetchEpoch;
@@ -848,6 +900,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _wakeLanding();
     _readAloud.removeListener(_onReadAloudChanged);
     if (_ownsReadAloud) {
       _readAloud.dispose();
@@ -875,10 +928,10 @@ class _ReaderScreenState extends State<ReaderScreen>
     required Color ink,
     required Color muted,
   }) => Listener(
-    // Scroll and text selection keep their gestures; only a short central tap toggles tools.
+    // A short center tap opens tools; any short tap on exposed text closes them.
     onPointerDown: (event) {
       final x = event.localPosition.dx;
-      if (x < width / 3 || x > width * 2 / 3) {
+      if (!_chromeVisible && (x < width / 3 || x > width * 2 / 3)) {
         _clearScrollTap();
         return;
       }
@@ -911,9 +964,6 @@ class _ReaderScreenState extends State<ReaderScreen>
     child: Builder(
       builder: (context) {
         final horizontal = _chapterSideMargin(width);
-        final first = chapter.paragraphs.indexWhere(
-          (text) => ReaderParagraph.withoutSourceIndent(text).isNotEmpty,
-        );
         final bodyStyle = _bodyStyle(settings, ink);
         return SingleChildScrollView(
           key: const Key('reader-scrolling-view'),
@@ -925,7 +975,7 @@ class _ReaderScreenState extends State<ReaderScreen>
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
                   horizontal,
-                  _paperTop + _titleTop,
+                  _paperTop,
                   horizontal,
                   _paperBottom,
                 ),
@@ -963,7 +1013,6 @@ class _ReaderScreenState extends State<ReaderScreen>
                             onSelectionChanged: _hasActiveDisplayRules
                                 ? null
                                 : (text) => _onParagraphSelection(index, text),
-                            indent: index != first,
                             style: bodyStyle,
                           ),
                         ),
@@ -987,7 +1036,54 @@ class _ReaderScreenState extends State<ReaderScreen>
     ),
   );
 
-  Future<void> _turnPage(int delta, int pageCount) async {
+  // PageView.onPageChanged fires at the midpoint, even if the user is still
+  // dragging back. Only adopt a new anchor/chapter once the page has landed.
+  // Defer beyond the notification so jumpToPage recovery cannot re-enter the
+  // ScrollPosition that is finishing its ballistic activity.
+  void _settlePagedTurn(
+    PageController pages,
+    _ChapterPages layout,
+    int chapterIndex,
+  ) {
+    scheduleMicrotask(() {
+      if (!mounted ||
+          _loading ||
+          _restoring ||
+          _leaving ||
+          _routePopped ||
+          !identical(pages, _pageController) ||
+          !identical(layout, _pageLayout) ||
+          _chapterIndex != chapterIndex ||
+          !pages.hasClients ||
+          pages.position.isScrollingNotifier.value) {
+        return;
+      }
+      final page = pages.page;
+      if (page == null || (page - page.round()).abs() > .001) return;
+      final contentIndex = page.round() - (chapterIndex > 0 ? 1 : 0);
+      if (contentIndex < 0 || contentIndex >= layout.pages.length) {
+        unawaited(
+          _navigate(chapterIndex + (contentIndex < 0 ? -1 : 1), boundary: true),
+        );
+        return;
+      }
+      if (_retractableTurn) _cancelPendingTurn();
+      if (_visiblePage == contentIndex) return;
+      setState(() {
+        _selectedText = null;
+        _visiblePage = contentIndex;
+        _paragraphIndex = layout.pages[contentIndex].anchorParagraphIndex;
+      });
+      _saveTimer?.cancel();
+      _saveTimer = Timer(const Duration(milliseconds: 500), _persist);
+    });
+  }
+
+  Future<void> _turnPage(
+    int delta,
+    int pageCount, {
+    required bool animate,
+  }) async {
     final pages = _pageController;
     if (_loading ||
         _restoring ||
@@ -996,7 +1092,15 @@ class _ReaderScreenState extends State<ReaderScreen>
         pages.position.isScrollingNotifier.value) {
       return;
     }
-    final target = ((pages.page ?? 0).round() + delta).clamp(0, pageCount - 1);
+    final current = (pages.page ?? 0).round();
+    final target = (current + delta).clamp(0, pageCount - 1);
+    if (target == current) return;
+    if (!animate) {
+      // A tap cuts directly; its scroll-end notification still commits the
+      // same chapter/paragraph anchor as a completed drag.
+      pages.jumpToPage(target);
+      return;
+    }
     await pages.animateToPage(
       target,
       duration: const Duration(milliseconds: 250),
@@ -1038,47 +1142,63 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (!_autoReadActive && !_canStartAutoRead) return;
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-        title: const Text('自动翻页'),
-        content: SingleChildScrollView(
-          child: SizedBox(
-            width: 320,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _autoReadActive
-                      ? '当前每 ${_autoReadSeconds!} 秒翻一页。到最后一页、离开读者或切换滚动阅读时会停止。'
-                      : '只在分页阅读中可用。到最后一页、离开读者或切换滚动阅读时会停止。',
-                  style: const TextStyle(color: AppColors.muted, height: 1.7),
-                ),
-                const SizedBox(height: 12),
-                if (_autoReadActive)
-                  ListTile(
-                    key: const Key('reader-auto-read-stop'),
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(DesignIcons.pause),
-                    title: const Text('停止自动翻页'),
-                    onTap: () {
-                      _stopAutoRead();
-                      Navigator.pop(dialogContext);
-                    },
-                  )
-                else
-                  for (final seconds in [5, 10, 20])
-                    ListTile(
-                      key: Key('reader-auto-read-$seconds'),
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(DesignIcons.timer),
-                      title: Text('$seconds 秒 / 页'),
-                      onTap: () {
-                        _startAutoRead(seconds);
-                        Navigator.pop(dialogContext);
-                      },
+      builder: (routeContext) => Theme(
+        data: appTheme(
+          ReaderPalette.effective(
+            routeContext,
+            controller.settings.theme,
+          ).brightness,
+        ),
+        child: Builder(
+          builder: (dialogContext) => AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 24,
+              vertical: 24,
+            ),
+            title: const Text('自动翻页'),
+            content: SingleChildScrollView(
+              child: SizedBox(
+                width: 320,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _autoReadActive
+                          ? '当前每 ${_autoReadSeconds!} 秒翻一页。到最后一页、离开读者或切换滚动阅读时会停止。'
+                          : '只在分页阅读中可用。到最后一页、离开读者或切换滚动阅读时会停止。',
+                      style: TextStyle(
+                        color: dialogContext.appColors.muted,
+                        height: 1.7,
+                      ),
                     ),
-              ],
+                    const SizedBox(height: 12),
+                    if (_autoReadActive)
+                      ListTile(
+                        key: const Key('reader-auto-read-stop'),
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(DesignIcons.pause),
+                        title: const Text('停止自动翻页'),
+                        onTap: () {
+                          _stopAutoRead();
+                          Navigator.pop(dialogContext);
+                        },
+                      )
+                    else
+                      for (final seconds in [5, 10, 20])
+                        ListTile(
+                          key: Key('reader-auto-read-$seconds'),
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(DesignIcons.timer),
+                          title: Text('$seconds 秒 / 页'),
+                          onTap: () {
+                            _startAutoRead(seconds);
+                            Navigator.pop(dialogContext);
+                          },
+                        ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
@@ -1126,15 +1246,15 @@ class _ReaderScreenState extends State<ReaderScreen>
     final pages = _pageController;
     if (layout == null || pages == null || !pages.hasClients) return;
     final hasPrevious = _chapterIndex > 0;
-    final hasNext = _chapterIndex + 1 < book.chapters.length;
+    final hasNext = !layout.pending && _chapterIndex + 1 < book.chapters.length;
     final itemCount =
         layout.pages.length + (hasPrevious ? 1 : 0) + (hasNext ? 1 : 0);
     final currentPage = (pages.page ?? 0).round();
     if (!hasNext && currentPage >= itemCount - 1) {
-      _stopAutoRead();
+      if (!layout.pending) _stopAutoRead();
       return;
     }
-    await _turnPage(1, itemCount);
+    await _turnPage(1, itemCount, animate: true);
   }
 
   void _toggleChrome() => setState(() => _chromeVisible = !_chromeVisible);
@@ -1147,7 +1267,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     final inChapter =
         settings.flow == ReaderFlow.paged &&
             !_pagedFallback &&
-            _pageLayout != null
+            _pageLayout?.pending == false
         ? (_visiblePage + 1) / math.max(1, _pageLayout!.pages.length)
         : () {
             final count = _chapter?.paragraphs.length ?? 0;
@@ -1186,44 +1306,13 @@ class _ReaderScreenState extends State<ReaderScreen>
   String _immersiveFooterLabel(ReaderSettings settings) {
     final percent = (_liveReadingProgress(settings) * 100).round();
     if (settings.flow == ReaderFlow.paged && !_pagedFallback) {
-      final pages = math.max(1, _pageLayout?.pages.length ?? 1);
-      final page = (_visiblePage + 1).clamp(1, pages);
-      return '$percent% · $page/$pages';
+      final layout = _pageLayout;
+      if (layout == null || layout.pending) {
+        return '$percent% · 第${_visiblePage + 1}页';
+      }
+      return '$percent% · ${_visiblePage + 1}/${layout.pages.length}';
     }
     return '$percent% · 滚动';
-  }
-
-  Color get _readerSheetColor =>
-      ReaderPalette.of(controller.settings.theme).background;
-
-  /// 阅读弹层跟当前阅读底色走，图标和文字用同一套墨色。
-  ThemeData _readerSheetTheme() {
-    final palette = ReaderPalette.of(controller.settings.theme);
-    final base = appTheme();
-    return base.copyWith(
-      scaffoldBackgroundColor: palette.background,
-      iconTheme: IconThemeData(color: palette.ink),
-      dividerTheme: DividerThemeData(
-        color: palette.ink.withValues(alpha: .12),
-        space: 1,
-      ),
-      listTileTheme: ListTileThemeData(
-        iconColor: palette.ink,
-        textColor: palette.ink,
-        subtitleTextStyle: TextStyle(color: palette.muted, fontSize: 12),
-      ),
-      textTheme: base.textTheme.apply(
-        bodyColor: palette.ink,
-        displayColor: palette.ink,
-      ),
-      extensions: <ThemeExtension<dynamic>>[
-        ChromeColors(
-          ink: palette.ink,
-          muted: palette.muted,
-          surface: palette.background,
-        ),
-      ],
-    );
   }
 
   /// 设计稿 `reader-more`：离线/换源/搜索/笔记/读完等；自动翻页与标注等不在「阅读设置」里。
@@ -1341,162 +1430,162 @@ class _ReaderScreenState extends State<ReaderScreen>
   ];
 
   void _showReaderMoreSheet() {
-    final dark = ReaderPalette.of(controller.settings.theme).isDark;
-    showModalBottomSheet<void>(
+    showReaderSheet<void>(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: _readerSheetColor,
-      constraints: const BoxConstraints(maxWidth: 600),
-      builder: (sheetContext) => Theme(
-        data: _readerSheetTheme(),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 4, 0, 14),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '阅读工具',
-                        style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w600,
-                          color: ReaderPalette.of(
-                            controller.settings.theme,
-                          ).ink,
-                        ),
+      preference: controller.settings.theme,
+      builder: (sheetContext) => SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 0, 14),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '阅读工具',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                        color: ReaderPalette.effective(
+                          sheetContext,
+                          controller.settings.theme,
+                        ).ink,
                       ),
                     ),
-                    CircleIconButton(
-                      icon: DesignIcons.close,
-                      tooltip: '关闭',
-                      onPressed: () => Navigator.pop(sheetContext),
-                    ),
-                  ],
-                ),
+                  ),
+                  CircleIconButton(
+                    icon: DesignIcons.close,
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.pop(sheetContext),
+                  ),
+                ],
               ),
-              if (book.isRemote)
-                ListRow(
-                  icon: DesignIcons.sheetDownload,
-                  title: '离线阅读',
-                  subtitle: '下载后，没有网络也能读',
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (!mounted) return;
-                      showModalBottomSheet<void>(
-                        context: context,
-                        isScrollControlled: true,
-                        showDragHandle: true,
-                        backgroundColor: _readerSheetColor,
-                        constraints: const BoxConstraints(maxWidth: 600),
-                        builder: (_) => Theme(
-                          data: _readerSheetTheme(),
-                          child: ReaderCacheSheet(
-                            controller: controller,
-                            book: book,
-                          ),
-                        ),
-                      );
-                    });
-                  },
-                ),
-              if (book.isRemote)
-                ListRow(
-                  icon: DesignIcons.toolSource,
-                  title: '更换来源',
-                  subtitle: '保留进度，重新匹配章节',
-                  onTap: _loading
-                      ? null
-                      : () {
-                          Navigator.pop(sheetContext);
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (mounted) unawaited(_changeSource());
-                          });
-                        },
-                ),
-              KeyedSubtree(
-                key: const Key('reader-search'),
-                child: ListRow(
-                  icon: DesignIcons.sheetSearch,
-                  title: '搜索已下载内容',
-                  onTap: _chapter == null
-                      ? null
-                      : () {
-                          Navigator.pop(sheetContext);
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (mounted) unawaited(_showSearch());
-                          });
-                        },
-                ),
-              ),
-              KeyedSubtree(
-                key: const Key('reader-tool-notes'),
-                child: ListRow(
-                  icon: DesignIcons.toolNotes,
-                  title: '读书笔记',
-                  subtitle: '查看本书的想法与划线',
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted) _openNotes(book);
-                    });
-                  },
-                ),
-              ),
+            ),
+            if (book.isRemote)
               ListRow(
-                icon: DesignIcons.selectionHighlight,
-                title: '选择文字与写笔记',
-                subtitle: controller.settings.flow == ReaderFlow.scrolling
-                    ? null
-                    : '切换到上下滚动后可选择文字',
-                onTap: controller.settings.flow == ReaderFlow.scrolling
-                    ? () {
-                        Navigator.pop(sheetContext);
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted) showMessage(context, '长按正文选择文字。');
-                        });
-                      }
-                    : null,
+                icon: DesignIcons.sheetDownload,
+                title: '离线阅读',
+                subtitle: '下载后，没有网络也能读',
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (!mounted) return;
+                    showReaderSheet<void>(
+                      context: context,
+                      preference: controller.settings.theme,
+                      builder: (_) =>
+                          ReaderCacheSheet(controller: controller, book: book),
+                    );
+                  });
+                },
               ),
+            if (book.isRemote)
               ListRow(
-                icon: DesignIcons.sheetMarkDone,
-                title: '标记为已读完',
-                onTap: book.finished
+                icon: DesignIcons.toolSource,
+                title: '更换来源',
+                subtitle: '保留进度，重新匹配章节',
+                onTap: _loading
                     ? null
                     : () {
                         Navigator.pop(sheetContext);
                         WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted) unawaited(_markFinished());
+                          if (mounted) unawaited(_changeSource());
                         });
                       },
               ),
-              KeyedSubtree(
-                key: const Key('reader-tool-theme'),
-                child: ListRow(
-                  icon: dark ? DesignIcons.sun : DesignIcons.moon,
-                  title: dark ? '切换到日间' : '切换到夜间',
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted) unawaited(_toggleTheme());
-                    });
-                  },
-                ),
+            KeyedSubtree(
+              key: const Key('reader-search'),
+              child: ListRow(
+                icon: DesignIcons.sheetSearch,
+                title: '搜索已下载内容',
+                onTap: _chapter == null
+                    ? null
+                    : () {
+                        Navigator.pop(sheetContext);
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) unawaited(_showSearch());
+                        });
+                      },
               ),
-              ..._readerAuxiliaryToolRows(sheetContext),
-            ],
-          ),
+            ),
+            KeyedSubtree(
+              key: const Key('reader-tool-notes'),
+              child: ListRow(
+                icon: DesignIcons.toolNotes,
+                title: '读书笔记',
+                subtitle: '查看本书的想法与划线',
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _openNotes(book);
+                  });
+                },
+              ),
+            ),
+            ListRow(
+              icon: DesignIcons.selectionHighlight,
+              title: '选择文字与写笔记',
+              subtitle: controller.settings.flow == ReaderFlow.scrolling
+                  ? null
+                  : '切换到上下滚动后可选择文字',
+              onTap: controller.settings.flow == ReaderFlow.scrolling
+                  ? () {
+                      Navigator.pop(sheetContext);
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) showMessage(context, '长按正文选择文字。');
+                      });
+                    }
+                  : null,
+            ),
+            ListRow(
+              icon: DesignIcons.sheetMarkDone,
+              title: '标记为已读完',
+              onTap: book.finished
+                  ? null
+                  : () {
+                      Navigator.pop(sheetContext);
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) unawaited(_markFinished());
+                      });
+                    },
+            ),
+            _themeToolRow(sheetContext),
+            ..._readerAuxiliaryToolRows(sheetContext),
+          ],
         ),
       ),
     );
   }
 
+  Widget _themeToolRow(BuildContext sheetContext) {
+    final systemNight =
+        MediaQuery.platformBrightnessOf(sheetContext) == Brightness.dark;
+    final manualNight = controller.settings.theme == ReaderTheme.dark;
+    return KeyedSubtree(
+      key: const Key('reader-tool-theme'),
+      child: ListRow(
+        icon: !systemNight && manualNight ? DesignIcons.sun : DesignIcons.moon,
+        title: systemNight
+            ? '跟随系统夜间'
+            : manualNight
+            ? '切换到日间'
+            : '切换到夜间',
+        onTap: systemNight
+            ? null
+            : () {
+                Navigator.pop(sheetContext);
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) unawaited(_toggleTheme());
+                });
+              },
+      ),
+    );
+  }
+
   Future<void> _toggleTheme() async {
+    if (MediaQuery.platformBrightnessOf(context) == Brightness.dark) return;
     final currentTheme = controller.settings.theme;
     if (currentTheme != ReaderTheme.dark) _dayTheme = currentTheme;
     final nextTheme = currentTheme == ReaderTheme.dark
@@ -1507,7 +1596,106 @@ class _ReaderScreenState extends State<ReaderScreen>
         controller.settings.copyWith(theme: nextTheme),
       );
     } catch (error) {
-      if (mounted) showMessage(context, '阅读主题未保存：${errorMessage(error)}');
+      if (mounted) {
+        showOperationError(context, '阅读主题未保存：${errorMessage(error)}');
+      }
+    }
+  }
+
+  void _clearPageWindow() {
+    _pageGeometry = null;
+    _pageWindow.clear();
+    _pageLayout = null;
+  }
+
+  bool get _mayWorkAfterPaint {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return mounted &&
+        !_leaving &&
+        !_routePopped &&
+        (state == null || state == AppLifecycleState.resumed) &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+  }
+
+  bool get _pageMoving {
+    final view = _pageController;
+    return view != null &&
+        view.hasClients &&
+        view.position.isScrollingNotifier.value;
+  }
+
+  void _wakeLanding() {
+    final frame = _landingFrame;
+    _landingFrame = null;
+    frame?.complete();
+  }
+
+  Future<void> _nextLandingFrame({required bool requestFrame}) {
+    final frame = _landingFrame = Completer<void>();
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      if (identical(_landingFrame, frame)) _wakeLanding();
+    });
+    if (requestFrame) binding.ensureVisualUpdate();
+    return frame.future;
+  }
+
+  // Work after paint; do not lay out an unseen chapter during a user's drag.
+  // A held drag needs no ticking animation of its own: the next natural frame
+  // (movement or release) checks again. No setState per paragraph/page.
+  void _schedulePageWarmup({bool requestFrame = true}) {
+    if (_warmupQueued || !_pageWindow.values.any((pages) => pages.pending)) {
+      return;
+    }
+    final binding = WidgetsBinding.instance;
+    _warmupQueued = true;
+    binding.addPostFrameCallback((_) {
+      _warmupQueued = false;
+      final view = _pageController;
+      if (!_mayWorkAfterPaint ||
+          _pendingTurn != null ||
+          _pagedFallback ||
+          controller.settings.flow != ReaderFlow.paged ||
+          view == null ||
+          !view.hasClients ||
+          !_canUseLoad(_generation)) {
+        return;
+      }
+      if (_pageMoving) {
+        _schedulePageWarmup(requestFrame: false);
+        return;
+      }
+      final pending = _pageWindow.values
+          .where((pages) => pages.pending)
+          .toList();
+      // Round-robin across the two neighbors; neither waits for the other's
+      // whole chapter. A checkpoint is at most one pagination fragment.
+      if (pending.isNotEmpty) {
+        final reading = _pageLayout;
+        final before = reading != null && reading.pending
+            ? reading.pages.length
+            : null;
+        final nearEnd = before != null && _visiblePage + 2 >= before;
+        _advancePageWork(nearEnd ? [reading!] : pending);
+        if (before != null &&
+            (!reading!.pending || (nearEnd && reading.pages.length > before))) {
+          // Publish more turnable pages near the reader, or the final total.
+          // Appending never replaces the PageController or resets its anchor.
+          setState(() {});
+        }
+        _schedulePageWarmup();
+      }
+    });
+    if (requestFrame) binding.ensureVisualUpdate();
+  }
+
+  static void _advancePageWork(List<_ChapterPages> pending) {
+    final budget = Stopwatch()..start();
+    for (var step = 0; step < 6; step++) {
+      pending[step % pending.length].advance();
+      if (budget.elapsedMicroseconds >= 1500 && step + 1 >= pending.length) {
+        break;
+      }
     }
   }
 
@@ -1538,7 +1726,6 @@ class _ReaderScreenState extends State<ReaderScreen>
       // a one-line first page is better presented as a continuous scroll.
       final minimumHeight =
           titleMeasurement.height +
-          _titleTop +
           _titleBodyGap +
           3 * settings.fontSize * settings.lineHeight;
       titleMeasurement.dispose();
@@ -1546,6 +1733,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       if (contentHeight < minimumHeight) {
         if (!_pagedFallback) {
           _pagedFallback = true;
+          _clearPageWindow();
           _scheduleRestore(_paragraphIndex);
         }
         return _buildScrollingChapter(
@@ -1556,38 +1744,56 @@ class _ReaderScreenState extends State<ReaderScreen>
           muted: muted,
         );
       }
-      if (_pagedFallback) _pageLayoutKey = null;
+      if (_pagedFallback) _pageLayout = null;
       _pagedFallback = false;
-      final layoutKey =
-          '${chapter.id}|$_displayRulesRevision|'
-          '${contentWidth.toStringAsFixed(1)}|${contentHeight.toStringAsFixed(1)}|'
-          '${settings.fontSize}|${settings.lineHeight}|'
-          '${settings.paragraphSpacing}|${settings.boldText}|${bodyStyle.fontFamily}';
-      ReaderPageLayout paginate(Chapter target, List<String> paragraphs) =>
-          ReaderPaginator.paginate(
-            title: target.title,
-            paragraphs: paragraphs,
-            maxWidth: contentWidth,
-            maxHeight: contentHeight,
-            bodyStyle: bodyStyle,
-            titleStyle: titleStyle,
-            firstPageChromeHeight: _titleTop + _titleBodyGap,
-            paragraphSpacing: settings.paragraphSpacing,
-          );
-      if (_pageLayoutKey != layoutKey || _pageLayout == null) {
-        _boundaryPages.clear();
-        final layout = paginate(chapter, chapter.paragraphs);
+      final currentIndex = _chapterIndex;
+      final currentRaw = _chapter!;
+      final currentBook = book;
+      final chapters = currentBook.chapters;
+      final geometry = (
+        width: contentWidth, height: contentHeight,
+        // Paint-only theme/brightness changes must not invalidate page breaks.
+        body: bodyStyle.copyWith(color: Colors.black),
+        title: titleStyle.copyWith(color: Colors.black),
+        spacing: settings.paragraphSpacing, rules: _displayRulesRevision,
+        source: currentBook.sourceId, url: currentBook.url,
+      );
+      if (_pageGeometry != geometry) {
+        _pageWindow.clear();
+        _pageGeometry = geometry;
+      }
+      final neighbors = [
+        if (currentIndex + 1 < chapters.length) chapters[currentIndex + 1],
+        if (currentIndex > 0) chapters[currentIndex - 1],
+      ];
+      _pageWindow.removeWhere(
+        (raw, _) => !identical(raw, currentRaw) && !neighbors.contains(raw),
+      );
+      for (final raw in [currentRaw, ...neighbors]) {
+        if (!raw.isCached) continue;
+        _pageWindow.putIfAbsent(
+          raw,
+          () => _ChapterPages(
+            identical(raw, currentRaw)
+                ? () => chapter
+                : () => _applyDisplayRules(raw),
+            geometry,
+          ),
+        );
+      }
+      final layout = _pageWindow[currentRaw]!;
+      if (_pageLayout != layout) {
         final leading = _chapterIndex > 0 ? 1 : 0;
-        final contentPage = _requestedLastPage
-            ? layout.pages.length - 1
-            : layout.pageForParagraph(_paragraphIndex);
+        final contentPage = layout.landingPage(
+          _paragraphIndex,
+          atEnd: _requestedLastPage,
+        );
         final oldController = _pageController;
         _pageController = PageController(
           initialPage: leading + contentPage,
           keepPage: false,
         );
         _pageLayout = layout;
-        _pageLayoutKey = layoutKey;
         _visiblePage = contentPage;
         if (oldController != null) {
           WidgetsBinding.instance.addPostFrameCallback(
@@ -1596,182 +1802,166 @@ class _ReaderScreenState extends State<ReaderScreen>
         }
       }
 
-      final layout = _pageLayout!;
       final pageController = _pageController!;
-      final chapters = book.chapters;
-      final currentRaw = _chapter!;
-      final currentIndex = _chapterIndex;
+      _schedulePageWarmup();
       final hasPrevious = currentIndex > 0;
-      final hasNext = currentIndex + 1 < chapters.length;
+      // An unfinished prefix is not the chapter boundary. Its existing indices
+      // never change as the same paginator appends canonical pages.
+      final hasNext = !layout.pending && currentIndex + 1 < chapters.length;
       final leading = hasPrevious ? 1 : 0;
-      final itemCount = layout.pages.length + leading + (hasNext ? 1 : 0);
+      final contentCount = layout.pages.length;
+      final itemCount = contentCount + leading + (hasNext ? 1 : 0);
       return Stack(
         // A controller's initialPage only applies to a fresh ScrollPosition.
         // Reusing the outgoing PageView leaves its sentinel under the new header.
         key: ObjectKey(pageController),
         children: [
-          PageView.builder(
-            key: const Key('reader-paged-view'),
-            controller: pageController,
-            itemCount: itemCount,
-            onPageChanged: (index) {
-              if (_loading ||
-                  _restoring ||
-                  !identical(pageController, _pageController)) {
-                return;
+          NotificationListener<ScrollEndNotification>(
+            onNotification: (event) {
+              if (event.depth == 0 && event.metrics is PageMetrics) {
+                _settlePagedTurn(pageController, layout, currentIndex);
               }
-              if (hasPrevious && index == 0) {
-                unawaited(_navigate(currentIndex - 1, boundary: true));
-                return;
-              }
-              final contentIndex = index - leading;
-              if (hasNext && contentIndex == layout.pages.length) {
-                unawaited(_navigate(currentIndex + 1, boundary: true));
-                return;
-              }
-              if (contentIndex < 0 || contentIndex >= layout.pages.length) {
-                return;
-              }
-              final anchor = layout.pages[contentIndex].anchorParagraphIndex;
-              if (_visiblePage != contentIndex || _paragraphIndex != anchor) {
-                setState(() {
-                  _selectedText = null;
-                  _visiblePage = contentIndex;
-                  _paragraphIndex = anchor;
-                });
-              }
-              _saveTimer?.cancel();
-              _saveTimer = Timer(const Duration(milliseconds: 500), _persist);
+              return false;
             },
-            itemBuilder: (context, index) {
-              final contentIndex = index - leading;
-              final previous = contentIndex < 0;
-              final next = contentIndex >= layout.pages.length;
-              final pageChapterIndex =
-                  currentIndex +
-                  (previous
-                      ? -1
-                      : next
-                      ? 1
-                      : 0);
-              final pageRaw = previous || next
-                  ? chapters[pageChapterIndex]
-                  : currentRaw;
-              final ReaderPage page;
-              if (previous || next) {
-                if (!pageRaw.isCached) {
-                  return Center(
-                    child: Text(previous ? '正在打开上一章…' : '正在打开下一章…'),
-                  );
+            child: PageView.builder(
+              key: const Key('reader-paged-view'),
+              physics: const _ReaderSnapPhysics(),
+              controller: pageController,
+              itemCount: itemCount,
+              itemBuilder: (context, index) {
+                final contentIndex = index - leading;
+                final previous = contentIndex < 0;
+                final next = contentIndex >= contentCount;
+                final pageChapterIndex =
+                    currentIndex +
+                    (previous
+                        ? -1
+                        : next
+                        ? 1
+                        : 0);
+                final pageRaw = previous || next
+                    ? chapters[pageChapterIndex]
+                    : currentRaw;
+                final ReaderPage page;
+                if (previous || next) {
+                  if (!pageRaw.isCached) {
+                    return Center(
+                      child: Text(previous ? '正在打开上一章…' : '正在打开下一章…'),
+                    );
+                  }
+                  final target = _pageWindow[pageRaw]!;
+                  final preview = target.edge(previous: previous);
+                  if (preview == null) {
+                    return _ColdPageEdge(
+                      chapter: target.display,
+                      previous: previous,
+                      inset: horizontalPadding,
+                      titleStyle: titleStyle,
+                      bodyStyle: bodyStyle,
+                      spacing: settings.paragraphSpacing,
+                    );
+                  }
+                  page = preview;
+                } else {
+                  page = layout.pages[contentIndex];
                 }
-                final preview = _boundaryPages.putIfAbsent(pageRaw, () {
-                  final text = BookTextRules.applyChapter(
-                    pageRaw.paragraphs,
-                    controller.effectiveTextRules(widget.bookId),
-                  );
-                  try {
-                    final pages = paginate(pageRaw, text).pages;
-                    return previous ? pages.last : pages.first;
-                  } on ArgumentError {
-                    // A very long title may require scrolling in the target chapter.
-                    return null;
-                  }
-                });
-                if (preview == null) return Center(child: Text(pageRaw.title));
-                page = preview;
-              } else {
-                page = layout.pages[contentIndex];
-              }
-              return SelectablePageSurface(
-                chromeVisible: _chromeVisible,
-                onTapZone: (direction) {
-                  if (direction == 0) {
-                    _toggleChrome();
-                  } else {
-                    unawaited(_turnPage(direction, itemCount));
-                  }
-                },
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 760),
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        horizontalPadding,
-                        _paperTop,
-                        horizontalPadding,
-                        _paperBottom,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (page.showsChapterHeader) ...[
-                            const SizedBox(height: _titleTop),
-                            Text(
-                              pageRaw.title,
-                              style: titleStyle,
-                              textScaler: TextScaler.noScaling,
-                            ),
-                            const SizedBox(height: _titleBodyGap),
-                          ],
-                          for (final fragment in page.fragments)
-                            Padding(
-                              padding: EdgeInsets.only(
-                                bottom: fragment.trailingSpacing,
+                return SelectablePageSurface(
+                  chromeVisible: _chromeVisible,
+                  onTapZone: (direction) {
+                    if (direction == 0) {
+                      _toggleChrome();
+                    } else {
+                      unawaited(
+                        _turnPage(direction, itemCount, animate: false),
+                      );
+                    }
+                  },
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 760),
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          horizontalPadding,
+                          _paperTop,
+                          horizontalPadding,
+                          _paperBottom,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (page.showsChapterHeader) ...[
+                              Text(
+                                pageRaw.title,
+                                style: titleStyle,
+                                textScaler: TextScaler.noScaling,
                               ),
-                              child: _markedParagraph(
-                                fragment.paragraphIndex,
-                                pageRaw.paragraphs[fragment.paragraphIndex],
-                                ReaderParagraph(
-                                  text: fragment.text,
-                                  selectOnHold:
-                                      !previous &&
-                                      !next &&
-                                      !_hasActiveDisplayRules,
-                                  highlights:
-                                      previous || next || _hasActiveDisplayRules
-                                      ? const []
-                                      : [
-                                          if (_selectedText case final selected?
-                                              when selected.paragraphIndex ==
-                                                  fragment.paragraphIndex)
-                                            ReaderTextHighlight(
-                                              text: selected.quote,
-                                              color: const Color(0xffd6bd65),
-                                            ),
-                                          ..._rangeHighlights(
-                                            fragment.paragraphIndex,
-                                            pageRaw.paragraphs[fragment
-                                                .paragraphIndex],
-                                          ),
-                                        ],
-                                  onSelectionChanged: (value) {
-                                    if (_visiblePage == contentIndex &&
-                                        identical(_chapter, currentRaw)) {
-                                      _onParagraphSelection(
-                                        fragment.paragraphIndex,
-                                        value,
-                                      );
-                                    }
-                                  },
-                                  isContinuation: fragment.isContinuation,
-                                  indent: fragment.indent,
-                                  style: bodyStyle,
+                              const SizedBox(height: _titleBodyGap),
+                            ],
+                            for (final fragment in page.fragments)
+                              Padding(
+                                padding: EdgeInsets.only(
+                                  bottom: fragment.trailingSpacing,
                                 ),
-                                chapterIndex: pageChapterIndex,
+                                child: _markedParagraph(
+                                  fragment.paragraphIndex,
+                                  pageRaw.paragraphs[fragment.paragraphIndex],
+                                  ReaderParagraph(
+                                    text: fragment.text,
+                                    selectOnHold:
+                                        !previous &&
+                                        !next &&
+                                        !_hasActiveDisplayRules,
+                                    highlights:
+                                        previous ||
+                                            next ||
+                                            _hasActiveDisplayRules
+                                        ? const []
+                                        : [
+                                            if (_selectedText
+                                                case final selected?
+                                                when selected.paragraphIndex ==
+                                                    fragment.paragraphIndex)
+                                              ReaderTextHighlight(
+                                                text: selected.quote,
+                                                color: const Color(0xffd6bd65),
+                                              ),
+                                            ..._rangeHighlights(
+                                              fragment.paragraphIndex,
+                                              pageRaw.paragraphs[fragment
+                                                  .paragraphIndex],
+                                            ),
+                                          ],
+                                    onSelectionChanged: (value) {
+                                      if (_visiblePage == contentIndex &&
+                                          identical(_chapter, currentRaw)) {
+                                        _onParagraphSelection(
+                                          fragment.paragraphIndex,
+                                          value,
+                                        );
+                                      }
+                                    },
+                                    isContinuation: fragment.isContinuation,
+                                    pageBreak: fragment.pageBreak,
+                                    style: bodyStyle,
+                                  ),
+                                  chapterIndex: pageChapterIndex,
+                                ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
           Offstage(
             child: Text(
-              '${_visiblePage + 1}/${layout.pages.length}',
+              layout.pending
+                  ? '第${_visiblePage + 1}页'
+                  : '${_visiblePage + 1}/$contentCount',
               key: const Key('reader-page-indicator'),
             ),
           ),
@@ -1791,13 +1981,19 @@ class _ReaderScreenState extends State<ReaderScreen>
           current.chapters.isNotEmpty &&
           !_matchesBinding(current);
       if (bindingChanged) _scheduleBindingReload();
+      if (_pageGeometry != null &&
+          (settings.flow != ReaderFlow.paged ||
+              bindingChanged ||
+              current == null)) {
+        _clearPageWindow();
+      }
       final nextDisabled =
           _loading ||
           bindingChanged ||
           ((_chapter == null || _pendingTurn != null) &&
               _chapterIndex + 1 == book.chapters.length) ||
           (_error != null && _pendingTurn?.index == book.chapters.length - 1);
-      final palette = ReaderPalette.of(settings.theme);
+      final palette = ReaderPalette.effective(context, settings.theme);
       final dark = palette.isDark;
       final background = palette.background;
       final ink = palette.ink;
@@ -1807,17 +2003,8 @@ class _ReaderScreenState extends State<ReaderScreen>
         onPopInvokedWithResult: (didPop, result) {
           if (!didPop) _leave();
         },
-        child: Theme(
-          data: Theme.of(context).copyWith(
-            brightness: dark ? Brightness.dark : Brightness.light,
-            iconTheme: IconThemeData(color: ink),
-            extensions: [
-              ...Theme.of(
-                context,
-              ).extensions.values.where((e) => e is! ChromeColors),
-              ChromeColors(ink: ink, muted: muted, surface: background),
-            ],
-          ),
+        child: ReaderPaper(
+          palette: palette,
           // A cold failure has no readable chapter to operate on. Keep the
           // reader chrome for an in-place failure only when text already exists.
           child: _chapter == null && _error != null && !bindingChanged
@@ -1863,6 +2050,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                           : _readerImmersiveHead(book: book, muted: muted);
                       final tools = _chromeVisible
                           ? _readerToolChrome(
+                              palette: palette,
                               book: book,
                               settings: settings,
                               background: background,
@@ -2035,6 +2223,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
 
     return ChapterLoadError(
+      preference: controller.settings.theme,
       error: error,
       onReturn: standalone
           ? (cachedIndex == savedIndex ? readCache : _leave)
@@ -2190,7 +2379,15 @@ class _ReaderScreenState extends State<ReaderScreen>
           child: SizedBox(
             height: _immersiveHeadHeight,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 29),
+              // Shift the running head toward the text, not the body downward.
+              padding: EdgeInsets.fromLTRB(
+                29,
+                (_immersiveHeadHeight -
+                        MediaQuery.textScalerOf(context).scale(10) * 1.65)
+                    .clamp(0.0, 16.0),
+                29,
+                0,
+              ),
               child: Row(
                 children: [
                   Expanded(
@@ -2241,6 +2438,7 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   /// 设计稿底栏：进度滑条 + 上一/下一 + 四等宽带文案工具。
   Widget _readerToolChrome({
+    required ReaderPalette palette,
     required Book book,
     required ReaderSettings settings,
     required Color background,
@@ -2257,7 +2455,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     final progressValue = usePages
         ? (_visiblePage + 1).clamp(1, pageTotal).toDouble()
         : (_chapterIndex + 1).clamp(1, chapterTotal).toDouble();
-    final night = ReaderPalette.of(settings.theme).isDark;
+    final night = palette.isDark;
     final toolInk = night ? ink : const Color(0xFF727783);
     final progressInk = night ? ink : const Color(0xFF797A7E);
     final navStyle = TextButton.styleFrom(
@@ -2342,44 +2540,51 @@ class _ReaderScreenState extends State<ReaderScreen>
                       ),
                       const SizedBox(width: 16),
                       Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 3,
-                            activeTrackColor: const Color(0xFF6E86A5),
-                            inactiveTrackColor: progressInk.withValues(
-                              alpha: .25,
-                            ),
-                            thumbColor: const Color(0xFF6E86A5),
-                            thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 7,
-                            ),
-                            overlayShape: SliderComponentShape.noOverlay,
-                            tickMarkShape: SliderTickMarkShape.noTickMark,
-                          ),
-                          child: SizedBox(
-                            height: 22,
-                            child: Slider(
-                              key: const Key('reader-progress-slider'),
-                              padding: EdgeInsets.zero,
-                              min: 1,
-                              max: progressMax,
-                              divisions: progressMax > 1
-                                  ? progressMax.round() - 1
-                                  : null,
-                              value: progressValue,
-                              onChanged: _loading
-                                  ? null
-                                  : (value) {
-                                      final next = value.round() - 1;
-                                      if (usePages) {
-                                        unawaited(_goToPage(next));
-                                      } else if (next != _chapterIndex) {
-                                        unawaited(_jump(next));
-                                      }
-                                    },
-                            ),
-                          ),
-                        ),
+                        child: usePages && _pageLayout?.pending != false
+                            ? const Center(child: Text('正在计算页数…'))
+                            : SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 3,
+                                  activeTrackColor: const Color(0xFF6E86A5),
+                                  inactiveTrackColor: progressInk.withValues(
+                                    alpha: .25,
+                                  ),
+                                  thumbColor: const Color(0xFF6E86A5),
+                                  thumbShape: const RoundSliderThumbShape(
+                                    enabledThumbRadius: 7,
+                                  ),
+                                  overlayShape: SliderComponentShape.noOverlay,
+                                  trackShape: _ReaderProgressTrack(
+                                    progressMax.toInt() - 1,
+                                  ),
+                                  tickMarkShape: _ReaderProgressTrack.dot,
+                                  activeTickMarkColor: background,
+                                  inactiveTickMarkColor: progressInk,
+                                ),
+                                child: SizedBox(
+                                  height: 22,
+                                  child: Slider(
+                                    key: const Key('reader-progress-slider'),
+                                    padding: EdgeInsets.zero,
+                                    min: 1,
+                                    max: progressMax,
+                                    divisions: progressMax > 1
+                                        ? progressMax.round() - 1
+                                        : null,
+                                    value: progressValue,
+                                    onChanged: _loading
+                                        ? null
+                                        : (value) {
+                                            final next = value.round() - 1;
+                                            if (usePages) {
+                                              unawaited(_goToPage(next));
+                                            } else if (next != _chapterIndex) {
+                                              unawaited(_jump(next));
+                                            }
+                                          },
+                                  ),
+                                ),
+                              ),
                       ),
                       const SizedBox(width: 16),
                       TextButton(
@@ -2455,7 +2660,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     final anchor = _selectedText;
     final index = anchor?.resolve(controller.book(widget.bookId));
     if (anchor == null || index == null || _hasActiveDisplayRules) {
-      showMessage(context, '无法核对选中文字的原文。');
+      showOperationError(context, '无法核对选中文字的原文。');
       return;
     }
     final matches = controller.readerRangeMarksAt(
@@ -2483,23 +2688,19 @@ class _ReaderScreenState extends State<ReaderScreen>
     try {
       if (writeNote) {
         setState(() => _writingSelectionNote = true);
-        final saved = await showModalBottomSheet<bool>(
+        final saved = await showReaderSheet<bool>(
           context: context,
+          preference: controller.settings.theme,
           showDragHandle: false,
-          isScrollControlled: true,
           barrierColor: Colors.transparent,
-          backgroundColor: Colors.white,
+          paper: false,
           shape: const RoundedRectangleBorder(
             borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
           ),
-          constraints: const BoxConstraints(maxWidth: 600),
-          builder: (_) => Theme(
-            data: appTheme(),
-            child: SelectedNoteSheet(
-              quote: anchor.quote,
-              initialNote: match?.note ?? '',
-              onSave: save,
-            ),
+          builder: (_) => SelectedNoteSheet(
+            quote: anchor.quote,
+            initialNote: match?.note ?? '',
+            onSave: save,
           ),
         );
         if (saved != true) return;
@@ -2511,7 +2712,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         showMessage(context, writeNote ? '笔记已保存' : '已划线');
       }
     } catch (e) {
-      if (mounted) showMessage(context, errorMessage(e));
+      if (mounted) showOperationError(context, errorMessage(e));
     } finally {
       if (mounted && _writingSelectionNote) {
         setState(() => _writingSelectionNote = false);
@@ -2633,18 +2834,12 @@ class _ReaderScreenState extends State<ReaderScreen>
     final displayRulesActive = controller
         .effectiveTextRules(widget.bookId)
         .any((rule) => rule.enabled);
-    final hit = await showModalBottomSheet<BookTextHit>(
+    final hit = await showReaderSheet<BookTextHit>(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: _readerSheetColor,
-      constraints: const BoxConstraints(maxWidth: 600),
-      builder: (_) => Theme(
-        data: _readerSheetTheme(),
-        child: ReaderSearchSheet(
-          book: start,
-          displayRulesActive: displayRulesActive,
-        ),
+      preference: controller.settings.theme,
+      builder: (_) => ReaderSearchSheet(
+        book: start,
+        displayRulesActive: displayRulesActive,
       ),
     );
     if (!mounted || hit == null) return;
@@ -2655,7 +2850,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         hit.chapterIndex >= latest.chapters.length ||
         latest.chapters[hit.chapterIndex].id != hit.chapterId ||
         !latest.chapters[hit.chapterIndex].isCached) {
-      showMessage(context, '书籍来源或缓存已变化，请重新查找。');
+      showOperationError(context, '书籍来源或缓存已变化，请重新查找。');
       return;
     }
     await _jump(hit.chapterIndex, hit.paragraphIndex);
@@ -2669,11 +2864,10 @@ class _ReaderScreenState extends State<ReaderScreen>
       book: book,
     );
     if (switched != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已切换到 ${switched.sourceLabel}。'),
-          action: SnackBarAction(label: '从目录修正', onPressed: _showToc),
-        ),
+      showSourceSwitchSuccess(
+        context,
+        switched.sourceLabel,
+        onCorrect: _showToc,
       );
     }
   }
@@ -2718,7 +2912,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (!_canUseLoad(generation) || !relayout) return;
     setState(() {
       _paragraphIndex = anchor;
-      _pageLayoutKey = null;
+      _pageLayout = null;
       _restoring = true;
     });
     _scheduleRestore(anchor);
@@ -2733,62 +2927,121 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (!controller.settings.assistantEnabled ||
         selected == null ||
         sourceIndex == null) {
-      showMessage(context, '请先启用助手，并选择可核对的原文。');
+      showOperationError(context, '请先启用助手，并选择可核对的原文。');
       return;
     }
-    showModalBottomSheet<void>(
+    showReaderSheet<void>(
       context: context,
-      isScrollControlled: true,
+      preference: controller.settings.theme,
       showDragHandle: false,
+      paper: false,
       barrierColor: const Color(0x3D141B26),
       backgroundColor: Colors.transparent,
       constraints: const BoxConstraints(maxWidth: 620),
-      builder: (_) => Theme(
-        data: appTheme(),
-        child: ReadingAssistantSheet.forAnchor(
-          book: book,
-          controller: controller,
-          chapterIndex: sourceIndex,
-          paragraphIndex: selected.paragraphIndex,
-          selectedText: selected.quote,
-          onOpenReference: () {
-            // Keep a split paragraph on the precise page that supplied the quote.
-            final page = _pageLayout?.pages.elementAtOrNull(_visiblePage);
-            final samePage = page?.fragments.any(
-              (f) =>
-                  f.paragraphIndex == selected.paragraphIndex &&
-                  f.text.contains(selected.quote),
-            );
-            if (controller.settings.flow == ReaderFlow.paged &&
-                _chapterIndex == sourceIndex &&
-                samePage == true) {
-              if (mounted) setState(() => _selectedText = selected);
-            } else {
-              unawaited(_jump(sourceIndex, selected.paragraphIndex));
-            }
-          },
-        ),
+      builder: (_) => ReadingAssistantSheet.forAnchor(
+        book: book,
+        controller: controller,
+        chapterIndex: sourceIndex,
+        paragraphIndex: selected.paragraphIndex,
+        selectedText: selected.quote,
+        onOpenReference: () {
+          // Keep a split paragraph on the precise page that supplied the quote.
+          final page = _pageLayout?.pages.elementAtOrNull(_visiblePage);
+          final samePage = page?.fragments.any(
+            (f) =>
+                f.paragraphIndex == selected.paragraphIndex &&
+                f.text.contains(selected.quote),
+          );
+          if (controller.settings.flow == ReaderFlow.paged &&
+              _chapterIndex == sourceIndex &&
+              samePage == true) {
+            if (mounted) setState(() => _selectedText = selected);
+          } else {
+            unawaited(_jump(sourceIndex, selected.paragraphIndex));
+          }
+        },
       ),
     );
   }
 
   void _addNote() {
     _paragraphIndex = _visibleParagraph();
-    showModalBottomSheet<void>(
+    showReaderSheet<void>(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: _readerSheetColor,
-      constraints: const BoxConstraints(maxWidth: 600),
-      builder: (context) => Theme(
-        data: _readerSheetTheme(),
-        child: NoteComposer(
-          controller: controller,
-          book: book,
-          chapterIndex: _chapterIndex,
-          paragraphIndex: _paragraphIndex,
-        ),
+      preference: controller.settings.theme,
+      builder: (context) => NoteComposer(
+        controller: controller,
+        book: book,
+        chapterIndex: _chapterIndex,
+        paragraphIndex: _paragraphIndex,
       ),
     );
+  }
+}
+
+/// Keep Material's round ticks even when the real divisions are too dense.
+class _ReaderProgressTrack extends RoundedRectSliderTrackShape {
+  const _ReaderProgressTrack(this.divisions);
+
+  final int divisions;
+  static const dot = RoundSliderTickMarkShape(tickMarkRadius: 1.5);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset, {
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required Animation<double> enableAnimation,
+    required TextDirection textDirection,
+    required Offset thumbCenter,
+    Offset? secondaryOffset,
+    bool isEnabled = false,
+    bool isDiscrete = false,
+    double additionalActiveTrackHeight = 2,
+  }) {
+    super.paint(
+      context,
+      offset,
+      parentBox: parentBox,
+      sliderTheme: sliderTheme,
+      enableAnimation: enableAnimation,
+      textDirection: textDirection,
+      thumbCenter: thumbCenter,
+      secondaryOffset: secondaryOffset,
+      isEnabled: isEnabled,
+      isDiscrete: isDiscrete,
+      additionalActiveTrackHeight: additionalActiveTrackHeight,
+    );
+    if (!isDiscrete) return;
+    final track = getPreferredRect(
+      parentBox: parentBox,
+      offset: offset,
+      sliderTheme: sliderTheme,
+      isEnabled: isEnabled,
+      isDiscrete: isDiscrete,
+    );
+    // Slider paints every tick itself when their centres are at least three
+    // tick widths apart; otherwise it skips the lot. Sample only in that case.
+    final span = track.width - track.height;
+    final diameter = dot
+        .getPreferredSize(isEnabled: isEnabled, sliderTheme: sliderTheme)
+        .width;
+    final intervals = (span / (3 * diameter)).floor();
+    if (intervals < 1 || divisions <= intervals) return;
+    for (var i = 0; i <= intervals; i++) {
+      final stop = (i * divisions / intervals).round();
+      final x = track.left + track.height / 2 + span * stop / divisions;
+      dot.paint(
+        context,
+        Offset(x, track.center.dy),
+        parentBox: parentBox,
+        sliderTheme: sliderTheme,
+        enableAnimation: enableAnimation,
+        textDirection: textDirection,
+        thumbCenter: thumbCenter,
+        isEnabled: isEnabled,
+      );
+    }
   }
 }

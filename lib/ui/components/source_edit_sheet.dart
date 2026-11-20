@@ -102,7 +102,6 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
   bool _enabled = true;
   bool _enabledExplore = true;
   bool _saving = false;
-  String? _error;
 
   @override
   void initState() {
@@ -231,18 +230,14 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
       try {
         _loadFrom(_parseRaw());
       } catch (error) {
-        setState(() => _error = errorMessage(error));
+        showOperationError(context, errorMessage(error));
         return;
       }
-      setState(() {
-        _section = index;
-        _error = null;
-      });
+      setState(() => _section = index);
       return;
     }
     setState(() {
       _section = index;
-      _error = null;
     });
     if (index == _jsonSection) {
       _raw.text = const JsonEncoder.withIndent('  ').convert(_mergedJson());
@@ -253,7 +248,6 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
     if (_saving) return;
     setState(() {
       _saving = true;
-      _error = null;
     });
     try {
       final edited = _section == _jsonSection ? _parseRaw() : _build();
@@ -267,10 +261,8 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
       Navigator.pop(context, true);
     } catch (error) {
       if (!mounted) return;
-      setState(() {
-        _error = errorMessage(error);
-        _saving = false;
-      });
+      setState(() => _saving = false);
+      showOperationError(context, errorMessage(error));
     }
   }
 
@@ -312,7 +304,7 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
               const SizedBox(height: 6),
               Text(
                 '保存后会立即用于“${widget.source.name}”的搜索与发现。',
-                style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                style: TextStyle(fontSize: 12, color: context.appColors.muted),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -334,10 +326,6 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
               Flexible(
                 child: SingleChildScrollView(child: _buildSection(context)),
               ),
-              if (_error != null) ...[
-                const SizedBox(height: 12),
-                _ErrorBanner(message: _error!),
-              ],
               const SizedBox(height: 12),
               Row(
                 children: [
@@ -372,9 +360,9 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
       children: [
         Text(
           group.hint,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 12,
-            color: AppColors.muted,
+            color: context.appColors.muted,
             height: 1.7,
           ),
         ),
@@ -405,9 +393,9 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
         const SizedBox(height: 4),
         Text(
           '规则支持 CSS、XPath 子集与 JSONPath；留空表示这个字段沿用默认取法。',
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 12,
-            color: AppColors.muted,
+            color: context.appColors.muted,
             height: 1.7,
           ),
         ),
@@ -465,9 +453,13 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
   Widget _buildJsonSection(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const Text(
+      Text(
         '直接编辑原始 JSON。保存时整体生效；本项目不认识的字段会原样保留，方便在客户端之间互相导入。',
-        style: TextStyle(fontSize: 12, color: AppColors.muted, height: 1.7),
+        style: TextStyle(
+          fontSize: 12,
+          color: context.appColors.muted,
+          height: 1.7,
+        ),
       ),
       const SizedBox(height: 12),
       TextField(
@@ -512,10 +504,10 @@ class _LabeledField extends StatelessWidget {
       children: [
         Text(
           label,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w600,
-            color: AppColors.muted,
+            color: context.appColors.muted,
           ),
         ),
         const SizedBox(height: 6),
@@ -551,9 +543,9 @@ class _SwitchRow extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
     decoration: BoxDecoration(
-      color: AppColors.background,
+      color: context.appColors.background,
       borderRadius: BorderRadius.circular(10),
-      border: Border.all(color: AppColors.line),
+      border: Border.all(color: context.appColors.line),
     ),
     child: Row(
       children: [
@@ -565,9 +557,9 @@ class _SwitchRow extends StatelessWidget {
               const SizedBox(height: 2),
               Text(
                 description,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11,
-                  color: AppColors.muted,
+                  color: context.appColors.muted,
                   height: 1.5,
                 ),
               ),
@@ -577,32 +569,14 @@ class _SwitchRow extends StatelessWidget {
         Switch(
           key: switchKey,
           value: value,
-          activeThumbColor: Colors.white,
-          activeTrackColor: AppColors.ink,
+          activeThumbColor: context.appColors.onPrimary,
+          activeTrackColor: context.appTone(
+            AppColors.ink,
+            AppPalette.dark.blue,
+          ),
           onChanged: onChanged,
         ),
       ],
-    ),
-  );
-}
-
-class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner({required this.message});
-
-  final String message;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    key: const Key('source-edit-error'),
-    width: double.infinity,
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-    decoration: BoxDecoration(
-      color: const Color(0xFFFDECEC),
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Text(
-      message,
-      style: const TextStyle(fontSize: 12, color: Color(0xFFB54444)),
     ),
   );
 }

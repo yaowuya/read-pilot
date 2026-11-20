@@ -44,7 +44,7 @@ class _ReaderMarkSheetState extends State<ReaderMarkSheet> {
       await widget.onSave(_color, _note.text);
       if (mounted) Navigator.pop(context);
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -60,7 +60,7 @@ class _ReaderMarkSheetState extends State<ReaderMarkSheet> {
       await widget.onDelete!();
       if (mounted) Navigator.pop(context);
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -100,7 +100,7 @@ class _ReaderMarkSheetState extends State<ReaderMarkSheet> {
             widget.isSelectedText
                 ? '只标注当前滚动段落中唯一的文字片段。内容、来源或唯一性变化后，旧标注会自动失效。'
                 : '只标注当前显示段落，正文、书源和阅读进度不会被改写。内容或来源变化后，旧标注会自动失效。',
-            style: const TextStyle(color: AppColors.muted, height: 1.7),
+            style: TextStyle(color: context.appColors.muted, height: 1.7),
           ),
           const SizedBox(height: 16),
           Container(
@@ -128,6 +128,13 @@ class _ReaderMarkSheetState extends State<ReaderMarkSheet> {
                   label: Text(_colorLabel(color)),
                   selected: _color == color,
                   selectedColor: _colorValue(color),
+                  // The marker swatches stay pastel in both appearances.
+                  labelStyle: context.appColors.isDark && _color == color
+                      ? const TextStyle(color: AppColors.ink)
+                      : null,
+                  checkmarkColor: context.appColors.isDark
+                      ? AppColors.ink
+                      : null,
                   onSelected: _busy
                       ? null
                       : (_) => setState(() => _color = color),

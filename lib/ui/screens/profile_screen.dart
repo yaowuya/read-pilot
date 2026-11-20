@@ -124,14 +124,14 @@ class ProfileScreen extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 30),
-            const Center(
+            Center(
               child: Text(
                 '读得慢一点，也没有关系。',
                 style: TextStyle(
                   fontSize: 13,
                   fontFamily: 'NotoSerifSC',
                   height: 2.2,
-                  color: AppColors.muted,
+                  color: context.appColors.muted,
                 ),
               ),
             ),
@@ -144,10 +144,13 @@ class ProfileScreen extends StatelessWidget {
 
   Widget _header(BuildContext context) => Row(
     children: [
-      const ExcludeSemantics(
+      ExcludeSemantics(
         child: CircleAvatar(
           radius: 28.5,
-          backgroundColor: Color(0xFFEDF4FB),
+          backgroundColor: context.appTone(
+            const Color(0xFFEDF4FB),
+            context.appColors.softBlue,
+          ),
           child: Text(
             '阅',
             style: TextStyle(
@@ -155,13 +158,16 @@ class ProfileScreen extends StatelessWidget {
               fontSize: 23,
               height: 1.2,
               fontWeight: FontWeight.w400,
-              color: Color(0xFF7E9ABB),
+              color: context.appTone(
+                const Color(0xFF7E9ABB),
+                context.appColors.blue,
+              ),
             ),
           ),
         ),
       ),
       const SizedBox(width: 16),
-      const Expanded(
+      Expanded(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -179,7 +185,7 @@ class ProfileScreen extends StatelessWidget {
               style: TextStyle(
                 fontSize: 11,
                 height: 1.2,
-                color: AppColors.muted,
+                color: context.appColors.muted,
               ),
             ),
           ],
@@ -190,7 +196,7 @@ class ProfileScreen extends StatelessWidget {
         tooltip: '设置',
         onPressed: onSettings,
         icon: const Icon(DesignIcons.settings, size: 21),
-        color: AppColors.muted,
+        color: context.appColors.muted,
       ),
     ],
   );
@@ -204,13 +210,13 @@ class ProfileScreen extends StatelessWidget {
   }) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 23),
     decoration: BoxDecoration(
-      color: AppColors.panel,
+      color: context.appColors.panel,
       borderRadius: BorderRadius.circular(AppRadii.card),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Row(
+        Row(
           children: [
             Expanded(
               child: Text(
@@ -219,117 +225,157 @@ class ProfileScreen extends StatelessWidget {
                   fontSize: 10,
                   height: 1.2,
                   letterSpacing: 1,
-                  color: Color(0xFF929BA7),
+                  color: context.appTone(
+                    const Color(0xFF929BA7),
+                    context.appColors.muted,
+                  ),
                 ),
               ),
             ),
-            Icon(DesignIcons.chevronRight, size: 18, color: Color(0xFFB0B7C1)),
+            Icon(
+              DesignIcons.chevronRight,
+              size: 18,
+              color: context.appTone(
+                const Color(0xFFB0B7C1),
+                context.appColors.muted,
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 16),
         Row(
           children: [
-            _durationStat(hours, minutes),
-            _stat('$finished', '本', '读完的书'),
-            _stat('$notes', '条', '读书笔记'),
+            _durationStat(context, hours, minutes),
+            _stat(context, '$finished', '本', '读完的书'),
+            _stat(context, '$notes', '条', '读书笔记'),
           ],
         ),
       ],
     ),
   );
 
-  Widget _durationStat(int hours, int minutes) => Expanded(
-    child: Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
+  Widget _durationStat(BuildContext context, int hours, int minutes) =>
+      Expanded(
+        child: Column(
           children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  '$hours',
+                  style: TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w400,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF3B4656),
+                      context.appColors.ink,
+                    ),
+                  ),
+                ),
+                Text(
+                  '时',
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF9FA7B2),
+                      context.appColors.muted,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Text(
+                  '$minutes',
+                  style: TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w400,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF3B4656),
+                      context.appColors.ink,
+                    ),
+                  ),
+                ),
+                Text(
+                  '分',
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF9FA7B2),
+                      context.appColors.muted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             Text(
-              '$hours',
-              style: const TextStyle(
-                fontSize: 23,
-                fontWeight: FontWeight.w400,
-                height: 1.2,
-                color: Color(0xFF3B4656),
-              ),
-            ),
-            const Text(
-              '时',
+              '累计阅读',
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 10,
                 height: 1.2,
-                color: Color(0xFF9FA7B2),
-              ),
-            ),
-            const SizedBox(width: 2),
-            Text(
-              '$minutes',
-              style: const TextStyle(
-                fontSize: 23,
-                fontWeight: FontWeight.w400,
-                height: 1.2,
-                color: Color(0xFF3B4656),
-              ),
-            ),
-            const Text(
-              '分',
-              style: TextStyle(
-                fontSize: 11,
-                height: 1.2,
-                color: Color(0xFF9FA7B2),
+                color: context.appTone(
+                  const Color(0xFF9DA5B1),
+                  context.appColors.muted,
+                ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        const Text(
-          '累计阅读',
-          style: TextStyle(fontSize: 10, height: 1.2, color: Color(0xFF9DA5B1)),
-        ),
-      ],
-    ),
-  );
+      );
 
-  Widget _stat(String value, String unit, String label) => Expanded(
-    child: Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
+  Widget _stat(BuildContext context, String value, String unit, String label) =>
+      Expanded(
+        child: Column(
           children: [
-            Text(
-              value,
-              style: const TextStyle(
-                fontSize: 23,
-                fontWeight: FontWeight.w400,
-                height: 1.2,
-                color: Color(0xFF3B4656),
-              ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w400,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF3B4656),
+                      context.appColors.ink,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 3),
+                Text(
+                  unit,
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.2,
+                    color: context.appTone(
+                      const Color(0xFF9FA7B2),
+                      context.appColors.muted,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 3),
+            const SizedBox(height: 8),
             Text(
-              unit,
-              style: const TextStyle(
-                fontSize: 11,
+              label,
+              style: TextStyle(
+                fontSize: 10,
                 height: 1.2,
-                color: Color(0xFF9FA7B2),
+                color: context.appTone(
+                  const Color(0xFF9DA5B1),
+                  context.appColors.muted,
+                ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 10,
-            height: 1.2,
-            color: Color(0xFF9DA5B1),
-          ),
-        ),
-      ],
-    ),
-  );
+      );
 }

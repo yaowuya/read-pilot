@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../domain/reader_mark.dart';
 import '../design_icons.dart';
+import '../theme.dart';
 import 'common.dart';
 
 class SelectedNoteSheet extends StatefulWidget {
@@ -34,7 +35,7 @@ class _SelectedNoteSheetState extends State<SelectedNoteSheet> {
     } catch (e) {
       if (mounted) {
         setState(() => _busy = false);
-        showMessage(context, errorMessage(e));
+        showOperationError(context, errorMessage(e));
       }
     }
   }
@@ -58,7 +59,10 @@ class _SelectedNoteSheetState extends State<SelectedNoteSheet> {
               width: 33,
               height: 4,
               decoration: BoxDecoration(
-                color: const Color(0xffdfe3e9),
+                color: context.appTone(
+                  const Color(0xffdfe3e9),
+                  context.appColors.line,
+                ),
                 borderRadius: BorderRadius.circular(4),
               ),
             ),
@@ -75,10 +79,13 @@ class _SelectedNoteSheetState extends State<SelectedNoteSheet> {
               IconButton(
                 tooltip: '关闭笔记',
                 onPressed: _busy ? null : () => Navigator.pop(context),
-                icon: const Icon(
+                icon: Icon(
                   DesignIcons.close,
                   size: 19,
-                  color: Color(0xff8e96a3),
+                  color: context.appTone(
+                    const Color(0xff8e96a3),
+                    context.appColors.muted,
+                  ),
                 ),
               ),
             ],
@@ -95,11 +102,14 @@ class _SelectedNoteSheetState extends State<SelectedNoteSheet> {
               widget.quote,
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 fontFamily: 'NotoSerifSC',
                 fontSize: 13,
                 height: 1.9,
-                color: Color(0xff75737b),
+                color: context.appTone(
+                  const Color(0xff75737b),
+                  context.appColors.muted,
+                ),
               ),
             ),
           ),
@@ -111,9 +121,15 @@ class _SelectedNoteSheetState extends State<SelectedNoteSheet> {
             maxLines: 5,
             maxLength: ReaderMark.maxNoteCharacters,
             style: const TextStyle(fontSize: 13, height: 1.8),
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               hintText: '这一句，让你想到了什么？',
-              hintStyle: TextStyle(fontSize: 13, color: Color(0xff858b96)),
+              hintStyle: TextStyle(
+                fontSize: 13,
+                color: context.appTone(
+                  const Color(0xff858b96),
+                  context.appColors.muted,
+                ),
+              ),
               contentPadding: EdgeInsets.symmetric(vertical: 12),
               counterText: '',
               filled: false,

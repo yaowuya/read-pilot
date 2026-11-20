@@ -91,7 +91,7 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
       try {
         await widget.controller.clearReadingActivities();
       } catch (error) {
-        if (context.mounted) showMessage(context, errorMessage(error));
+        if (context.mounted) showOperationError(context, errorMessage(error));
       }
     }
   }
@@ -150,11 +150,14 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                 const SectionLabel('阅读足迹'),
                 if (activities.isNotEmpty) _filterRow(books),
                 if (activities.isEmpty)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.symmetric(vertical: 20),
                     child: Text(
                       '打开或切换章节后，会在当前设备留下阅读足迹。',
-                      style: TextStyle(color: AppColors.muted, fontSize: 12),
+                      style: TextStyle(
+                        color: context.appColors.muted,
+                        fontSize: 12,
+                      ),
                     ),
                   )
                 else if (filtered.isEmpty)
@@ -183,7 +186,10 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
         width: 190,
         padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
-          color: const Color(0xFFF3F5F8),
+          color: context.appTone(
+            const Color(0xFFF3F5F8),
+            context.appColors.panel,
+          ),
           borderRadius: BorderRadius.circular(8),
         ),
         child: Row(
@@ -204,7 +210,7 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
-          color: active ? Colors.white : Colors.transparent,
+          color: active ? context.appColors.surface : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
         ),
         child: Text(
@@ -212,7 +218,15 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 11,
-            color: active ? const Color(0xFF414E61) : const Color(0xFF89919D),
+            color: active
+                ? context.appTone(
+                    const Color(0xFF414E61),
+                    context.appColors.ink,
+                  )
+                : context.appTone(
+                    const Color(0xFF89919D),
+                    context.appColors.muted,
+                  ),
           ),
         ),
       ),
@@ -228,10 +242,10 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
         children: [
           Text(
             _lastWeek ? '上周阅读时长' : '本周阅读时长',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 12,
               height: 1.3,
-              color: AppColors.muted,
+              color: context.appColors.muted,
             ),
           ),
           const SizedBox(height: 15),
@@ -241,38 +255,50 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
               children: [
                 TextSpan(
                   text: '$hours',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 42,
                     height: 1.2,
                     fontWeight: FontWeight.w400,
-                    color: AppColors.ink,
+                    color: context.appColors.ink,
                   ),
                 ),
-                const TextSpan(
+                TextSpan(
                   text: ' 小时 ',
-                  style: TextStyle(fontSize: 14, color: AppColors.muted),
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: context.appColors.muted,
+                  ),
                 ),
                 TextSpan(
                   text: '$minutes',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 42,
                     height: 1.2,
                     fontWeight: FontWeight.w400,
-                    color: AppColors.ink,
+                    color: context.appColors.ink,
                   ),
                 ),
-                const TextSpan(
+                TextSpan(
                   text: ' 分钟 ',
-                  style: TextStyle(fontSize: 14, color: AppColors.muted),
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: context.appColors.muted,
+                  ),
                 ),
               ],
             ),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 15),
-          const Text(
+          Text(
             '慢慢读，也在慢慢积累',
-            style: TextStyle(fontSize: 11, color: Color(0xFF768879)),
+            style: TextStyle(
+              fontSize: 11,
+              color: context.appTone(
+                const Color(0xFF768879),
+                context.appColors.positive,
+              ),
+            ),
           ),
         ],
       ),
@@ -291,8 +317,8 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
           (MediaQuery.textScalerOf(context).scale(10) - 10).clamp(0, 80) * 4,
       margin: const EdgeInsets.only(top: 26),
       padding: const EdgeInsets.symmetric(horizontal: 4),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: AppColors.line)),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: context.appColors.line)),
       ),
       alignment: Alignment.bottomCenter,
       child: Row(
@@ -307,9 +333,12 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                   children: [
                     Text(
                       '${values[index]}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 9,
-                        color: Color(0xFFA5ADB8),
+                        color: context.appTone(
+                          const Color(0xFFA5ADB8),
+                          context.appColors.muted,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -319,8 +348,14 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                       height: peak == 0 ? 1 : 1 + 89 * values[index] / peak,
                       decoration: BoxDecoration(
                         color: !_lastWeek && index == DateTime.now().weekday - 1
-                            ? const Color(0xFF6C96D4)
-                            : const Color(0xFFE6EDF8),
+                            ? context.appTone(
+                                const Color(0xFF6C96D4),
+                                context.appColors.blue,
+                              )
+                            : context.appTone(
+                                const Color(0xFFE6EDF8),
+                                context.appColors.blue.withValues(alpha: .55),
+                              ),
                         borderRadius: const BorderRadius.vertical(
                           top: Radius.circular(3),
                         ),
@@ -329,9 +364,12 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                     const SizedBox(height: 8),
                     Text(
                       _weekdays[index],
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 10,
-                        color: Color(0xFFA5ADB8),
+                        color: context.appTone(
+                          const Color(0xFFA5ADB8),
+                          context.appColors.muted,
+                        ),
                       ),
                     ),
                   ],
@@ -383,18 +421,21 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                 children: [
                   TextSpan(
                     text: value,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 23,
                       height: 1.2,
                       fontWeight: FontWeight.w400,
-                      color: Color(0xFF3B4656),
+                      color: context.appTone(
+                        const Color(0xFF3B4656),
+                        context.appColors.ink,
+                      ),
                     ),
                   ),
                   TextSpan(
                     text: unit,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10,
-                      color: AppColors.muted,
+                      color: context.appColors.muted,
                     ),
                   ),
                 ],
@@ -403,10 +444,13 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
             const SizedBox(height: 6),
             Text(
               label,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 10,
                 height: 1.2,
-                color: Color(0xFF929AA5),
+                color: context.appTone(
+                  const Color(0xFF929AA5),
+                  context.appColors.muted,
+                ),
               ),
             ),
           ],
@@ -416,24 +460,34 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
   Widget _goal() => Container(
     padding: const EdgeInsets.all(18),
     decoration: BoxDecoration(
-      color: const Color(0xFFF5F8FC),
+      color: context.appTone(const Color(0xFFF5F8FC), context.appColors.panel),
       borderRadius: BorderRadius.circular(AppRadii.card),
     ),
     child: Row(
       children: [
-        const Icon(DesignIcons.leaf, size: 30, color: Color(0xFF83A5D4)),
+        Icon(
+          DesignIcons.leaf,
+          size: 30,
+          color: context.appTone(
+            const Color(0xFF83A5D4),
+            context.appColors.blue,
+          ),
+        ),
         const SizedBox(width: 15),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: const [
+            children: [
               Text(
                 '不着急，一页也是进步',
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.2,
                   fontWeight: FontWeight.w500,
-                  color: Color(0xFF5C7595),
+                  color: context.appTone(
+                    const Color(0xFF5C7595),
+                    context.appColors.blue,
+                  ),
                 ),
               ),
               SizedBox(height: 7),
@@ -442,7 +496,7 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                 style: TextStyle(
                   fontSize: 10,
                   height: 1.2,
-                  color: AppColors.muted,
+                  color: context.appColors.muted,
                 ),
               ),
             ],
@@ -515,12 +569,18 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                   book.author,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11, color: AppColors.muted),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: context.appColors.muted,
+                  ),
                 ),
                 const SizedBox(height: 6),
                 DecoratedBox(
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF4F5F7),
+                    color: context.appTone(
+                      const Color(0xFFF4F5F7),
+                      context.appColors.panel,
+                    ),
                     borderRadius: BorderRadius.circular(3),
                   ),
                   child: Padding(
@@ -530,9 +590,9 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                     ),
                     child: Text(
                       book.finished ? '已读完' : '阅读中',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 9,
-                        color: AppColors.muted,
+                        color: context.appColors.muted,
                       ),
                     ),
                   ),
@@ -541,10 +601,10 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
             ),
           ),
           if (widget.onResume != null)
-            const Icon(
+            Icon(
               DesignIcons.chevronRight,
               size: 16,
-              color: AppColors.muted,
+              color: context.appColors.muted,
             ),
         ],
       ),
@@ -600,8 +660,8 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
     onTap: () => widget.onOpen(activity),
     child: Container(
       padding: const EdgeInsets.symmetric(vertical: 14),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: AppColors.line)),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: context.appColors.line)),
       ),
       child: Row(
         children: [
@@ -611,7 +671,7 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
               ReadingActivityKind.chapter => Icons.auto_stories_outlined,
               ReadingActivityKind.finished => Icons.emoji_events_outlined,
             },
-            color: AppColors.blue,
+            color: context.appColors.blue,
             size: 20,
           ),
           const SizedBox(width: 14),
@@ -633,10 +693,10 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                   '${activity.chapterTitle} · ${_kindLabel(activity.kind)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
                     height: 1.3,
-                    color: AppColors.muted,
+                    color: context.appColors.muted,
                   ),
                 ),
               ],
@@ -645,7 +705,7 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
           const SizedBox(width: 12),
           Text(
             _timeLabel(activity.occurredAt),
-            style: const TextStyle(fontSize: 11, color: AppColors.muted),
+            style: TextStyle(fontSize: 11, color: context.appColors.muted),
           ),
         ],
       ),

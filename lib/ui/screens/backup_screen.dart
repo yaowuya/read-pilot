@@ -28,24 +28,27 @@ class BackupScreen extends StatelessWidget {
         28,
       ),
       children: [
-        const Padding(
-          padding: EdgeInsets.only(top: 28, bottom: 26),
+        Padding(
+          padding: const EdgeInsets.only(top: 28, bottom: 26),
           child: Column(
             children: [
               Icon(
                 Icons.cloud_done_outlined,
                 size: 48,
-                color: Color(0xFF7F9EC7),
+                color: context.appTone(
+                  const Color(0xFF7F9EC7),
+                  context.appColors.blue,
+                ),
               ),
-              SizedBox(height: 20),
-              Text(
+              const SizedBox(height: 20),
+              const Text(
                 '让阅读有迹可循',
                 style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
               ),
-              SizedBox(height: 9),
+              const SizedBox(height: 9),
               Text(
                 '书架、进度和笔记，都值得好好保存',
-                style: TextStyle(fontSize: 11, color: AppColors.muted),
+                style: TextStyle(fontSize: 11, color: context.appColors.muted),
               ),
             ],
           ),
@@ -87,7 +90,7 @@ class _SyncOptionsState extends State<_SyncOptions> {
         );
       }
     } catch (_) {
-      if (mounted) showMessage(context, '未能保存本机偏好，请重试。');
+      if (mounted) showOperationError(context, '未能保存本机偏好，请重试。');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -182,7 +185,7 @@ class _SyncOptionsState extends State<_SyncOptions> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
-              border: Border.all(color: AppColors.line),
+              border: Border.all(color: context.appColors.line),
               borderRadius: BorderRadius.circular(10),
             ),
             child: Column(
@@ -210,12 +213,18 @@ class _SyncOptionsState extends State<_SyncOptions> {
                   value?.endpoint == null
                       ? '仅配置本机地址 · 不联网'
                       : '地址已保存到本机 · 未连接服务器',
-                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                  style: TextStyle(
+                    color: context.appColors.muted,
+                    fontSize: 12,
+                  ),
                 ),
                 const SizedBox(height: 4),
-                const Text(
+                Text(
                   '不保存账号或密码，也不会上传书籍与笔记。',
-                  style: TextStyle(color: AppColors.muted, fontSize: 11),
+                  style: TextStyle(
+                    color: context.appColors.muted,
+                    fontSize: 11,
+                  ),
                 ),
               ],
             ),

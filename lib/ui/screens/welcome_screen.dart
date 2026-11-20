@@ -23,7 +23,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     try {
       await widget.onChoose(withExamples: examples);
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -31,7 +31,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.white,
+    backgroundColor: context.appColors.surface,
     body: SafeArea(
       child: Center(
         child: ConstrainedBox(
@@ -71,13 +71,13 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                         ),
                       ),
                       const SizedBox(height: 18),
-                      const Text(
+                      Text(
                         '一个安静的阅读空间\n让每一次打开，都离书更近一点',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 12,
                           height: 2.1,
-                          color: AppColors.muted,
+                          color: context.appColors.muted,
                         ),
                       ),
                       const SizedBox(height: 43),
@@ -104,22 +104,22 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                       TextButton(
                         key: const Key('welcome-skip'),
                         onPressed: _saving ? null : () => _choose(true),
-                        child: const Text(
+                        child: Text(
                           '先体验一下',
                           style: TextStyle(
                             fontSize: 12,
-                            color: AppColors.muted,
+                            color: context.appColors.muted,
                           ),
                         ),
                       ),
                       const SizedBox(height: 12),
-                      const Text(
+                      Text(
                         '不必先登录，从你喜欢的书开始。\n先体验将加入公版示例，也可以使用空书架。',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 10,
                           height: 1.9,
-                          color: AppColors.muted,
+                          color: context.appColors.muted,
                         ),
                       ),
                     ],
@@ -142,11 +142,24 @@ class _Feature extends StatelessWidget {
   Widget build(BuildContext context) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Icon(icon, size: 14, color: const Color(0xFF8F9AAC)),
+      Icon(
+        icon,
+        size: 14,
+        color: context.appTone(
+          const Color(0xFF8F9AAC),
+          context.appColors.muted,
+        ),
+      ),
       const SizedBox(width: 5),
       Text(
         label,
-        style: const TextStyle(fontSize: 10, color: Color(0xFF748092)),
+        style: TextStyle(
+          fontSize: 10,
+          color: context.appTone(
+            const Color(0xFF748092),
+            context.appColors.muted,
+          ),
+        ),
       ),
     ],
   );

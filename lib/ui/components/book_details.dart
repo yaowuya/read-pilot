@@ -41,34 +41,34 @@ class BookDetails extends StatefulWidget {
 }
 
 class _BookDetailsState extends State<BookDetails> {
+  final _pageKey = GlobalKey();
   String? _busyAction;
-  String? _error;
   bool _introExpanded = false;
   Book? _replacement;
-  bool get _night =>
-      widget.controller.settings.theme == ReaderTheme.dark ||
-      Theme.of(context).brightness == Brightness.dark;
-  Color get _surface => _night ? AppColors.night : Colors.white;
-  Color get _ink => _night ? const Color(0xFFE2E5EB) : AppColors.ink;
-  Color get _muted =>
-      _night ? const Color(0xFFADB6C2) : const Color(0xFF777F8C);
 
   /// 未加入书架的书换源后只存在于内存里，父级仍持有旧对象，因此这里自己记住
   /// 换源结果，否则抽屉关掉后又显示回旧书源。
   Book _resolveBook(Book? shelfBook) =>
       shelfBook ?? _replacement ?? widget.book;
 
+  // Resolve after the async operation: the page may have left, and its local
+  // night theme is below the State's own context.
+  void _showError(Object error, {String title = '操作失败'}) {
+    final page = _pageKey.currentContext;
+    if (page == null) return;
+    showOperationError(page, errorMessage(error), title: title);
+  }
+
   Future<void> _refreshCover(Book book) async {
     if (_busyAction != null) return;
     setState(() {
       _busyAction = 'cover';
-      _error = null;
     });
     try {
       await widget.controller.refreshBookCover(book.id);
       if (mounted) showMessage(context, '封面已刷新。');
     } catch (error) {
-      if (mounted) setState(() => _error = errorMessage(error));
+      _showError(error, title: '刷新封面失败');
     } finally {
       if (mounted) setState(() => _busyAction = null);
     }
@@ -82,55 +82,45 @@ class _BookDetailsState extends State<BookDetails> {
       book: book,
     );
     if (mounted && switched != null) {
-      setState(() {
-        _error = null;
-        _replacement = switched;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已切换到 ${switched.sourceLabel}。'),
-          action: SnackBarAction(
-            label: '从目录修正',
-            onPressed: () => _showToc(switched, correct: true),
-          ),
-        ),
+      setState(() => _replacement = switched);
+      showSourceSwitchSuccess(
+        context,
+        switched.sourceLabel,
+        onCorrect: () => _showToc(switched, correct: true),
       );
     }
   }
 
-  void _cacheChapters(Book book) {
+  void _cacheChapters(BuildContext context, Book book) {
     if (_busyAction != null || book.chapters.isEmpty) return;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      backgroundColor: AppColors.background,
       constraints: const BoxConstraints(maxWidth: 600),
       builder: (_) =>
           ReaderCacheSheet(controller: widget.controller, book: book),
     );
   }
 
-  void _manageCache(Book book) {
+  void _manageCache(BuildContext context, Book book) {
     if (_busyAction != null || book.cachedChapters == 0) return;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      backgroundColor: AppColors.background,
       constraints: const BoxConstraints(maxWidth: 600),
       builder: (_) =>
           ReaderCacheCleanupSheet(controller: widget.controller, book: book),
     );
   }
 
-  void _manageTextRules(Book book) {
+  void _manageTextRules(BuildContext context, Book book) {
     if (_busyAction != null) return;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      backgroundColor: AppColors.background,
       constraints: const BoxConstraints(maxWidth: 600),
       builder: (_) =>
           BookTextRuleSheet(controller: widget.controller, book: book),
@@ -141,7 +131,6 @@ class _BookDetailsState extends State<BookDetails> {
     if (_busyAction != null) return;
     setState(() {
       _busyAction = 'directory';
-      _error = null;
     });
     try {
       final preview = await widget.controller.previewBook(book);
@@ -177,7 +166,7 @@ class _BookDetailsState extends State<BookDetails> {
         await _read(live, position: position);
       }
     } catch (error) {
-      if (mounted) setState(() => _error = errorMessage(error));
+      _showError(error);
     } finally {
       if (mounted) setState(() => _busyAction = null);
     }
@@ -187,7 +176,6 @@ class _BookDetailsState extends State<BookDetails> {
     if (_busyAction != null) return;
     setState(() {
       _busyAction = 'read';
-      _error = null;
     });
     try {
       final added = await widget.controller.addBook(book);
@@ -208,7 +196,7 @@ class _BookDetailsState extends State<BookDetails> {
         widget.onRead(widget.controller.book(added.id) ?? added);
       }
     } catch (error) {
-      if (mounted) setState(() => _error = errorMessage(error));
+      _showError(error);
     } finally {
       if (mounted) setState(() => _busyAction = null);
     }
@@ -218,20 +206,19 @@ class _BookDetailsState extends State<BookDetails> {
     if (_busyAction != null) return;
     setState(() {
       _busyAction = 'shelf';
-      _error = null;
     });
     try {
       await widget.controller.addBook(book);
       if (mounted) showMessage(context, '《${book.title}》已加入书架。');
     } catch (error) {
-      if (mounted) setState(() => _error = errorMessage(error));
+      _showError(error, title: '加入书架失败');
     } finally {
       if (mounted) setState(() => _busyAction = null);
     }
   }
 
   /// 设计稿把换源、刷新封面、缓存与正文替换收进「更多」，书封旁不再堆按钮。
-  Widget _moreMenu(Book book, Book? shelfBook) {
+  Widget _moreMenu(BuildContext context, Book book, Book? shelfBook) {
     final entries = <_DetailAction>[
       // 换源对网络书一律可用：还没加入书架的搜索结果也能先换源再决定是否上架。
       if (book.isRemote) _DetailAction.switchSource,
@@ -252,25 +239,31 @@ class _BookDetailsState extends State<BookDetails> {
       onSelected: (action) => switch (action) {
         _DetailAction.switchSource => _changeSource(book),
         _DetailAction.refreshCover => _refreshCover(book),
-        _DetailAction.cache => _cacheChapters(book),
-        _DetailAction.manageCache => _manageCache(book),
-        _DetailAction.textRules => _manageTextRules(book),
+        _DetailAction.cache => _cacheChapters(context, book),
+        _DetailAction.manageCache => _manageCache(context, book),
+        _DetailAction.textRules => _manageTextRules(context, book),
       },
-      itemBuilder: (context) => [
+      itemBuilder: (_) => [
         for (final action in entries)
           PopupMenuItem<_DetailAction>(
             key: Key(_actionKey(action)),
             value: action,
             child: Row(
               children: [
-                Icon(_actionIcon(action), size: 18, color: AppColors.muted),
+                Builder(
+                  builder: (context) => Icon(
+                    _actionIcon(action),
+                    size: 18,
+                    color: context.appColors.muted,
+                  ),
+                ),
                 const SizedBox(width: 10),
                 Text(_actionLabel(action)),
               ],
             ),
           ),
       ],
-      icon: Icon(DesignIcons.ellipsis, color: _ink, size: 22),
+      icon: Icon(DesignIcons.ellipsis, color: context.appColors.ink, size: 22),
     );
   }
 
@@ -298,7 +291,7 @@ class _BookDetailsState extends State<BookDetails> {
     _DetailAction.textRules => '正文替换',
   };
 
-  Widget _hero(Book book) => Row(
+  Widget _hero(BuildContext context, Book book) => Row(
     children: [
       BookCover(
         book: book,
@@ -319,7 +312,7 @@ class _BookDetailsState extends State<BookDetails> {
                 fontSize: 23,
                 height: 1.4,
                 fontWeight: FontWeight.w600,
-                color: _ink,
+                color: context.appColors.ink,
               ),
             ),
             const SizedBox(height: 12),
@@ -327,20 +320,35 @@ class _BookDetailsState extends State<BookDetails> {
               book.author,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: _muted),
+              style: TextStyle(
+                fontSize: 12,
+                color: context.appTone(
+                  const Color(0xFF777F8C),
+                  context.appColors.muted,
+                ),
+              ),
             ),
             const SizedBox(height: 10),
             Text(
               '${book.category} · ${book.isExcerpt ? '公版节选' : '文字阅读'}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 10, color: Color(0xFF9CA4AF)),
+              style: TextStyle(
+                fontSize: 10,
+                color: context.appTone(
+                  const Color(0xFF9CA4AF),
+                  context.appColors.muted,
+                ),
+              ),
             ),
             const SizedBox(height: 13),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: _night ? Colors.white10 : const Color(0xFFF1F2F5),
+                color: context.appTone(
+                  const Color(0xFFF1F2F5),
+                  context.appColors.panel,
+                ),
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Row(
@@ -349,7 +357,10 @@ class _BookDetailsState extends State<BookDetails> {
                   Icon(
                     book.isRemote ? DesignIcons.globe : DesignIcons.fileText,
                     size: 12,
-                    color: _muted,
+                    color: context.appTone(
+                      const Color(0xFF777F8C),
+                      context.appColors.muted,
+                    ),
                   ),
                   const SizedBox(width: 4),
                   Flexible(
@@ -357,7 +368,13 @@ class _BookDetailsState extends State<BookDetails> {
                       book.sourceLabel,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11.5, color: _muted),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: context.appTone(
+                          const Color(0xFF777F8C),
+                          context.appColors.muted,
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -369,13 +386,13 @@ class _BookDetailsState extends State<BookDetails> {
     ],
   );
 
-  Widget _metrics(Book book) => Container(
+  Widget _metrics(BuildContext context, Book book) => Container(
     margin: const EdgeInsets.only(top: 23),
     padding: const EdgeInsets.symmetric(vertical: 18),
-    decoration: const BoxDecoration(
+    decoration: BoxDecoration(
       border: Border(
-        top: BorderSide(color: AppColors.line),
-        bottom: BorderSide(color: AppColors.line),
+        top: BorderSide(color: context.appColors.line),
+        bottom: BorderSide(color: context.appColors.line),
       ),
     ),
     child: Row(
@@ -405,7 +422,7 @@ class _BookDetailsState extends State<BookDetails> {
     ),
   );
 
-  Widget _intro(Book book) {
+  Widget _intro(BuildContext context, Book book) {
     final intro = bookIntroText(book.description);
     final text = intro.isEmpty ? '书源未提供简介。添加后会按需加载目录与正文。' : intro;
     return Column(
@@ -418,7 +435,7 @@ class _BookDetailsState extends State<BookDetails> {
             style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.w600,
-              color: _ink,
+              color: context.appColors.ink,
             ),
           ),
         ),
@@ -427,7 +444,14 @@ class _BookDetailsState extends State<BookDetails> {
           key: const Key('book-intro'),
           maxLines: _introExpanded ? null : 4,
           overflow: _introExpanded ? null : TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 13, height: 2, color: _muted),
+          style: TextStyle(
+            fontSize: 13,
+            height: 2,
+            color: context.appTone(
+              const Color(0xFF777F8C),
+              context.appColors.muted,
+            ),
+          ),
         ),
         TextButton(
           key: const Key('book-intro-toggle'),
@@ -435,7 +459,10 @@ class _BookDetailsState extends State<BookDetails> {
           style: TextButton.styleFrom(
             padding: EdgeInsets.zero,
             minimumSize: const Size(0, 36),
-            foregroundColor: const Color(0xFF99A2B0),
+            foregroundColor: context.appTone(
+              const Color(0xFF99A2B0),
+              context.appColors.muted,
+            ),
             textStyle: const TextStyle(fontFamily: 'NotoSansSC', fontSize: 11),
           ),
           child: Row(
@@ -485,25 +512,31 @@ class _BookDetailsState extends State<BookDetails> {
 
   /// 设计稿的「读之前，先认识这本书」入口。导读只用本机已有信息——简介、章数、
   /// 已读章数与笔记条数——所以打开的是一个本地回顾面板，不连模型。
-  Widget _assistantEntry(Book book, Book? shelfBook) {
+  Widget _assistantEntry(BuildContext context, Book book, Book? shelfBook) {
     final live = shelfBook ?? book;
     return Padding(
       padding: const EdgeInsets.only(top: 18),
       child: Material(
-        color: _night ? const Color(0xFF273348) : const Color(0xFFF0F5FD),
+        color: context.appTone(
+          const Color(0xFFF0F5FD),
+          context.appColors.softBlue,
+        ),
         borderRadius: BorderRadius.circular(9),
         child: InkWell(
           key: const Key('book-ai-entry'),
           borderRadius: BorderRadius.circular(9),
-          onTap: () => _openAssistant(live),
+          onTap: () => _openAssistant(context, live),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
             child: Row(
               children: [
-                const Icon(
+                Icon(
                   DesignIcons.sparkles,
                   size: 20,
-                  color: Color(0xFF6A93CC),
+                  color: context.appTone(
+                    const Color(0xFF6A93CC),
+                    context.appColors.blue,
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -515,27 +548,34 @@ class _BookDetailsState extends State<BookDetails> {
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: _night
-                              ? const Color(0xFFABCBFB)
-                              : const Color(0xFF4872AB),
+                          color: context.appTone(
+                            const Color(0xFF4872AB),
+                            context.appColors.blue,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 5),
                       Text(
                         '从已缓存的正文出发，回顾阅读位置',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 10,
-                          color: Color(0xFF91A4C0),
+                          color: context.appTone(
+                            const Color(0xFF91A4C0),
+                            context.appColors.muted,
+                          ),
                           height: 1.7,
                         ),
                       ),
                     ],
                   ),
                 ),
-                const Icon(
+                Icon(
                   DesignIcons.chevronRight,
                   size: 17,
-                  color: Color(0xFFB0BECE),
+                  color: context.appTone(
+                    const Color(0xFFB0BECE),
+                    context.appColors.muted,
+                  ),
                 ),
               ],
             ),
@@ -545,7 +585,7 @@ class _BookDetailsState extends State<BookDetails> {
     );
   }
 
-  Future<void> _openAssistant(Book book) async {
+  Future<void> _openAssistant(BuildContext context, Book book) async {
     if (_busyAction != null || !widget.controller.settings.assistantEnabled) {
       return;
     }
@@ -556,7 +596,6 @@ class _BookDetailsState extends State<BookDetails> {
       isScrollControlled: true,
       showDragHandle: false,
       barrierColor: const Color(0x3D141B26),
-      backgroundColor: _surface,
       constraints: const BoxConstraints(maxWidth: 620),
       builder: (_) => ReadingAssistantSheet.forAnchor(
         controller: widget.controller,
@@ -570,20 +609,30 @@ class _BookDetailsState extends State<BookDetails> {
     if (mounted && openReference) await _read(book, position: position);
   }
 
-  Widget _sourceNote(Book book) => Padding(
+  Widget _sourceNote(BuildContext context, Book book) => Padding(
     padding: const EdgeInsets.only(top: 18, bottom: 10),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Icon(DesignIcons.info, size: 13, color: Color(0xFFA7ADB7)),
+        Icon(
+          DesignIcons.info,
+          size: 13,
+          color: context.appTone(
+            const Color(0xFFA7ADB7),
+            context.appColors.muted,
+          ),
+        ),
         const SizedBox(width: 5),
         Expanded(
           child: Text(
             book.provenance,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 10,
               height: 1.7,
-              color: Color(0xFFA7ADB7),
+              color: context.appTone(
+                const Color(0xFFA7ADB7),
+                context.appColors.muted,
+              ),
             ),
           ),
         ),
@@ -591,80 +640,83 @@ class _BookDetailsState extends State<BookDetails> {
     ),
   );
 
-  Widget _bottomBar(Book book, Book? shelfBook) => Container(
-    padding: EdgeInsets.fromLTRB(
-      MediaQuery.sizeOf(context).width < 360 ? 12 : 24,
-      12,
-      MediaQuery.sizeOf(context).width < 360 ? 12 : 24,
-      16,
-    ),
-    decoration: BoxDecoration(
-      color: _surface,
-      border: Border(top: BorderSide(color: AppColors.line)),
-    ),
-    child: Row(
-      children: [
-        SizedBox(
-          width: (MediaQuery.sizeOf(context).width * .34).clamp(94, 126),
-          height: 48,
-          child: OutlinedButton.icon(
-            key: const Key('book-add-shelf'),
-            onPressed: _busyAction == null && shelfBook == null
-                ? () => _addToShelf(book)
-                : null,
-            icon: Icon(
-              shelfBook == null ? DesignIcons.plus : DesignIcons.check,
-              size: 17,
-            ),
-            label: Text(shelfBook == null ? '加入书架' : '已在书架'),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              foregroundColor: _night
-                  ? const Color(0xFFABC5E8)
-                  : const Color(0xFF54749D),
-              side: BorderSide.none,
-              backgroundColor: _night
-                  ? Colors.white10
-                  : const Color(0xFFF2F5FA),
-              textStyle: const TextStyle(
-                fontFamily: 'NotoSansSC',
-                fontSize: 13,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadii.button),
-              ),
-            ),
-          ),
+  Widget _bottomBar(BuildContext context, Book book, Book? shelfBook) =>
+      Container(
+        padding: EdgeInsets.fromLTRB(
+          MediaQuery.sizeOf(context).width < 360 ? 12 : 24,
+          12,
+          MediaQuery.sizeOf(context).width < 360 ? 12 : 24,
+          16,
         ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SizedBox(
-            height: 48,
-            child: FilledButton.icon(
-              key: const Key('book-read'),
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-              ),
-              onPressed: _busyAction == null ? () => _read(book) : null,
-              icon: _busyAction == 'read'
-                  ? const SizedBox.square(
-                      dimension: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(DesignIcons.bookOpen, size: 18),
-              label: Text(
-                _busyAction == 'read'
-                    ? '正在加载目录…'
-                    : book.hasStarted && !book.finished
-                    ? '继续阅读'
-                    : '开始阅读',
+        decoration: BoxDecoration(
+          color: context.appColors.surface,
+          border: Border(top: BorderSide(color: context.appColors.line)),
+        ),
+        child: Row(
+          children: [
+            SizedBox(
+              width: (MediaQuery.sizeOf(context).width * .34).clamp(94, 126),
+              height: 48,
+              child: OutlinedButton.icon(
+                key: const Key('book-add-shelf'),
+                onPressed: _busyAction == null && shelfBook == null
+                    ? () => _addToShelf(book)
+                    : null,
+                icon: Icon(
+                  shelfBook == null ? DesignIcons.plus : DesignIcons.check,
+                  size: 17,
+                ),
+                label: Text(shelfBook == null ? '加入书架' : '已在书架'),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  foregroundColor: context.appTone(
+                    const Color(0xFF54749D),
+                    context.appColors.blue,
+                  ),
+                  side: BorderSide.none,
+                  backgroundColor: context.appTone(
+                    const Color(0xFFF2F5FA),
+                    context.appColors.panel,
+                  ),
+                  textStyle: const TextStyle(
+                    fontFamily: 'NotoSansSC',
+                    fontSize: 13,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadii.button),
+                  ),
+                ),
               ),
             ),
-          ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: SizedBox(
+                height: 48,
+                child: FilledButton.icon(
+                  key: const Key('book-read'),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                  ),
+                  onPressed: _busyAction == null ? () => _read(book) : null,
+                  icon: _busyAction == 'read'
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(DesignIcons.bookOpen, size: 18),
+                  label: Text(
+                    _busyAction == 'read'
+                        ? '正在加载目录…'
+                        : book.hasStarted && !book.finished
+                        ? '继续阅读'
+                        : '开始阅读',
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
-      ],
-    ),
-  );
+      );
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
@@ -674,14 +726,14 @@ class _BookDetailsState extends State<BookDetails> {
         (_replacement ?? widget.book).id,
       );
       final book = _resolveBook(shelfBook);
-      return Theme(
-        data: bookPageTheme(context, night: _night),
-        child: Scaffold(
+      final page = Builder(
+        key: _pageKey,
+        builder: (context) => Scaffold(
           key: const Key('book-details-page'),
-          backgroundColor: _surface,
+          backgroundColor: context.appColors.surface,
           appBar: AppTopBar(
             onBack: () => Navigator.maybePop(context),
-            actions: [_moreMenu(book, shelfBook)],
+            actions: [_moreMenu(context, book, shelfBook)],
           ),
           body: SafeArea(
             top: false,
@@ -692,35 +744,28 @@ class _BookDetailsState extends State<BookDetails> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  _hero(book),
-                  _metrics(book),
+                  _hero(context, book),
+                  _metrics(context, book),
                   if (widget.controller.settings.assistantEnabled)
-                    _assistantEntry(book, shelfBook),
-                  _intro(book),
+                    _assistantEntry(context, book, shelfBook),
+                  _intro(context, book),
                   _rows(book),
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(
-                        _error!,
-                        key: const Key('book-details-error'),
-                        style: const TextStyle(
-                          color: Color(0xFFB54444),
-                          height: 1.8,
-                        ),
-                      ),
-                    ),
-                  if (book.provenance.isNotEmpty) _sourceNote(book),
+                  if (book.provenance.isNotEmpty) _sourceNote(context, book),
                 ],
               ),
             ),
           ),
           bottomNavigationBar: SafeArea(
             top: false,
-            child: _bottomBar(book, shelfBook),
+            child: _bottomBar(context, book, shelfBook),
           ),
         ),
       );
+      // Avoid capturing a snapshot of the system theme in sheets and menus.
+      // Only an explicit night reader preference needs a local theme.
+      return widget.controller.settings.theme == ReaderTheme.dark
+          ? Theme(data: bookPageTheme(context, night: true), child: page)
+          : page;
     },
   );
 }
@@ -742,13 +787,19 @@ class _DetailMetric extends StatelessWidget {
           style: TextStyle(
             fontSize: 17,
             fontWeight: FontWeight.w500,
-            color: ChromeColors.maybeOf(context)?.ink ?? AppColors.ink,
+            color: context.appColors.ink,
           ),
         ),
         const SizedBox(height: 5),
         Text(
           label,
-          style: const TextStyle(fontSize: 10, color: Color(0xFF929AA5)),
+          style: TextStyle(
+            fontSize: 10,
+            color: context.appTone(
+              const Color(0xFF929AA5),
+              context.appColors.muted,
+            ),
+          ),
         ),
       ],
     ),

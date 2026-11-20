@@ -223,7 +223,7 @@ void main() {
     expect(controller.calls, ['prepare', 'commit']);
     expect(controller.committed, isFalse);
     expect(find.byKey(const Key('source-preview')), findsOneWidget);
-    expect(find.byKey(const Key('source-error')), findsOneWidget);
+    expect(find.byTooltip('关闭错误提示').hitTestable(), findsOneWidget);
     expect(find.textContaining('保存失败'), findsOneWidget);
   });
 

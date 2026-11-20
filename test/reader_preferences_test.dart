@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:read_pilot/domain/reader_settings.dart';
 import 'package:read_pilot/domain/reader_style_preset.dart';
@@ -58,37 +59,49 @@ void main() {
     expect(saved.paragraphSpacing, 40);
   });
 
-  testWidgets(
-    'preview uses the draft first-paragraph exception with saved typography',
-    (tester) async {
-      await _open(
-        tester,
-        settings: const ReaderSettings(paragraphSpacing: 40, boldText: true),
-        onChanged: (_) async {},
-      );
-      final preview = find.byKey(const Key('reader-preview'));
-      final paragraphs = find.descendant(
-        of: preview,
-        matching: find.byType(ReaderParagraph),
-      );
-      expect(paragraphs, findsNWidgets(2));
-      final widgets = tester.widgetList<ReaderParagraph>(paragraphs).toList();
-      expect(
-        widgets.every(
-          (paragraph) => paragraph.style.fontWeight == FontWeight.bold,
+  testWidgets('preview indents both paragraphs with saved typography', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      settings: const ReaderSettings(paragraphSpacing: 40, boldText: true),
+      onChanged: (_) async {},
+    );
+    final preview = find.byKey(const Key('reader-preview'));
+    final paragraphs = find.descendant(
+      of: preview,
+      matching: find.byType(ReaderParagraph),
+    );
+    expect(paragraphs, findsNWidgets(2));
+    final widgets = tester.widgetList<ReaderParagraph>(paragraphs).toList();
+    expect(
+      widgets.every(
+        (paragraph) => paragraph.style.fontWeight == FontWeight.bold,
+      ),
+      isTrue,
+    );
+    for (final paragraph in widgets) {
+      final render = tester.renderObject<RenderParagraph>(
+        find.descendant(
+          of: find.byWidget(paragraph),
+          matching: find.byType(RichText),
         ),
-        isTrue,
       );
-      expect(widgets.first.indent, isFalse);
-      expect(widgets.last.indent, isTrue);
-      final boxes = paragraphs
-          .evaluate()
-          .map((element) => tester.getRect(find.byWidget(element.widget)))
-          .toList();
-      expect(boxes[1].top - boxes[0].bottom, closeTo(40, .1));
-      expect(tester.takeException(), isNull);
-    },
-  );
+      final first = render
+          .getBoxesForSelection(
+            const TextSelection(baseOffset: 1, extentOffset: 2),
+          )
+          .single;
+      // The font adds half its letter spacing on the left of the glyph.
+      expect(first.left, closeTo(paragraph.style.fontSize! * 2, 1));
+    }
+    final boxes = paragraphs
+        .evaluate()
+        .map((element) => tester.getRect(find.byWidget(element.widget)))
+        .toList();
+    expect(boxes[1].top - boxes[0].bottom, closeTo(40, .1));
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'brightness slider saves the reading surface preference on release',

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../application/app_controller.dart';
 import '../../domain/reader_settings.dart';
 import '../../domain/reader_style_preset.dart';
 import '../reader/reader_palette.dart';
+import '../reader/reader_sheet_route.dart';
 import '../reader/reader_paragraph.dart';
 import '../reader/reader_typography.dart';
 import '../design_icons.dart';
@@ -24,7 +26,10 @@ Future<void> showReaderPreferences(
   builder: (ctx) => AnimatedBuilder(
     animation: controller,
     builder: (context, _) {
-      final dark = controller.settings.theme == ReaderTheme.dark;
+      final dark = ReaderPalette.effective(
+        context,
+        controller.settings.theme,
+      ).isDark;
       // Use the same Material typography in both modes: button transitions
       // cannot interpolate between bare and merged/inherit:false text styles.
       final theme = ThemeData(
@@ -32,79 +37,93 @@ Future<void> showReaderPreferences(
         fontFamily: 'NotoSansSC',
         colorSchemeSeed: AppColors.blue,
       );
+      final surface = dark ? const Color(0xFF292B2E) : Colors.white;
       return Theme(
         data: theme,
-        child: Material(
-          color: dark ? const Color(0xFF292B2E) : Colors.white,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-          clipBehavior: Clip.antiAlias,
-          child: SafeArea(
-            top: false,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: (MediaQuery.sizeOf(ctx).height * .83)
-                    .clamp(0, 470)
-                    .toDouble(),
+        child: ReaderDialogAppearance(
+          preference: controller.settings.theme,
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: appSystemBars(
+              theme.brightness,
+            ).copyWith(systemNavigationBarColor: surface),
+            child: Material(
+              color: surface,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(22),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 33,
-                    height: 4,
-                    margin: const EdgeInsets.only(top: 10, bottom: 8),
-                    decoration: BoxDecoration(
-                      color: dark ? Colors.white24 : const Color(0xFFDFE3E9),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
+              clipBehavior: Clip.antiAlias,
+              child: SafeArea(
+                top: false,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: (MediaQuery.sizeOf(ctx).height * .83)
+                        .clamp(0, 470)
+                        .toDouble(),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(25, 0, 14, 0),
-                    child: Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            '阅读设置',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w600,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 33,
+                        height: 4,
+                        margin: const EdgeInsets.only(top: 10, bottom: 8),
+                        decoration: BoxDecoration(
+                          color: dark
+                              ? Colors.white24
+                              : const Color(0xFFDFE3E9),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(25, 0, 14, 0),
+                        child: Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                '阅读设置',
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
                             ),
+                            IconButton(
+                              key: const Key('reader-settings-close'),
+                              tooltip: '关闭',
+                              icon: const Icon(DesignIcons.close, size: 20),
+                              onPressed: () => Navigator.pop(ctx),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          padding: EdgeInsets.fromLTRB(
+                            25,
+                            2,
+                            25,
+                            24 + MediaQuery.viewInsetsOf(ctx).bottom,
+                          ),
+                          child: ReaderPreferences(
+                            showHeading: false,
+                            sheetLayout: true,
+                            settings: controller.settings,
+                            onChanged: onChanged,
+                            stylePresets: controller.readerStylePresets,
+                            onSaveStylePreset: (name, settings) async {
+                              await controller.saveReaderStylePreset(
+                                name,
+                                settings,
+                              );
+                            },
+                            onDeleteStylePreset:
+                                controller.deleteReaderStylePreset,
                           ),
                         ),
-                        IconButton(
-                          key: const Key('reader-settings-close'),
-                          tooltip: '关闭',
-                          icon: const Icon(DesignIcons.close, size: 20),
-                          onPressed: () => Navigator.pop(ctx),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: EdgeInsets.fromLTRB(
-                        25,
-                        2,
-                        25,
-                        24 + MediaQuery.viewInsetsOf(ctx).bottom,
                       ),
-                      child: ReaderPreferences(
-                        showHeading: false,
-                        sheetLayout: true,
-                        settings: controller.settings,
-                        onChanged: onChanged,
-                        stylePresets: controller.readerStylePresets,
-                        onSaveStylePreset: (name, settings) async {
-                          await controller.saveReaderStylePreset(
-                            name,
-                            settings,
-                          );
-                        },
-                        onDeleteStylePreset: controller.deleteReaderStylePreset,
-                      ),
-                    ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -236,7 +255,7 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
         });
       }
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -256,7 +275,7 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
     try {
       await delete(preset.id);
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -273,7 +292,7 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
     } catch (error) {
       if (mounted) {
         setState(() => _value = _savedValue);
-        showMessage(context, errorMessage(error));
+        showOperationError(context, errorMessage(error));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -303,7 +322,7 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
             const Spacer(),
             Text(
               _saving ? '保存中…' : '自动保存',
-              style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              style: TextStyle(fontSize: 12, color: context.appColors.muted),
             ),
           ],
         ),
@@ -315,11 +334,11 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
       _themeRow(),
       _flowRow(),
       if (widget.sheetLayout) ...[
-        const Padding(
+        Padding(
           padding: EdgeInsets.symmetric(vertical: 12),
           child: Text(
             '排版随手调整，设置会自动记住。',
-            style: TextStyle(fontSize: 10, color: AppColors.muted),
+            style: TextStyle(fontSize: 10, color: context.appColors.muted),
           ),
         ),
         const Divider(),
@@ -400,9 +419,9 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
           ),
         ],
         if (widget.stylePresets.isEmpty && !_addingStylePreset)
-          const Text(
+          Text(
             '保存一组属于自己的阅读样式。',
-            style: TextStyle(color: AppColors.muted, fontSize: 12),
+            style: TextStyle(color: context.appColors.muted, fontSize: 12),
           )
         else if (widget.stylePresets.isNotEmpty) ...[
           const SizedBox(height: 8),
@@ -452,7 +471,7 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
           const Spacer(),
           Text(
             '${_value.paragraphSpacing.round()} px',
-            style: const TextStyle(color: AppColors.muted),
+            style: TextStyle(color: context.appColors.muted),
           ),
         ],
       ),
@@ -474,9 +493,16 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
       _preview(),
       const SizedBox(height: 14),
       if (!widget.sheetLayout)
-        const Text(
+        Text(
           '排版随手调整，设置会自动记住。',
-          style: TextStyle(fontSize: 10, height: 1.8, color: Color(0xFFA9AFBA)),
+          style: TextStyle(
+            fontSize: 10,
+            height: 1.8,
+            color: context.appTone(
+              const Color(0xFFA9AFBA),
+              context.appColors.muted,
+            ),
+          ),
         ),
     ],
   );
@@ -524,11 +550,17 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
             const Icon(DesignIcons.sun, size: 18, color: Color(0xFF9DA5AF)),
           ],
         ),
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(left: 26, right: 26),
           child: Text(
             '只调整阅读页面，不改变系统亮度',
-            style: TextStyle(fontSize: 9, color: Color(0xFFA9AFBA)),
+            style: TextStyle(
+              fontSize: 9,
+              color: context.appTone(
+                const Color(0xFFA9AFBA),
+                context.appColors.muted,
+              ),
+            ),
           ),
         ),
       ],
@@ -648,7 +680,7 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
   // ---------------------------------------------------------------- 预览
 
   Widget _preview() {
-    final palette = ReaderPalette.of(_value.theme);
+    final palette = ReaderPalette.effective(context, _value.theme);
     final dim = 1 - _value.brightness / 100;
     return Container(
       width: double.infinity,
@@ -668,7 +700,6 @@ class _ReaderPreferencesState extends State<ReaderPreferences> {
                 for (var index = 0; index < 2; index++) ...[
                   if (index > 0) SizedBox(height: _value.paragraphSpacing),
                   ReaderParagraph(
-                    indent: index > 0,
                     text: index == 0 ? '清风徐来，水波不兴。' : '让文字，慢慢走进心里。',
                     style: TextStyle(
                       inherit: false,
@@ -714,7 +745,13 @@ class _SettingRow extends StatelessWidget {
           width: 40,
           child: Text(
             label,
-            style: const TextStyle(fontSize: 12, color: Color(0xFF7E8794)),
+            style: TextStyle(
+              fontSize: 12,
+              color: context.appTone(
+                const Color(0xFF7E8794),
+                context.appColors.muted,
+              ),
+            ),
           ),
         ),
         const SizedBox(width: 18),
@@ -914,13 +951,18 @@ class _ThemeSwatch extends StatelessWidget {
         color: palette.background,
         shape: BoxShape.circle,
         border: Border.all(
-          color: active ? AppColors.blue : const Color(0xFFE8E9EA),
+          color: active
+              ? context.appColors.blue
+              : context.appTone(
+                  const Color(0xFFE8E9EA),
+                  context.appColors.line,
+                ),
           width: active ? 2 : 1,
         ),
         boxShadow: active
             ? [
                 BoxShadow(
-                  color: AppColors.blue.withValues(alpha: .18),
+                  color: context.appColors.blue.withValues(alpha: .18),
                   blurRadius: 6,
                   spreadRadius: 1,
                 ),
@@ -941,7 +983,12 @@ class _ThemeSwatch extends StatelessWidget {
             palette.label,
             style: TextStyle(
               fontSize: 9,
-              color: active ? AppColors.blue : const Color(0xFFA0A7B1),
+              color: active
+                  ? context.appColors.blue
+                  : context.appTone(
+                      const Color(0xFFA0A7B1),
+                      context.appColors.muted,
+                    ),
             ),
           ),
       ],

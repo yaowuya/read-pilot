@@ -108,7 +108,6 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     showDragHandle: true,
     isScrollControlled: true,
     useSafeArea: true,
-    backgroundColor: Colors.white,
     constraints: const BoxConstraints(maxWidth: 600),
     builder: (_) => child,
   );
@@ -180,7 +179,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         if (mounted) _openFolder(created.id, resetFilter: true);
       }
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     }
   }
 
@@ -261,7 +260,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           }
       }
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     }
   }
 
@@ -305,7 +304,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             : '已将 ${ids.length} 本书移入「${_group!.name}」',
       );
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     }
   }
 
@@ -323,7 +322,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       }
       if (mounted && _selecting) _back();
     } catch (error) {
-      if (mounted) showMessage(context, errorMessage(error));
+      if (mounted) showOperationError(context, errorMessage(error));
     }
   }
 
@@ -341,7 +340,10 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             key: Key('shelf-status-${s.name}'),
             title: Text(s.label),
             trailing: s == _status
-                ? const Icon(DesignIcons.check, color: AppColors.blue)
+                ? Builder(
+                    builder: (context) =>
+                        Icon(DesignIcons.check, color: context.appColors.blue),
+                  )
                 : null,
             onTap: () => Navigator.pop(context, s),
           ),
@@ -416,7 +418,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           }
 
           return Material(
-            color: Colors.white,
+            color: context.appColors.surface,
             child: Column(
               children: [
                 if (_selecting || group != null) _nestedBar(group),
@@ -498,9 +500,12 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                                   : '长按书籍或分组，即可整理书架',
                               key: const Key('shelf-foot'),
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 10,
-                                color: Color(0xffa5acb7),
+                                color: context.appTone(
+                                  const Color(0xFFA5ACB7),
+                                  context.appColors.muted,
+                                ),
                                 letterSpacing: .5,
                               ),
                             ),
@@ -608,16 +613,25 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                   children: [
                     TextSpan(
                       text: '${_selected.length}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 15,
-                        color: Color(0xff4a78b8),
+                        color: context.appTone(
+                          const Color(0xFF4A78B8),
+                          context.appColors.blue,
+                        ),
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                     const TextSpan(text: ' 本'),
                   ],
                 ),
-                style: const TextStyle(fontSize: 12, color: Color(0xff95a2b3)),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.appTone(
+                    const Color(0xFF95A2B3),
+                    context.appColors.muted,
+                  ),
+                ),
               ),
               const Spacer(),
               TextButton(
@@ -635,7 +649,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           padding: const EdgeInsets.only(bottom: 23),
           child: Text(
             '${g?.name ?? '书架 · 包含分组内书籍'}${_status == _ShelfStatus.all ? '' : ' · ${_status.label}'}',
-            style: const TextStyle(fontSize: 11, color: AppColors.muted),
+            style: TextStyle(fontSize: 11, color: context.appColors.muted),
           ),
         ),
       ],
@@ -647,7 +661,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       TextButton(
         key: const Key('shelf-status-filter'),
         style: TextButton.styleFrom(
-          foregroundColor: AppColors.ink,
+          foregroundColor: context.appColors.ink,
           padding: EdgeInsets.zero,
         ),
         onPressed: _filter,
@@ -662,7 +676,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       Text(
         '$count 本书',
         key: const Key('shelf-count'),
-        style: const TextStyle(fontSize: 11, color: AppColors.muted),
+        style: TextStyle(fontSize: 11, color: context.appColors.muted),
       ),
       const SizedBox(width: 8),
       TextButton(
@@ -677,9 +691,16 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     return Container(
       key: const Key('shelf-batch-bar'),
       constraints: const BoxConstraints(minHeight: 76),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(top: BorderSide(color: Color(0xffeaf0f6))),
+      decoration: BoxDecoration(
+        color: context.appColors.surface,
+        border: Border(
+          top: BorderSide(
+            color: context.appTone(
+              const Color(0xFFEAF0F6),
+              context.appColors.line,
+            ),
+          ),
+        ),
       ),
       padding: EdgeInsets.symmetric(horizontal: tight ? 20 : 23, vertical: 12),
       child: Row(
@@ -689,7 +710,10 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             style: TextButton.styleFrom(
               minimumSize: const Size(85, 44),
               padding: const EdgeInsets.symmetric(horizontal: 4),
-              foregroundColor: const Color(0xffa18f8b),
+              foregroundColor: context.appTone(
+                const Color(0xFFA18F8B),
+                context.appColors.danger,
+              ),
               textStyle: const TextStyle(
                 fontFamily: 'NotoSansSC',
                 fontSize: 11,
@@ -734,14 +758,20 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           key: const Key('shelf-empty-symbol'),
           width: 92,
           height: 92,
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: Color(0xfff5f8fc),
+            color: context.appTone(
+              const Color(0xFFF5F8FC),
+              context.appColors.panel,
+            ),
           ),
-          child: const Icon(
+          child: Icon(
             DesignIcons.bookOpen,
             size: 37,
-            color: Color(0xffa0b5d0),
+            color: context.appTone(
+              const Color(0xFFA0B5D0),
+              context.appColors.blue,
+            ),
           ),
         ),
         const SizedBox(height: 26),
@@ -750,10 +780,14 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
         ),
         const SizedBox(height: 14),
-        const Text(
+        Text(
           '把想读的书放进来\n为自己留一点阅读的时间',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 12, height: 2, color: AppColors.muted),
+          style: TextStyle(
+            fontSize: 12,
+            height: 2,
+            color: context.appColors.muted,
+          ),
         ),
         const SizedBox(height: 28),
         SizedBox(
@@ -789,7 +823,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           Icon(
             emptyGroup ? DesignIcons.folderOpen : DesignIcons.bookOpen,
             size: 36,
-            color: AppColors.muted,
+            color: context.appColors.muted,
           ),
           const SizedBox(height: 16),
           Text(
@@ -799,7 +833,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           const SizedBox(height: 8),
           Text(
             emptyGroup ? '把想一起阅读的书，放在这里。' : '试试其他阅读状态。',
-            style: const TextStyle(fontSize: 12, color: AppColors.muted),
+            style: TextStyle(fontSize: 12, color: context.appColors.muted),
           ),
           const SizedBox(height: 20),
           OutlinedButton(
@@ -825,7 +859,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       key: const Key('shelf-continue-card'),
       padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 16),
       decoration: BoxDecoration(
-        color: AppColors.panel,
+        color: context.appColors.panel,
         borderRadius: BorderRadius.circular(13),
       ),
       child: Row(
@@ -836,12 +870,12 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   '接着上次，继续读',
                   style: TextStyle(
                     fontSize: 10,
                     height: 1.4,
-                    color: AppColors.muted,
+                    color: context.appColors.muted,
                     letterSpacing: .5,
                   ),
                 ),
@@ -854,7 +888,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                     b.progressLabel,
                   ].join(' · '),
                   10,
-                  color: AppColors.muted,
+                  color: context.appColors.muted,
                 ),
               ],
             ),
@@ -865,12 +899,16 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             tooltip: '继续阅读${b.title}',
             onPressed: () => widget.onOpen(b),
             style: IconButton.styleFrom(
-              backgroundColor: Colors.white,
+              backgroundColor: context.appColors.surface,
               fixedSize: const Size.square(35),
               minimumSize: const Size.square(35),
               padding: EdgeInsets.zero,
             ),
-            icon: const Icon(DesignIcons.play, size: 17, color: AppColors.blue),
+            icon: Icon(
+              DesignIcons.play,
+              size: 17,
+              color: context.appColors.blue,
+            ),
           ),
         ],
       ),
@@ -880,7 +918,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
   Widget _label(
     String text,
     double size, {
-    Color color = AppColors.ink,
+    Color? color,
     FontWeight weight = FontWeight.w500,
     double height = 1.4,
   }) => Text(
@@ -890,7 +928,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     style: TextStyle(
       fontSize: size,
       height: height,
-      color: color,
+      color: color ?? context.appColors.ink,
       fontWeight: weight,
     ),
   );
@@ -909,7 +947,9 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         title,
         12,
         height: 16 / 12,
-        color: add ? const Color(0xff939ca8) : AppColors.ink,
+        color: add
+            ? context.appTone(const Color(0xFF939CA8), context.appColors.muted)
+            : context.appColors.ink,
       ),
       const SizedBox(height: 5),
       Row(
@@ -918,7 +958,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             child: _label(
               note,
               10,
-              color: AppColors.muted,
+              color: context.appColors.muted,
               weight: FontWeight.normal,
             ),
           ),
@@ -935,11 +975,26 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         width: width,
         height: width * 1.45,
         decoration: BoxDecoration(
-          color: const Color(0xfffcfcfd),
-          border: Border.all(color: const Color(0xffeceef2)),
+          color: context.appTone(
+            const Color(0xFFFCFCFD),
+            context.appColors.panel,
+          ),
+          border: Border.all(
+            color: context.appTone(
+              const Color(0xFFECEEF2),
+              context.appColors.line,
+            ),
+          ),
           borderRadius: BorderRadius.circular(3),
         ),
-        child: const Icon(DesignIcons.plus, size: 30, color: Color(0xffc6cdd5)),
+        child: Icon(
+          DesignIcons.plus,
+          size: 30,
+          color: context.appTone(
+            const Color(0xFFC6CDD5),
+            context.appColors.muted,
+          ),
+        ),
       ),
       '添加书籍',
       group == null ? '导入 · 搜索' : '从书架选择',
@@ -967,15 +1022,26 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         vertical: tight ? 8 : 9,
       ),
       decoration: BoxDecoration(
-        color: const Color(0xfff7f8fa),
-        border: Border.all(color: const Color(0xffe8ebef)),
+        color: context.appTone(
+          const Color(0xFFF7F8FA),
+          context.appColors.panel,
+        ),
+        border: Border.all(
+          color: context.appTone(
+            const Color(0xFFE8EBEF),
+            context.appColors.line,
+          ),
+        ),
         borderRadius: BorderRadius.circular(3),
       ),
       child: members.isEmpty
-          ? const Icon(
+          ? Icon(
               DesignIcons.folderOpen,
               size: 29,
-              color: Color(0xffc4ccd6),
+              color: context.appTone(
+                const Color(0xFFC4CCD6),
+                context.appColors.muted,
+              ),
             )
           : Column(
               children: [
@@ -1026,7 +1092,13 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               bottom: -5,
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  border: Border.all(color: const Color(0xff87b0e5), width: 2),
+                  border: Border.all(
+                    color: context.appTone(
+                      const Color(0xFF87B0E5),
+                      context.appColors.blue,
+                    ),
+                    width: 2,
+                  ),
                   borderRadius: BorderRadius.circular(3),
                 ),
               ),
@@ -1040,14 +1112,28 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               height: 24,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: selected ? const Color(0xff5b94df) : Colors.white,
+                color: selected
+                    ? context.appTone(
+                        const Color(0xFF5B94DF),
+                        context.appColors.blue,
+                      )
+                    : context.appColors.surface,
                 border: Border.all(
-                  color: selected ? Colors.white : const Color(0xffd8e0eb),
+                  color: selected
+                      ? context.appColors.surface
+                      : context.appTone(
+                          const Color(0xFFD8E0EB),
+                          context.appColors.line,
+                        ),
                   width: selected ? 2 : 1,
                 ),
               ),
               child: selected
-                  ? const Icon(DesignIcons.check, color: Colors.white, size: 13)
+                  ? Icon(
+                      DesignIcons.check,
+                      color: context.appColors.onPrimary,
+                      size: 13,
+                    )
                   : null,
             ),
           ),

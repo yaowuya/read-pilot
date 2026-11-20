@@ -5,11 +5,14 @@ import '../components/common.dart';
 import '../components/design.dart';
 import '../design_icons.dart';
 import '../theme.dart';
+import '../../domain/reader_settings.dart';
+import 'reader_sheet_route.dart';
 
 /// Recovery is selected by typed transport evidence, never words in source HTML.
 class ChapterLoadError extends StatelessWidget {
   const ChapterLoadError({
     super.key,
+    this.preference = ReaderTheme.paper,
     required this.error,
     required this.ink,
     required this.muted,
@@ -23,6 +26,7 @@ class ChapterLoadError extends StatelessWidget {
     this.onReturn,
   });
 
+  final ReaderTheme preference;
   final Object error;
   final Color ink, muted;
   final String sourceLabel, chapterTitle;
@@ -31,9 +35,12 @@ class ChapterLoadError extends StatelessWidget {
   final VoidCallback? onReadCache, onChangeSource, onReturn;
 
   void _showLoginGuide(BuildContext context) {
-    showModalBottomSheet<void>(
+    showReaderSheet<void>(
       context: context,
-      showDragHandle: true,
+      preference: preference,
+      paper: false,
+      isScrollControlled: false,
+      constraints: null,
       builder: (sheet) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),

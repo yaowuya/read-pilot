@@ -258,6 +258,176 @@ void main() {
     }
   });
 
+  test('long Han paragraph does not shape its whole tail on each page', () {
+    final input = '清晨山路雨初歇，松间溪水缓缓流。' * 1024;
+    var work = 0;
+    final steps = ReaderPaginator.paginateSteps(
+      title: '试读章节',
+      paragraphs: [input],
+      maxWidth: 360,
+      maxHeight: 640,
+      bodyStyle: const TextStyle(fontSize: 20, height: 1.7),
+      titleStyle: titleStyle,
+      firstPageChromeHeight: 32,
+      onLayout: (units) => work += units,
+    );
+    final iterator = steps.iterator;
+    expect(work, 0);
+    expect(iterator.moveNext(), isTrue);
+    expect(
+      work,
+      lessThan(input.length),
+      reason: 'First page need not shape the entire chapter.',
+    );
+    final pages = <ReaderPage>[?iterator.current];
+    while (iterator.moveNext()) {
+      if (iterator.current case final page?) pages.add(page);
+    }
+    expect(ReaderPageLayout(pages).textForParagraph(0), input);
+    expect(work, lessThan(input.length * 5)); // UTF-16 units, not wall time.
+  });
+
+  test(
+    'windowed and context-sensitive page ends match full-suffix shaping',
+    () {
+      const title = '原文断行';
+      for (final (input, width, height, style, direction) in [
+        (
+          '\uFEFF　${'甲乙，山河。天？！' * 400}',
+          264.5,
+          416.0,
+          bodyStyle.copyWith(letterSpacing: 1.3),
+          TextDirection.ltr,
+        ),
+        (
+          '${'山；' * 320}${'，！' * 350}${'川流不息。' * 180}',
+          520.0,
+          890.0,
+          const TextStyle(
+            fontSize: 15,
+            height: 1.3,
+            fontWeight: FontWeight.bold,
+          ),
+          TextDirection.ltr,
+        ),
+        (
+          '他说：“Hello world，我又回来了。”然后翻开《大山》。' * 110,
+          278.5,
+          440.0,
+          bodyStyle,
+          TextDirection.ltr,
+        ),
+        (
+          '  ${'Mixed مرحبا 👩‍🔬 e\u0301\t𠮷 🇨🇳 Hebrew עברית. ' * 50}',
+          284.0,
+          420.0,
+          bodyStyle,
+          TextDirection.rtl,
+        ),
+      ]) {
+        TextPainter paint(String text, TextStyle s, {bool indent = false}) =>
+            ReaderParagraph.layout(
+              text: text,
+              style: s,
+              width: width,
+              direction: direction,
+              indent: indent,
+            );
+        double measured(String text, TextStyle s, {bool indent = false}) {
+          final p = paint(text, s, indent: indent);
+          final h = p.height;
+          p.dispose();
+          return h;
+        }
+
+        final layout = ReaderPaginator.paginate(
+          title: title,
+          paragraphs: ['序', input],
+          maxWidth: width,
+          maxHeight: height,
+          bodyStyle: style,
+          titleStyle: titleStyle,
+          firstPageChromeHeight: 16,
+          textDirection: direction,
+        );
+        final trimmed = ReaderParagraph.withoutSourceIndent(input);
+        var offset = 0;
+        for (final page in layout.pages) {
+          var used = page.showsChapterHeader
+              ? measured(title, titleStyle) + 16
+              : 0.0;
+          for (final fragment in page.fragments) {
+            if (fragment.paragraphIndex == 0) {
+              used += measured('序', style) + fragment.trailingSpacing;
+              continue;
+            }
+            final indent = offset == 0;
+            final sourceStart = indent ? input.length - trimmed.length : offset;
+            final suffix = input.substring(sourceStart);
+            final oracle = paint(suffix, style, indent: indent);
+            var end = input.length;
+            if (oracle.height > height - used + 0.01) {
+              final line = oracle.computeLineMetrics().lastWhere(
+                (l) => l.baseline + l.descent <= height - used + 0.01,
+              );
+              final pt = oracle.getPositionForOffset(
+                Offset(line.left + line.width / 2, line.baseline),
+              );
+              end =
+                  sourceStart +
+                  oracle.getLineBoundary(pt).end -
+                  (indent ? 1 : 0);
+            }
+            oracle.dispose();
+            expect(fragment.indent, indent);
+            expect(fragment.text, input.substring(offset, end));
+            expect(fragment.endsParagraph, end == input.length);
+            used +=
+                measured(
+                  input.substring(sourceStart, end),
+                  style,
+                  indent: indent,
+                ) +
+                fragment.trailingSpacing;
+            offset = end;
+          }
+          expect(page.usedHeight, closeTo(used, 0.01));
+        }
+        expect(offset, input.length);
+      }
+    },
+  );
+
+  test('incremental cursor can pause inside a page of short paragraphs', () {
+    final input = List.filled(100, '短段。');
+    var calls = 0;
+    final cursor = ReaderPaginator.paginateSteps(
+      title: '短段',
+      paragraphs: input,
+      maxWidth: 320,
+      maxHeight: 480,
+      bodyStyle: bodyStyle,
+      titleStyle: titleStyle,
+      firstPageChromeHeight: 16,
+      onLayout: (_) => calls++,
+    ).iterator;
+    expect(calls, 0);
+    expect(cursor.moveNext(), isTrue);
+    expect(cursor.current, isNull);
+    expect(
+      calls,
+      3,
+    ); // Header, one-line height, just the first short paragraph.
+    final pages = <ReaderPage>[];
+    while (cursor.moveNext()) {
+      if (cursor.current case final page?) pages.add(page);
+    }
+    final result = ReaderPageLayout(pages);
+    for (var i = 0; i < input.length; i++) {
+      expect(result.textForParagraph(i), input[i]);
+    }
+  });
+
   test('narrower viewports produce at least as many pages', () {
     final paragraphs = List.generate(16, (index) => '排版测试第 $index 段。' * 10);
     ReaderPageLayout paginate(double width) => ReaderPaginator.paginate(

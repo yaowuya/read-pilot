@@ -4,10 +4,10 @@ import 'package:read_pilot/domain/reader_settings.dart';
 import 'package:read_pilot/ui/reader/reader_palette.dart';
 
 void main() {
-  test('paper and white use the reader draft colors', () {
+  test('paper matches the reference screenshot and white remains white', () {
     expect(
       ReaderPalette.of(ReaderTheme.paper).background,
-      const Color(0xFFF6F3EC),
+      const Color(0xFFF4EFDC),
     );
     expect(ReaderPalette.of(ReaderTheme.light).background, Colors.white);
     expect(ReaderPalette.of(ReaderTheme.paper).ink, const Color(0xFF37342F));

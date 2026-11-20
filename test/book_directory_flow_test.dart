@@ -9,6 +9,7 @@ import 'package:read_pilot/domain/reader_settings.dart';
 import 'package:read_pilot/domain/source_switch_candidate.dart';
 import 'package:read_pilot/services/source_engine.dart';
 import 'package:read_pilot/ui/components/book_details.dart';
+import 'package:read_pilot/ui/screens/reader_screen.dart';
 import 'package:read_pilot/ui/theme.dart';
 import 'package:sembast/sembast_memory.dart'
     show Database, databaseFactoryMemory;
@@ -287,6 +288,103 @@ void main() {
     expect(readAt, isNull);
     expect(find.text('旧源的笔记'), findsOneWidget);
     expect(find.text('无法定位原文'), findsOneWidget);
+  });
+
+  Future<void> chooseAlternate(WidgetTester t) async {
+    await t.tap(find.byKey(const Key('source-candidate-alternate')));
+    await t.pumpAndSettle();
+  }
+
+  Future<void> expectTimedSuccess(WidgetTester t) async {
+    final message = find.text('已切换到 站点alternate。');
+    final action = find.text('从目录修正');
+    expect(message, findsOneWidget);
+    await t.pump(const Duration(seconds: 2));
+    expect(action, findsOneWidget);
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(message, findsNothing);
+    expect(action, findsNothing);
+  }
+
+  testWidgets(
+    'details switch notice waits its turn then expires after three seconds',
+    (t) async {
+      final b = (await t.runAsync(() => controller.addBook(_hit('original'))))!;
+      controller.snapshot = SourceCandidateSearchResult([_hit('alternate')]);
+      await details(t, b);
+      final messenger = ScaffoldMessenger.of(
+        t.element(find.byType(BookDetails)),
+      );
+      await sources(t);
+      messenger.showSnackBar(
+        SnackBar(
+          content: const Text('另一个操作失败'),
+          action: SnackBarAction(label: '知道了', onPressed: () {}),
+        ),
+      );
+      await chooseAlternate(t);
+      await t.pump(const Duration(seconds: 5));
+      expect(find.text('另一个操作失败'), findsOneWidget);
+      expect(find.text('从目录修正'), findsNothing);
+      await t.tap(find.text('知道了'));
+      await t.pumpAndSettle();
+      await expectTimedSuccess(t);
+    },
+  );
+
+  Future<Book> switchFromReader(WidgetTester t) async {
+    final b = (await t.runAsync(() => controller.addBook(_hit('original'))))!;
+    controller.snapshot = SourceCandidateSearchResult([_hit('alternate')]);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: appTheme(),
+        home: ReaderScreen(controller: controller, bookId: b.id),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('reader-paged-view')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('reader-tool-source')));
+    await t.pumpAndSettle();
+    await chooseAlternate(t);
+    return b;
+  }
+
+  testWidgets(
+    'reader can correct the chapter before the switch notice expires',
+    (t) async {
+      final b = await switchFromReader(t);
+      await t.pump(const Duration(seconds: 1));
+      await t.tap(find.text('从目录修正'));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('toc-chapter-2')));
+      await t.pumpAndSettle();
+      expect(controller.book(b.id)!.position.chapterIndex, 2);
+    },
+  );
+
+  testWidgets('reader switch notice expires after three seconds', (t) async {
+    await switchFromReader(t);
+    await expectTimedSuccess(t);
+  });
+
+  testWidgets('accessible reader switch notice can be closed without a swipe', (
+    t,
+  ) async {
+    t.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(accessibleNavigation: true);
+    addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await switchFromReader(t);
+    await t.pump(const Duration(seconds: 6));
+    expect(find.text('从目录修正'), findsOneWidget);
+    final bar = find.byType(SnackBar);
+    final closeLabel = MaterialLocalizations.of(
+      t.element(bar),
+    ).closeButtonTooltip;
+    await t.tap(find.descendant(of: bar, matching: find.byTooltip(closeLabel)));
+    await t.pumpAndSettle();
+    expect(find.text('已切换到 站点alternate。'), findsNothing);
   });
 
   testWidgets(

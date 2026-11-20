@@ -8,14 +8,19 @@ final class ReaderTextHighlight {
   final Color color;
 }
 
-/// Shares a measured two-em first-line indent between paged and scrolling text.
+/// Context for painting a soft page break. Only `visibleLines` belong to this
+/// page; `lookahead` lets the shaper see why the last visible line wrapped.
+typedef ReaderPageBreak = ({int visibleLines, String lookahead});
+
+/// Indents natural paragraphs (not continuation slices) by two em. A paged
+/// slice preserves the original line wrapping without selecting its lookahead.
 class ReaderParagraph extends StatelessWidget {
   const ReaderParagraph({
     super.key,
     required this.text,
     required this.style,
     this.isContinuation = false,
-    this.indent,
+    this.pageBreak,
     this.selectable = false,
     this.selectOnHold = false,
     this.highlights = const [],
@@ -26,8 +31,7 @@ class ReaderParagraph extends StatelessWidget {
   final TextStyle style;
   final bool isContinuation;
 
-  /// 首行缩进开关。null 时由 [isContinuation] 推导：完整段落缩进两字，续段不缩进。
-  final bool? indent;
+  final ReaderPageBreak? pageBreak;
   final bool selectable;
   final bool selectOnHold;
   final List<ReaderTextHighlight> highlights;
@@ -43,6 +47,7 @@ class ReaderParagraph extends StatelessWidget {
     TextStyle style, {
     required bool indent,
     Iterable<ReaderTextHighlight> highlights = const [],
+    String lookahead = '',
   }) {
     final visibleText = indent ? withoutSourceIndent(text) : text;
     return TextSpan(
@@ -54,6 +59,7 @@ class ReaderParagraph extends StatelessWidget {
             child: SizedBox(width: indentWidth(style), height: 0),
           ),
         ..._highlightedTextSpans(visibleText, style, highlights),
+        if (lookahead.isNotEmpty) TextSpan(text: lookahead),
       ],
     );
   }
@@ -127,12 +133,20 @@ class ReaderParagraph extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final indented = indent ?? !isContinuation;
-    // A chapter's flush first paragraph also ignores source indentation;
-    // continuation slices may legitimately begin with a space inside a line.
-    final visible = isContinuation ? text : withoutSourceIndent(text);
+    final indented = !isContinuation;
+    // Only a true paragraph start normalizes whitespace; a continuation may
+    // legitimately start with a space that belongs to the source text.
+    final visible = indented ? withoutSourceIndent(text) : text;
     final paragraph = Text.rich(
-      textSpan(visible, style, indent: indented, highlights: highlights),
+      textSpan(
+        visible,
+        style,
+        indent: indented,
+        highlights: highlights,
+        lookahead: pageBreak?.lookahead ?? '',
+      ),
+      maxLines: pageBreak?.visibleLines,
+      overflow: TextOverflow.clip,
       style: style,
       textAlign: TextAlign.justify,
       textScaler: TextScaler.noScaling,
