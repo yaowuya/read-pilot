@@ -93,9 +93,36 @@ void main() {
     expect(interpreter.extract(books.first, '@CSS:a@html'), contains('<a'));
   });
 
+  test('only a bare linked-card book URL may address the anchor itself', () {
+    final item = RuleNode.html(
+      html
+          .parseFragment('''
+      <a href="/work"><object><a href="/editor">编者</a></object></a>
+    ''')
+          .children
+          .single,
+    );
+    final interpreter = RuleInterpreter();
+    expect(interpreter.extractBookUrl(item, 'a@href'), '/work');
+    expect(interpreter.extractBookUrl(item, '@CSS:a@href'), '/editor');
+    expect(interpreter.extractFirst(item, 'a@href'), '/editor');
+  });
+
+  test('JSON link substitutions respect field, slot and output budgets', () {
+    final bounded = RuleInterpreter(maxOutputCharacters: 32);
+    final row = RuleNode.json({'code': 'a', 'wide': 'x' * 513});
+    expect(bounded.extractBookUrl(row, r'/read/{{$.code}}'), '/read/a');
+    expect(bounded.extractBookUrl(row, r'/read/{{$.wide}}'), isEmpty);
+    expect(bounded.extractBookUrl(row, '/${r'{{$.code}}' * 17}'), isEmpty);
+    expect(
+      bounded.extractBookUrl(row, '/${'a' * 31}${r'{{$.code}}'}'),
+      isEmpty,
+    );
+  });
+
   test('a selector the engine cannot parse matches nothing', () {
     // package:html throws UnimplementedError (an Error, not an Exception) for
-    // a good deal of standard CSS — `:nth-of-type`, `:not(...)` of a selector
+    // more complex CSS — `:nth-of-type(An+B)`, `:not(...)` of a selector
     // list, `:has`. Real书源 use them, and letting the error escape turned a
     // selector the engine simply cannot run into "网站失效" on the source and a
     // `// Error:` note in its comment.
@@ -107,14 +134,14 @@ void main() {
     final interpreter = RuleInterpreter();
 
     expect(
-      () => interpreter.select(root, '@CSS:p:nth-of-type(2)'),
+      () => interpreter.select(root, '@CSS:p:nth-of-type(2n)'),
       returnsNormally,
     );
-    expect(interpreter.select(root, '@CSS:p:nth-of-type(2)'), isEmpty);
-    expect(interpreter.extractFirst(root, '@CSS:p:nth-of-type(2)@text'), '');
+    expect(interpreter.select(root, '@CSS:p:nth-of-type(2n)'), isEmpty);
+    expect(interpreter.extractFirst(root, '@CSS:p:nth-of-type(2n)@text'), '');
     // A later fallback branch still wins, which is the whole point.
     expect(
-      interpreter.extract(root, '@CSS:p:nth-of-type(2)@text||@CSS:.a@text'),
+      interpreter.extract(root, '@CSS:p:nth-of-type(2n)@text||@CSS:.a@text'),
       '一\n二',
     );
   });

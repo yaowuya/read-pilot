@@ -121,6 +121,8 @@ void main() {
     await open(tester, SourcesScreen(controller: controller));
     await tester.tap(find.byKey(const Key('import-source')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('source-mode-text')));
+    await tester.pumpAndSettle();
     final field = find.byKey(const Key('source-json'));
     await tester.enterText(field, '{"bookSourceName":"草稿"');
     await changeSystem(tester, Brightness.dark);
@@ -159,7 +161,7 @@ void main() {
               onPressed: () => showSourceSwitcher(
                 context,
                 controller: controller,
-                book: controller.catalog.first,
+                book: controller.books.first,
               ),
               child: const Text('打开换源'),
             ),

@@ -55,9 +55,10 @@ void main() {
     'concurrent opposite startup choices cannot seed a chosen empty shelf',
     () async {
       final repo = AppRepository(database);
+      final samples = await app.loadCatalog();
       await Future.wait([
         repo.chooseInitialLibrary([]),
-        repo.chooseInitialLibrary(app.catalog),
+        repo.chooseInitialLibrary(samples),
       ]);
       expect(await repo.hasLibraryChoice(), isTrue);
       expect(await repo.books(), isEmpty);

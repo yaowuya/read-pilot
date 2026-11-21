@@ -11,9 +11,19 @@ import '../../services/source_importer.dart';
 import '../theme.dart';
 import 'common.dart';
 
-/// Validates source input before users explicitly choose an import subset.
+/// Starts with a URL and previews the chosen sources before importing them.
 class SourceImportSheet extends StatefulWidget {
   const SourceImportSheet({super.key, required this.controller});
+
+  /// Opens the same import flow from discovery or source management.
+  static Future<void> show(BuildContext context, AppController controller) =>
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        constraints: const BoxConstraints(maxWidth: 680),
+        builder: (_) => SourceImportSheet(controller: controller),
+      );
 
   final AppController controller;
 
@@ -23,8 +33,9 @@ class SourceImportSheet extends StatefulWidget {
 
 class _SourceImportSheetState extends State<SourceImportSheet> {
   final _text = TextEditingController();
+  final _fileText = TextEditingController();
   final _url = TextEditingController();
-  SourceImportKind _mode = SourceImportKind.text;
+  SourceImportKind _mode = SourceImportKind.url;
   SourceImportPreview? _preview;
   Set<String> _selectedSourceIds = {};
   Set<String> _duplicates = {};
@@ -48,6 +59,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
   void dispose() {
     if (!(_abort?.isCompleted ?? true)) _abort!.complete();
     _text.dispose();
+    _fileText.dispose();
     _url.dispose();
     super.dispose();
   }
@@ -77,7 +89,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
       if (file.bytes == null) {
         throw const FormatException('无法读取文件，请重新选择。');
       }
-      _text.text = utf8.decode(file.bytes!);
+      _fileText.text = utf8.decode(file.bytes!);
       setState(() {
         _fileLabel = file.name;
         _cancellation = null;
@@ -90,7 +102,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
   SourceImportInput _input() => switch (_mode) {
     SourceImportKind.text => SourceImportInput.text(_text.text),
     SourceImportKind.file => SourceImportInput.file(
-      _text.text,
+      _fileText.text,
       label: _fileLabel ?? '书源文件.json',
     ),
     SourceImportKind.url => SourceImportInput.url(Uri.parse(_url.text.trim())),
@@ -223,6 +235,23 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
       ? _buildInput(context)
       : _buildPreview(context, _preview!);
 
+  Widget _modeChoice(SourceImportKind kind, String label) {
+    final selected = _mode == kind;
+    return ChoiceChip(
+      key: Key('source-mode-${kind.name}'),
+      label: Text(label, maxLines: 1, softWrap: false),
+      padding: const EdgeInsets.all(4),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      labelStyle: selected || _busy
+          ? null
+          : TextStyle(color: Theme.of(context).colorScheme.onSurface),
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+      visualDensity: VisualDensity.standard,
+      selected: selected,
+      onSelected: _busy ? null : (_) => _setMode(kind),
+    );
+  }
+
   Widget _buildInput(BuildContext context) => SingleChildScrollView(
     padding: EdgeInsets.fromLTRB(
       24,
@@ -245,28 +274,17 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
           ),
         ),
         const SizedBox(height: 12),
-        Wrap(
-          spacing: 8,
-          children: [
-            ChoiceChip(
-              key: const Key('source-mode-text'),
-              label: const Text('粘贴 JSON'),
-              selected: _mode == SourceImportKind.text,
-              onSelected: (_) => _setMode(SourceImportKind.text),
-            ),
-            ChoiceChip(
-              key: const Key('source-mode-file'),
-              label: const Text('选择文件'),
-              selected: _mode == SourceImportKind.file,
-              onSelected: (_) => _setMode(SourceImportKind.file),
-            ),
-            ChoiceChip(
-              key: const Key('source-mode-url'),
-              label: const Text('网络 URL'),
-              selected: _mode == SourceImportKind.url,
-              onSelected: (_) => _setMode(SourceImportKind.url),
-            ),
-          ],
+        SingleChildScrollView(
+          key: const PageStorageKey('source-import-methods'),
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            spacing: 8,
+            children: [
+              _modeChoice(SourceImportKind.url, '网络 URL'),
+              _modeChoice(SourceImportKind.text, '粘贴 JSON'),
+              _modeChoice(SourceImportKind.file, '选择文件'),
+            ],
+          ),
         ),
         const SizedBox(height: 18),
         if (_mode == SourceImportKind.url)
@@ -299,7 +317,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
           const SizedBox(height: 8),
           TextField(
             key: const Key('source-json'),
-            controller: _text,
+            controller: _mode == SourceImportKind.file ? _fileText : _text,
             enabled: !_busy,
             minLines: 6,
             maxLines: 12,

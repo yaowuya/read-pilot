@@ -45,7 +45,9 @@ class _ImportScreenState extends State<ImportScreen> {
   }
 
   Future<bool> _sample() async {
-    final book = widget.controller.catalog
+    final catalog = await widget.controller.loadCatalog();
+    if (!mounted) return false;
+    final book = catalog
         .where(
           (b) =>
               b.sourceId == null &&

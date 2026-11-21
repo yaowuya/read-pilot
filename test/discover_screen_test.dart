@@ -377,6 +377,8 @@ void main() {
 
     expect(find.byKey(const Key('discover-source-select')), findsOneWidget);
     expect(controller.selections.last.showContent, isTrue);
+    expect(find.text('导入书源').hitTestable(), findsOneWidget);
+    expect(find.text('书源管理').hitTestable(), findsOneWidget);
     // 内容模式只列出当前书源的分类标签，不再铺开所有书源的行。
     expect(
       find.byKey(const ValueKey('discover-source-https://beta.example')),
@@ -550,18 +552,30 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('the add source button reaches source management', (
-    tester,
-  ) async {
-    var opens = 0;
-    await _pumpDiscover(tester, sources: [alpha], onSources: () => opens++);
-
-    await tester.tap(find.byKey(const Key('discover-add-source')));
-    await tester.pump();
-
-    expect(opens, 1);
-    expect(tester.takeException(), isNull);
-  });
+  testWidgets(
+    'source import and management are reachable on the first phone screen',
+    (tester) async {
+      var opens = 0;
+      await _pumpDiscover(
+        tester,
+        size: const Size(320, 600),
+        history: List.generate(12, (i) => '搜索记录$i'),
+        sources: [alpha, beta],
+        onSources: () => opens++,
+      );
+      expect(find.text('书源管理').hitTestable(), findsOneWidget);
+      expect(find.text('导入书源').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('导入书源'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('source-url')), findsOneWidget);
+      expect(opens, 0);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('书源管理'));
+      expect(opens, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('back button returns to the bookshelf', (tester) async {
     var backs = 0;
@@ -581,7 +595,7 @@ void main() {
     await _pumpDiscover(tester, sources: const [], onImport: () => imports++);
 
     expect(find.text('添加书源，发现更多书'), findsOneWidget);
-    expect(find.text('添加书源'), findsOneWidget);
+    expect(find.text('导入书源').hitTestable(), findsOneWidget);
     expect(find.text('可以先搜索书架与本地书籍'), findsOneWidget);
 
     await tester.tap(find.text('导入本地书籍'));

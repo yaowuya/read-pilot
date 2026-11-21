@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,7 +12,29 @@ import 'package:read_pilot/services/source_engine.dart';
 import 'package:read_pilot/services/source_importer.dart';
 import 'package:read_pilot/ui/components/source_import_sheet.dart';
 import 'package:read_pilot/ui/screens/sources_screen.dart';
+import 'package:read_pilot/ui/theme.dart';
 import 'package:sembast/sembast_memory.dart' hide Finder;
+
+class _JsonFilePicker extends FilePicker {
+  _JsonFilePicker(this.file);
+  final PlatformFile file;
+
+  @override
+  Future<FilePickerResult?> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    bool allowCompression = false,
+    int compressionQuality = 0,
+    bool allowMultiple = false,
+    bool withData = false,
+    bool withReadStream = false,
+    bool lockParentWindow = false,
+    bool readSequential = false,
+  }) async => FilePickerResult([file]);
+}
 
 class _ImportController extends AppController {
   _ImportController(super.repository, super.engine, this.preview);
@@ -119,17 +142,18 @@ void main() {
     await database.close();
   });
 
-  Future<void> openImportSheet(WidgetTester tester) async {
+  Future<void> openImportSheet(
+    WidgetTester tester, {
+    bool pasteJson = true,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
+        theme: appTheme(),
+        darkTheme: appTheme(Brightness.dark),
         home: Scaffold(
           body: Builder(
             builder: (context) => FilledButton(
-              onPressed: () => showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                builder: (_) => SourceImportSheet(controller: controller),
-              ),
+              onPressed: () => SourceImportSheet.show(context, controller),
               child: const Text('打开导入'),
             ),
           ),
@@ -138,8 +162,118 @@ void main() {
     );
     await tester.tap(find.text('打开导入'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('source-json')), input);
+    if (pasteJson) {
+      await tester.tap(find.byKey(const Key('source-mode-text')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('source-json')), input);
+    }
   }
+
+  testWidgets('fresh import opens URL and keeps its address after preview', (
+    tester,
+  ) async {
+    await openImportSheet(tester, pasteJson: false);
+    final field = find.byKey(const Key('source-url'));
+    const url = 'https://feed.example/draft.json';
+    expect(field.hitTestable(), findsOneWidget);
+    expect(find.byKey(const Key('source-json')), findsNothing);
+    await tester.enterText(field, url);
+    await tester.tap(find.byKey(const Key('source-import')));
+    await tester.pumpAndSettle();
+    expect(
+      (controller.preparedInput as SourceUrlImportInput).uri,
+      Uri.parse(url),
+    );
+    expect(controller.committed, isFalse);
+    await tester.tap(find.byTooltip('返回编辑'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, url);
+  });
+
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'import methods are ordered, readable tap targets in $brightness',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        tester.platformDispatcher.platformBrightnessTestValue = brightness;
+        addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+        await openImportSheet(tester, pasteJson: false);
+        double previousRight = 0;
+        double? rowY;
+        for (final label in ['网络 URL', '粘贴 JSON', '选择文件']) {
+          final selected = label == '网络 URL';
+          final text = find.text(label);
+          final choice = find.widgetWithText(ChoiceChip, label);
+          final rect = tester.getRect(choice);
+          expect(choice.hitTestable(), findsOneWidget);
+          expect(rect.left, greaterThan(previousRight));
+          expect(rect.right, lessThanOrEqualTo(390 - 24));
+          expect(rect.center.dy, rowY ?? rect.center.dy);
+          expect(rect.height, greaterThanOrEqualTo(48));
+          expect(
+            tester.getSemantics(choice),
+            isSemantics(
+              label: label,
+              isButton: true,
+              isSelected: selected,
+              hasTapAction: true,
+            ),
+          );
+          final context = tester.element(text);
+          final scheme = Theme.of(context).colorScheme;
+          final fg = DefaultTextStyle.of(
+            context,
+          ).style.color!.computeLuminance();
+          final bg = (selected ? scheme.secondaryContainer : scheme.surface)
+              .computeLuminance();
+          final contrast = fg >= bg
+              ? (fg + .05) / (bg + .05)
+              : (bg + .05) / (fg + .05);
+          expect(contrast, greaterThanOrEqualTo(4.5), reason: label);
+          previousRight = rect.right;
+          rowY = rect.center.dy;
+        }
+      },
+    );
+  }
+
+  testWidgets(
+    'large text on a narrow sheet scrolls to the file method without wrapping',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 900);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await openImportSheet(tester, pasteJson: false);
+      final url = find.byKey(const Key('source-mode-url'));
+      final paste = find.byKey(const Key('source-mode-text'));
+      final file = find.byKey(const Key('source-mode-file'));
+      expect(tester.getCenter(file).dy, tester.getCenter(url).dy);
+      expect(tester.getCenter(paste).dy, tester.getCenter(url).dy);
+      expect(file.hitTestable(), findsNothing);
+      await tester.drag(url, const Offset(-450, 0));
+      await tester.pumpAndSettle();
+      expect(file.hitTestable(), findsOneWidget);
+      await tester.tap(file);
+      await tester.pumpAndSettle();
+      expect(find.text('选择 JSON 文件'), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('source-json')), input);
+      final check = find.byKey(const Key('source-import'));
+      await tester.ensureVisible(check);
+      await tester.tap(check);
+      await tester.pumpAndSettle();
+      expect(controller.committed, isFalse);
+      await tester.tap(find.byKey(const Key('source-preview-import')));
+      await tester.pumpAndSettle();
+      expect(controller.committed, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('import sheet previews then commits only selected sources', (
     tester,
@@ -152,6 +286,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.calls, ['prepare']);
+    expect((controller.preparedInput as SourceTextImportInput).text, input);
     expect(controller.committed, isFalse);
     expect(find.byKey(const Key('source-preview')), findsOneWidget);
     await tester.tap(
@@ -199,6 +334,10 @@ void main() {
 
     await tester.tap(find.byKey(const Key('source-import')));
     await tester.pump();
+    expect(
+      tester.getSemantics(find.byKey(const Key('source-mode-url'))),
+      isSemantics(isEnabled: false, hasTapAction: false),
+    );
     await tester.tap(find.widgetWithText(TextButton, '取消'));
     controller.pendingPreparation!.complete();
     await tester.pumpAndSettle();
@@ -229,14 +368,46 @@ void main() {
 
   group('书源管理', _manageGroup);
 
-  testWidgets('file import discloses the shared 100 MiB limit', (tester) async {
-    await openImportSheet(tester);
+  testWidgets(
+    'picked JSON keeps its file name and does not overwrite the paste draft',
+    (tester) async {
+      const name = 'local.json';
+      final fileContents = jsonEncode(_sourceJson());
+      final bytes = utf8.encode(fileContents);
+      // Widget tests have no native plugin registrar or previous picker.
+      FilePicker.platform = _JsonFilePicker(
+        PlatformFile(name: name, size: bytes.length, bytes: bytes),
+      );
+      addTearDown(FilePickerIO.registerWith);
+      await openImportSheet(tester);
 
-    await tester.tap(find.byKey(const Key('source-mode-file')));
-    await tester.pumpAndSettle();
-
-    expect(find.text('最大 100 MiB，仅限 JSON。'), findsOneWidget);
-  });
+      final paste = find.byKey(const Key('source-mode-text'));
+      final file = find.byKey(const Key('source-mode-file'));
+      final editor = find.byKey(const Key('source-json'));
+      await tester.tap(file);
+      await tester.pumpAndSettle();
+      expect(find.text('最大 100 MiB，仅限 JSON。'), findsOneWidget);
+      await tester.tap(find.text('选择 JSON 文件'));
+      await tester.pumpAndSettle();
+      expect(find.text(name), findsOneWidget);
+      expect(tester.widget<TextField>(editor).controller!.text, fileContents);
+      await tester.tap(paste);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(editor).controller!.text, input);
+      await tester.tap(file);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('source-import')));
+      await tester.pumpAndSettle();
+      final prepared = controller.preparedInput as SourceFileImportInput;
+      expect(prepared.label, name);
+      expect(prepared.text, fileContents);
+      expect(controller.committed, isFalse);
+      await tester.tap(find.byTooltip('返回编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text(name), findsOneWidget);
+      expect(tester.widget<TextField>(editor).controller!.text, fileContents);
+    },
+  );
 }
 
 // ------------------------------------------------------------ 书源管理

@@ -10,9 +10,11 @@ import 'services/source_engine.dart';
 import 'ui/components/brand_mark.dart';
 import 'ui/theme.dart';
 
-Future<void> main() async {
+void main() {
   final binding = WidgetsFlutterBinding.ensureInitialized();
-  binding.ensureSemantics();
+  // Web exposes the canvas controls through its semantics tree. Native
+  // platforms request this themselves when an accessibility service is active.
+  if (kIsWeb) binding.ensureSemantics();
   final initialRoute = binding.platformDispatcher.defaultRouteName;
   LicenseRegistry.addLicense(() async* {
     yield LicenseEntryWithLineBreaks([
@@ -22,7 +24,7 @@ Future<void> main() async {
       'Noto Serif SC',
     ], await rootBundle.loadString('assets/fonts/OFL-NotoSerifSC.txt'));
   });
-  await _launch(initialRoute);
+  launchReadPilot(initialRoute: initialRoute, openLibrary: _createController);
 }
 
 Future<AppController> _createController() async {
@@ -38,12 +40,130 @@ Future<AppController> _createController() async {
   }
 }
 
-Future<void> _launch(String initialRoute) async {
-  try {
-    final controller = await _createController();
-    runApp(ReadPilotApp(controller: controller, initialRoute: initialRoute));
-  } catch (_) {
-    runApp(_StartupError(onRetry: () => _launch(initialRoute)));
+/// Android's launch window and the Web host already draw the brand. Start the
+/// real open immediately there; painting a second Flutter splash would also
+/// request the CJK font and logo before any of its controls could be used.
+void launchReadPilot({
+  required String initialRoute,
+  required Future<AppController> Function() openLibrary,
+  bool? hostShowsLoading,
+}) {
+  final nativeLaunchWindow =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  if (!(hostShowsLoading ?? (kIsWeb || nativeLaunchWindow))) {
+    runApp(_Startup(initialRoute: initialRoute, openLibrary: openLibrary));
+    return;
+  }
+  Future<void> open() async {
+    try {
+      final controller = await openLibrary();
+      runApp(ReadPilotApp(controller: controller, initialRoute: initialRoute));
+    } catch (_) {
+      runApp(_StartupError(onRetry: open));
+    }
+  }
+
+  open();
+}
+
+class _Startup extends StatefulWidget {
+  const _Startup({required this.initialRoute, required this.openLibrary});
+  final String initialRoute;
+  final Future<AppController> Function() openLibrary;
+
+  @override
+  State<_Startup> createState() => _StartupState();
+}
+
+class _StartupState extends State<_Startup> {
+  AppController? _controller;
+  bool _failed = false;
+  bool _opening = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Platform storage yields to the event loop. Start it now, not after an
+    // additional frame; the pending UI can paint independently.
+    _open();
+  }
+
+  Future<void> _open() async {
+    if (_opening) return;
+    _opening = true;
+    if (_failed) setState(() => _failed = false);
+    try {
+      final controller = await widget.openLibrary();
+      if (mounted) setState(() => _controller = controller);
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      _opening = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed) return _StartupError(onRetry: _open);
+    final brightness = MediaQuery.platformBrightnessOf(context);
+    final dark = brightness == Brightness.dark;
+    final background = dark ? const Color(0xFF18191B) : Colors.white;
+    final controller = _controller;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (controller == null) {
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: appSystemBars(brightness),
+        child: ColoredBox(
+          color: background,
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: SafeArea(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const BrandMark(size: 64),
+                    const SizedBox(height: 16),
+                    Text(
+                      '正在打开书架…',
+                      style: TextStyle(
+                        inherit: false,
+                        fontFamily: 'NotoSansSC',
+                        fontSize: 14,
+                        color: dark
+                            ? const Color(0xFFB0B3B8)
+                            : const Color(0xFF626976),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    final app = ReadPilotApp(
+      controller: controller,
+      initialRoute: widget.initialRoute,
+    );
+    // Keep the navigator mounted and interactive throughout the transition.
+    return ColoredBox(
+      color: background,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: reduceMotion ? 1.0 : .45, end: 1),
+        duration: reduceMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+        child: app,
+        builder: (_, value, child) => Opacity(
+          key: const Key('startup-entry-opacity'),
+          opacity: reduceMotion ? 1 : value,
+          child: child,
+        ),
+      ),
+    );
   }
 }
 
@@ -93,6 +213,7 @@ class _StartupErrorState extends State<_StartupError> {
                   onPressed: _busy
                       ? null
                       : () async {
+                          if (_busy) return;
                           FocusScope.of(context).unfocus();
                           setState(() => _busy = true);
                           await widget.onRetry();

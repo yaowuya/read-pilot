@@ -58,7 +58,6 @@ class AppController extends ChangeNotifier {
   static const _sourceCandidateMetadataConcurrency = 6;
   List<Book> _books = [];
   List<ShelfGroup> _shelfGroups = [];
-  List<Book> _catalog = [];
   List<BookSource> _sources = [];
   List<Bookmark> _bookmarks = [];
   List<ReaderMark> _readerMarks = [];
@@ -78,7 +77,6 @@ class AppController extends ChangeNotifier {
 
   List<Book> get books => List.unmodifiable(_books);
   List<ShelfGroup> get shelfGroups => List.unmodifiable(_shelfGroups);
-  List<Book> get catalog => _catalog;
   List<BookSource> get sources => List.unmodifiable(_sources);
   List<SourceExploreCategory> get exploreCategories {
     final categories = <SourceExploreCategory>[];
@@ -237,13 +235,17 @@ class AppController extends ChangeNotifier {
     return opened.isNotEmpty ? opened.first : _books.firstOrNull;
   }
 
+  /// Loads the bundled offline books only for an explicit sample action.
+  Future<List<Book>> loadCatalog() => loadSampleCatalog();
+
+  bool _firstInitialization = true;
   bool _needsLibraryChoice = false;
   bool get needsLibraryChoice => _needsLibraryChoice;
 
   Future<void> chooseInitialLibrary({required bool withExamples}) async {
     if (!_needsLibraryChoice) return;
     await repository.chooseInitialLibrary(
-      withExamples ? _catalog.take(3) : const <Book>[],
+      withExamples ? (await loadCatalog()).take(3) : const <Book>[],
     );
     _books = await repository.books();
     _needsLibraryChoice = false;
@@ -251,9 +253,16 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> initialize({bool deferLibraryChoice = false}) async {
+    final firstOpen = _firstInitialization;
+    _firstInitialization = false;
     await repository.initialize(deferLibraryChoice: deferLibraryChoice);
     _needsLibraryChoice = !await repository.hasLibraryChoice();
-    _catalog = await loadSampleCatalog();
+    // A new controller already has the empty-store defaults. Do not use the
+    // absence of a seed alone: restored/legacy records still need hydration.
+    if (firstOpen && _needsLibraryChoice && repository.isEmpty) {
+      _notify();
+      return;
+    }
     _books = await repository.books();
     _chapterBindings.clear();
     _shelfGroups = await repository.shelfGroups();

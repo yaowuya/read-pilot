@@ -173,7 +173,7 @@ class SourceEngine {
       final title = _interpreter.extractFirst(element, rules['name']);
       final url = _link(
         response.url,
-        _interpreter.extractFirst(element, rules['bookUrl']),
+        _interpreter.extractBookUrl(element, rules['bookUrl']),
       );
       if (title.isEmpty || url == null) continue;
       final author = _interpreter.extractFirst(element, rules['author']);

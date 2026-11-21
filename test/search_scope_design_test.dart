@@ -255,7 +255,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(key('discover-search-field'), findsOneWidget);
-      await tester.tap(find.text('管理书源'));
+      await tester.tap(find.text('书源管理'));
       await tester.tap(find.text('导入本地书籍'));
       expect([manages, imports], [1, 1]);
       await tester.enterText(key('discover-search-field'), 'book');
@@ -272,6 +272,7 @@ void main() {
         MaterialApp(home: SourcesScreen(controller: controller)),
       );
       await tap(tester, 'import-source');
+      await tap(tester, 'source-mode-text');
       await tester.enterText(
         key('source-json'),
         jsonEncode([

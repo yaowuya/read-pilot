@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show mergeSort;
 import 'package:flutter/material.dart';
 
 import '../../application/app_controller.dart';
@@ -27,6 +28,14 @@ enum _ShelfStatus {
   };
 }
 
+typedef _ShelfFolder = ({ShelfGroup group, List<Book> members});
+
+int _recentFirst(DateTime? a, DateTime? b) {
+  if (a == null) return b == null ? 0 : 1;
+  return b == null ? -1 : b.compareTo(a);
+}
+
+/// 根书架按最近阅读混排单书和分组；进入分组或整理模式时只列书籍。
 class BookshelfScreen extends StatefulWidget {
   const BookshelfScreen({
     super.key,
@@ -352,36 +361,56 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     if (mounted && status != null) setState(() => _status = status);
   }
 
+  List<Object> _rootItems(List<Book> books, List<Book> scoped) {
+    final groups = _app.shelfGroups;
+    if (groups.isEmpty) return scoped;
+    final folders = [for (final g in groups) (group: g, members: <Book>[])];
+    // 一本书可能属于多个历史分组。按书架阅读顺序一次分发，首位成员即该组最近阅读。
+    final byBook = <String, List<_ShelfFolder>>{};
+    for (final folder in folders) {
+      for (final id in folder.group.bookIds) {
+        (byBook[id] ??= []).add(folder);
+      }
+    }
+    for (final book in books) {
+      for (final folder in byBook[book.id] ?? const <_ShelfFolder>[]) {
+        folder.members.add(book);
+      }
+    }
+    final items = <Object>[
+      for (final folder in folders)
+        if (_status == _ShelfStatus.all || folder.members.any(_status.matches))
+          folder,
+      for (final book in scoped)
+        if (!byBook.containsKey(book.id)) book,
+    ];
+    DateTime? latest(Object item) => item is Book
+        ? item.lastOpenedAt
+        : (item as _ShelfFolder).members.firstOrNull?.lastOpenedAt;
+    // 同时阅读或都无记录时，保持原有的手动分组顺序，再沿用书架的单书顺序。
+    mergeSort(items, compare: (a, b) => _recentFirst(latest(a), latest(b)));
+    return items;
+  }
+
   @override
   Widget build(BuildContext context) {
     final group = _group;
     _syncNavigation();
-    final books = [..._app.books]
-      ..sort(
-        (a, b) => (b.lastOpenedAt?.millisecondsSinceEpoch ?? 0).compareTo(
-          a.lastOpenedAt?.millisecondsSinceEpoch ?? 0,
-        ),
-      );
+    final books = [..._app.books];
+    mergeSort(
+      books,
+      compare: (a, b) => _recentFirst(a.lastOpenedAt, b.lastOpenedAt),
+    );
     final recent = books.where((b) => b.hasStarted && !b.finished).firstOrNull;
     final scoped = books
         .where((b) => group == null || group.containsBook(b.id))
         .where(_status.matches)
         .toList();
-    final ids = scoped.map((b) => b.id).toSet();
-    final groupedIds = {for (final g in _app.shelfGroups) ...g.bookIds};
-    final folders = group != null || _selecting
-        ? <ShelfGroup>[]
-        : _app.shelfGroups
-              .where(
-                (g) =>
-                    _status == _ShelfStatus.all || g.bookIds.any(ids.contains),
-              )
-              .toList();
-    final visible = group != null || _selecting
+    final items = group != null || _selecting
         ? scoped
-        : scoped.where((b) => !groupedIds.contains(b.id));
+        : _rootItems(books, scoped);
     final emptyShelf = books.isEmpty && _app.shelfGroups.isEmpty;
-    final emptyResults = folders.isEmpty && visible.isEmpty;
+    final emptyResults = items.isEmpty;
     return PopScope(
       canPop: !widget.active || !_nested,
       onPopInvokedWithResult: (didPop, _) {
@@ -398,7 +427,6 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             (c.maxWidth - 2 * pad - (columns - 1) * gap) / columns,
             compact ? 160.0 : 156.0,
           );
-          final items = <Object>[...folders, ...visible];
           final showAdd =
               !_selecting &&
               !emptyShelf &&
@@ -408,11 +436,8 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
           Widget tile(int index) {
             if (index == items.length) return _addTile(width, group);
             final item = items[index];
-            if (item is ShelfGroup) {
-              final members = books
-                  .where((b) => item.containsBook(b.id))
-                  .toList();
-              return _folderTile(width, item, members);
+            if (item is _ShelfFolder) {
+              return _folderTile(width, item.group, item.members);
             }
             return _bookTile(width, item as Book);
           }

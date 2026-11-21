@@ -565,7 +565,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
       const SizedBox(width: 6),
       Expanded(
         child: Text(
-          '阅读 · 公版书库：${widget.controller.catalog.length} 部经典节选，内置离线可用。',
+          '阅读 · 公版书库：内置经典节选，离线可用。',
           style: TextStyle(
             fontSize: 10,
             height: 1.8,
@@ -1182,13 +1182,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     if (saved == true && mounted) showMessage(context, '书源已保存。');
   }
 
-  void _import() => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    constraints: const BoxConstraints(maxWidth: 680),
-    builder: (_) => SourceImportSheet(controller: widget.controller),
-  );
+  void _import() => SourceImportSheet.show(context, widget.controller);
 
   void _health(BookSource source) => showModalBottomSheet<void>(
     context: context,

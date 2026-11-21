@@ -315,14 +315,14 @@ void main() {
     await database.close();
   });
 
-  test('loads an offline shelf and a separate six-book catalogue', () {
+  test('loads an offline shelf and a separate six-book catalogue', () async {
     expect(controller.books, hasLength(3));
-    expect(controller.catalog, hasLength(6));
+    expect(await controller.loadCatalog(), hasLength(6));
     expect(controller.sources, isEmpty);
   });
 
   test('adding a catalogue book twice never resets progress', () async {
-    final candidate = controller.catalog.last;
+    final candidate = (await controller.loadCatalog()).last;
     await controller.addBook(candidate);
     await controller.savePosition(
       candidate.id,

@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="阅读：离线书架、专注阅读、书签笔记与自己的书源。">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F8FA">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFFFF">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#18191B">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -15,10 +15,18 @@
   <link rel="icon" type="image/png" href="favicon.png">
   <title>阅读</title>
   <link rel="manifest" href="manifest.json">
+  <!-- Flutter fetches these two bundled fonts at engine startup. Begin the
+       same requests while CanvasKit loads, without prioritising them over JS. -->
+  <link rel="preload" as="fetch" crossorigin fetchpriority="low" href="assets/assets/fonts/NotoSansSC.ttf">
+  <link rel="preload" as="fetch" crossorigin fetchpriority="low" href="assets/assets/fonts/NotoSerifSC-Regular.otf">
   <style>
-    html, body { margin: 0; width: 100%; height: 100%; background: #f7f8fa; }
-    #loading { min-height: 100%; display: grid; place-content: center; gap: 14px; text-align: center; color: #252932; font: 15px system-ui, sans-serif; }
-    #loading strong { font-size: 30px; font-weight: 600; letter-spacing: 5px; }
+    html, body { margin: 0; width: 100%; height: 100%; background: #fff; }
+    #loading { position: fixed; inset: 0; z-index: 10; pointer-events: none; background: inherit; display: grid; place-content: center; justify-items: center; gap: 16px; text-align: center; color: #252932; font: 14px system-ui, sans-serif; }
+    #loading img { border-radius: 22%; }
+    @media (prefers-reduced-motion: no-preference) {
+      #loading img { animation: arrive 200ms ease-out both; }
+      @keyframes arrive { from { opacity: .5; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+    }
     #loading span { color: #626976; }
     @media (prefers-color-scheme: dark) {
       html, body { background: #18191b; }
@@ -28,8 +36,19 @@
   </style>
 </head>
 <body>
-  <div id="loading" role="status"><strong>阅读</strong><span>为你翻开新的一页…</span></div>
-  <script>window.addEventListener('flutter-first-frame', () => document.getElementById('loading')?.remove());</script>
+  <div id="loading" role="status"><img src="icons/Icon-192.png" alt="阅读" width="64" height="64"><span>正在打开书架…</span></div>
+  <script>
+    window.addEventListener('flutter-first-frame', () => {
+      const loading = document.getElementById('loading');
+      loading.setAttribute('aria-hidden', 'true');
+      if (!loading.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        loading.remove();
+      } else {
+        loading.animate([{opacity: .55}, {opacity: 0}], {duration: 180, easing: 'ease-out', fill: 'forwards'})
+          .finished.then(() => loading.remove(), () => loading.remove());
+      }
+    }, {once: true});
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
