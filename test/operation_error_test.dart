@@ -229,11 +229,7 @@ void main() {
         Scaffold(
           body: Builder(
             builder: (context) => TextButton(
-              onPressed: () => showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                builder: (_) => SourceImportSheet(controller: controller),
-              ),
+              onPressed: () => SourceImportSheet.show(context, controller),
               child: const Text('导入'),
             ),
           ),
@@ -241,6 +237,10 @@ void main() {
         scale: 2,
       );
       await tester.tap(find.text('导入'));
+      await tester.pumpAndSettle();
+      final paste = find.byKey(const Key('source-mode-text'));
+      await tester.ensureVisible(paste);
+      await tester.tap(paste);
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('source-json')), '{invalid');
       final preview = find.byKey(const Key('source-import'));

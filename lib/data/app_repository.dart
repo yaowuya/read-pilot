@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:sembast/sembast.dart';
+import 'package:sembast/utils/database_utils.dart';
 
 import '../domain/book.dart';
 import '../domain/book_source.dart';
@@ -45,6 +45,10 @@ class AppRepository {
 
   /// Bumped whenever stored chapter text must be re-derived on open.
   static const _contentSplitVersion = 1;
+
+  /// True only when no store in the open database contains a record. An
+  /// unseeded library can still contain books, settings or imported sources.
+  bool get isEmpty => getNonEmptyStoreNames(database).isEmpty;
 
   // Older versions recorded 'seed' even after every example was removed.
   // Treat that as an existing library: never show onboarding again or refill it.

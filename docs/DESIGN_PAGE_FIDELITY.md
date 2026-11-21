@@ -8,11 +8,11 @@
 
 | 屏 | 修复或复核后的结果 | 主要实现 |
 |---|---|---|
-| 01 书架 | 白底三列、25 边距、封面与筛选层级；仅真实最近阅读显示续读卡；底部选中项为深色加蓝点。 | [书架](<../lib/ui/screens/bookshelf_screen.dart>) · [主导航](<../lib/ui/app_shell.dart>) |
+| 01 书架 | 白底三列、25 边距、封面与筛选层级；仅真实最近阅读显示续读卡；分组与单书按最近阅读时间混排，分组取成员中最新的一次，未读分组不置顶；底部选中项为深色加蓝点。 | [书架](<../lib/ui/screens/bookshelf_screen.dart>) · [主导航](<../lib/ui/app_shell.dart>) |
 | 02 分组书架 | 进入组后隐藏主导航，独立组标题和操作；解散分组保留书籍。 | [书架](<../lib/ui/screens/bookshelf_screen.dart>) |
 | 03 批量分组 | 不是简单追加标签：选中的书原子移到已有组、根书架或新建组；失败不半移，未选旧书不被改写。 | [分组操作](<../lib/ui/components/shelf_group_sheets.dart>) · [回归](<../test/bookshelf_design_test.dart>) |
-| 04 发现 | 搜索、历史、分类与来源层级对齐。选择「仅搜索此来源」会限制实际请求，而非只过滤已下载结果。 | [发现](<../lib/ui/screens/discover_screen.dart>) |
-| 05 我的 | 57 像素头像、三项本地统计和分组列表；周时长与记录页共用计算规则，书签和划线均计入笔记。 | [我的](<../lib/ui/screens/profile_screen.dart>) |
+| 04 发现 | 首屏直接进入「导入书源」和「书源管理」。返回按详情 → 书单 → 来源分类 → 发现根页逐层退出，保留分页和滚动位置。Android 优先由系统处理边缘返回；未被系统接管的窄边缘触摸另有发现页内处理，不改变阅读器翻页。选择「仅搜索此来源」限制实际请求。 | [发现](<../lib/ui/screens/discover_screen.dart>) |
+| 05 我的 | 「阅读者」左侧显示 57 像素的正式应用图标，下面是三项本地统计和分组列表；周时长与记录页共用计算规则，书签和划线均计入笔记。 | [我的](<../lib/ui/screens/profile_screen.dart>) |
 | 06 搜索 | 确认的来源范围才生效；停止保留已返回的结果，继续只请求未完成源。取消范围选择不会发新请求。 | [搜索](<../lib/ui/screens/search_screen.dart>) · [按源请求计数测试](<../test/search_scope_design_test.dart>) |
 | 07 书籍详情 | 底部抽屉改独立页，封面、统计、简介、目录和底部操作分开。可先预览目录而不入架；从指定章开始阅读前明确加入书架。 | [详情](<../lib/ui/components/book_details.dart>) · [回归](<../test/book_details_test.dart>) |
 | 08 沉浸阅读 | 页眉书名/来源、页脚章名/进度；按后续阅读截图收紧上下留白，纸底宋体，所有自然段首行缩进两字，跨页续段不重复缩进。已缓存的章节双向衔接。 | [阅读器](<../lib/ui/screens/reader_screen.dart>) · [同文排版回归](<../test/reader_visual_design_test.dart>) |
@@ -27,10 +27,10 @@
 | 17 读书笔记 | 书签与划线合并展示，可按书、章节或文字筛选，能定位才允许回原文；导出当前列表为 UTF-8 文本，不再只写剪贴板。 | [笔记](<../lib/ui/screens/notes_screen.dart>) · [文件导出](<../lib/services/note_export.dart>) |
 | 18 阅读记录 | 周切换、七日柱状图、目标卡和最近在读；空数据不隐藏整个页面，点击最近在读可续读。 | [记录](<../lib/ui/screens/reading_history_screen.dart>) · [跨日/周计时](<../lib/domain/reading_statistics.dart>) |
 | 19 导入书籍 | 三入口按稿排列；文件取消或解析失败留在本页。示例先预览再确认，只加一本，不覆盖已有书；支持本机 TXT/EPUB。 | [导入](<../lib/ui/screens/import_screen.dart>) · [交互回归](<../test/onboarding_import_fidelity_test.dart>) |
-| 20 书源管理 | 启停、校验及导入预览；区分新增、已有重复与无效跳过，默认保留已有配置。 | [管理](<../lib/ui/screens/sources_screen.dart>) · [导入](<../lib/ui/components/source_import_sheet.dart>) |
+| 20 书源管理 | 启停、校验及导入预览；「网络 URL、粘贴 JSON、选择文件」同排，默认网络 URL，放大字体时可横向滚动。区分新增、重复与无效项，默认保留已有配置。 | [管理](<../lib/ui/screens/sources_screen.dart>) · [导入](<../lib/ui/components/source_import_sheet.dart>) |
 | 21 通用设置 | 净化、助手及仅 Wi‑Fi 下载对实际行为生效并持久化。离线入口显示真实缓存；重置偏好须确认且不删除书架。 | [设置](<../lib/ui/screens/app_settings_screen.dart>) · [下载网络判断](<../lib/services/download_network.dart>) |
 | 22 备份与同步 | 本机导出/加密导出、恢复前预览、上次发起导出的状态；WebDAV 只配置本机地址。未实现的远端同步、定时备份不显示为运行中。 | [备份页](<../lib/ui/screens/backup_screen.dart>) · [本地备份](<../lib/ui/components/local_backup_panel.dart>) |
-| 23 首次打开 | 品牌图标和两个按钮不再共用同一动作：「开始阅读」进入空书架；「先体验一下」加入公版示例。重开、升级不会重新填充。 | [欢迎页](<../lib/ui/screens/welcome_screen.dart>) · [首次选择测试](<../test/onboarding_import_fidelity_test.dart>) |
+| 23 首次打开 | 立即打开本地书库。Android 复用系统启动画面，Web 复用 HTML 启动画面，首个 Flutter 页面就是可交互的欢迎页或书架；不再等第二个启动提示或淡入动画。其他平台的品牌过渡不阻塞操作。欢迎页两个按钮有各自的动作：「开始阅读」进入空书架；「先体验一下」加入公版示例。重开、升级不会重新填充。 | [欢迎页](<../lib/ui/screens/welcome_screen.dart>) · [首次选择测试](<../test/onboarding_import_fidelity_test.dart>) |
 | 24 空书架 | 白底空态，导入直达导入页，新建分组直接进入建组流程。 | [书架](<../lib/ui/screens/bookshelf_screen.dart>) |
 | 25 尚未添加书源 | 无源或全部停用时仍可搜索本机、导入书籍或管理来源；不创建虚假的演示书源。 | [发现](<../lib/ui/screens/discover_screen.dart>) |
 | 26 内容加载失败 | 根据真实原因区别离线、超时和需要认证；提供可行的重试、返回或换源，不添加稿中的“切换演示状态”按钮，也不绕过认证。已有正文时，切章失败不会用整屏错误覆盖原文。 | [错误分类](<../lib/ui/reader/chapter_load_error.dart>) · [阅读器](<../lib/ui/screens/reader_screen.dart>) |

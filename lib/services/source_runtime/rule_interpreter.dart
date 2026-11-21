@@ -148,6 +148,67 @@ class RuleInterpreter {
   String extractFirst(RuleNode input, String? rule) =>
       _extract(input, rule, firstOnly: true);
 
+  static final _linkField = RegExp(
+    r'\{\{\$\.([a-zA-Z_][a-zA-Z0-9_]{0,63})\}\}',
+  );
+  static final _fixedLinkPrefix = RegExp(
+    r'^(?:/(?!/)|https?://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?/)',
+  );
+  static final _invalidLinkLiteral = RegExp(
+    r'[{}<>\s\\\x00-\x1f]|##|@js:',
+    caseSensitive: false,
+  );
+
+  /// Extracts a declared list-item link; the engine enforces its usual URL policy.
+  /// A linked HTML card can name itself with a bare `a@href`; explicit CSS
+  /// stays descendant-only. JSON templates substitute data, never expressions.
+  String extractBookUrl(RuleNode input, String? rule) {
+    final template = rule?.trim() ?? '';
+    final node = input._value;
+    if (node is dom.Element &&
+        node.localName == 'a' &&
+        template.toLowerCase() == 'a@href') {
+      return extractFirst(input, 'href');
+    }
+    if (node is! _JsonRuleValue || !template.contains('{{')) {
+      return extractFirst(input, rule);
+    }
+    final row = node.value;
+    if (row is! Map ||
+        template.length > 4096 ||
+        !_fixedLinkPrefix.hasMatch(template)) {
+      return '';
+    }
+    final out = StringBuffer();
+    var cursor = 0;
+    var count = 0;
+    for (final slot in _linkField.allMatches(template)) {
+      final field = row[slot[1]];
+      if (++count > 16 || !(field is String || field is num || field is bool)) {
+        return '';
+      }
+      final value = field.toString();
+      if (value.trim().isEmpty ||
+          value.length > 512 ||
+          value == '.' ||
+          value == '..') {
+        return '';
+      }
+      out.write(template.substring(cursor, slot.start));
+      out.write(Uri.encodeComponent(value));
+      if (out.length > 8192 || out.length > maxOutputCharacters) return '';
+      cursor = slot.end;
+    }
+    out.write(template.substring(cursor));
+    if (count == 0 || out.length > 8192 || out.length > maxOutputCharacters) {
+      return '';
+    }
+    final url = out.toString();
+    // Unmatched braces (including request options and all other expressions)
+    // are not part of this subset. Encoded field values cannot introduce them.
+    return _invalidLinkLiteral.hasMatch(url) ? '' : url;
+  }
+
   String _extract(RuleNode input, String? rule, {bool firstOnly = false}) {
     if (rule == null || rule.isEmpty) return '';
     final prepared = _applyPutsAndGets(input, rule);
@@ -885,12 +946,44 @@ class RuleInterpreter {
     return picked;
   }
 
+  // A deliberately small standard CSS shape not implemented by package:html:
+  // a positive type position, optionally followed by a descendant tag.
+  static final _typePosition = RegExp(
+    r'^([a-z][a-z0-9-]*):nth-of-type\(\s*([1-9][0-9]{0,4})\s*\)'
+    r'(?:\s+([a-z][a-z0-9-]*))?$',
+    caseSensitive: false,
+  );
+
+  static List<dom.Element> _atTypePosition(dom.Element root, Match spec) {
+    final tag = spec[1]!.toLowerCase();
+    final position = int.parse(spec[2]!);
+    final descendant = spec[3]?.toLowerCase();
+    final counts = Map<dom.Node?, int>.identity();
+    final result = LinkedHashSet<dom.Element>.identity();
+    // Matches arrive in document order. Count each sibling set once instead
+    // of rescanning all preceding siblings for every candidate.
+    for (final item in root.getElementsByTagName(tag)) {
+      final seen = counts.update(
+        item.parentNode,
+        (n) => n + 1,
+        ifAbsent: () => 1,
+      );
+      if (seen != position) continue;
+      if (descendant == null) {
+        result.add(item);
+      } else {
+        result.addAll(item.getElementsByTagName(descendant));
+      }
+    }
+    return result.toList();
+  }
+
   /// Runs a single CSS selector, turning engine failures into no matches.
   ///
   /// Sources in the wild contain selectors that no CSS engine accepts, and the
   /// engine here rejects a good deal of standard CSS by throwing
   /// [UnimplementedError] rather than [FormatException] (`package:html` has no
-  /// `:nth-of-type`, `:not(...)` of a selector list, `:has`, …). Both are the
+  /// general `:nth-of-type`, `:not(...)` of a selector list, `:has`, …). Both are the
   /// same thing to a reader: this selector matched nothing. The fallback branch
   /// machinery in [select]/[extract] handles an empty result, so containment
   /// here keeps such rules working instead of surfacing an English parser error
@@ -901,6 +994,8 @@ class RuleInterpreter {
   ) {
     if (selector.isEmpty) return <dom.Element>[root];
     try {
+      final position = _typePosition.firstMatch(selector);
+      if (position != null) return _atTypePosition(root, position);
       return root.querySelectorAll(selector);
     } on Exception {
       return const <dom.Element>[];

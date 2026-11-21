@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../application/app_controller.dart';
 import '../../domain/reading_statistics.dart';
+import '../components/brand_mark.dart';
 import '../components/design.dart';
 import '../design_icons.dart';
 import '../theme.dart';
@@ -144,28 +145,7 @@ class ProfileScreen extends StatelessWidget {
 
   Widget _header(BuildContext context) => Row(
     children: [
-      ExcludeSemantics(
-        child: CircleAvatar(
-          radius: 28.5,
-          backgroundColor: context.appTone(
-            const Color(0xFFEDF4FB),
-            context.appColors.softBlue,
-          ),
-          child: Text(
-            '阅',
-            style: TextStyle(
-              fontFamily: 'NotoSerifSC',
-              fontSize: 23,
-              height: 1.2,
-              fontWeight: FontWeight.w400,
-              color: context.appTone(
-                const Color(0xFF7E9ABB),
-                context.appColors.blue,
-              ),
-            ),
-          ),
-        ),
-      ),
+      const BrandMark(size: 57),
       const SizedBox(width: 16),
       Expanded(
         child: Column(

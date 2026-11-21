@@ -520,6 +520,76 @@ void main() {
     expect(books.single.title, '发现书籍');
   });
 
+  test('explore extracts fields by their sibling position per row', () async {
+    final raw = sourceJson()
+      ..['exploreUrl'] = '馆藏::/shelves'
+      ..['ruleExplore'] = {
+        'bookList': 'article.slot',
+        'bookUrl': 'section:nth-of-type(2) a@href',
+        'name': 'section:nth-of-type(2) a@text',
+        'author': 'section:nth-of-type(3)@text',
+      };
+    final source = importer.parse(jsonEncode(raw)).single;
+    final engine = SourceEngine(
+      client: MockClient((request) async {
+        final body = request.url.path == '/shelves'
+            ? '''<article class="slot"><section>分类</section><aside>备注</aside>
+              <section><a href="/folio/east">东窗</a></section><section>林舟</section></article>
+              <article class="slot"><section>分类</section>
+              <section><a href="/folio/west">西窗</a></section><section>李弦</section></article>'''
+            : '<h1>东窗随笔</h1><p class="intro">书房杂记</p>';
+        return http.Response(
+          body,
+          200,
+          headers: {'content-type': 'text/html; charset=utf-8'},
+        );
+      }),
+    );
+    addTearDown(engine.close);
+    final books = await engine.explore(source, source.exploreEntries.single);
+    expect(books.map((book) => book.title), ['东窗', '西窗']);
+    expect(books.map((book) => book.author), ['林舟', '李弦']);
+    expect(books.first.url, 'https://books.example/folio/east');
+    final detail = await engine.refreshBookInfo(source, books.first);
+    expect(detail.title, '东窗随笔');
+  });
+
+  test(
+    'explore reads a card link before its nested contributor link',
+    () async {
+      final raw = sourceJson()
+        ..['exploreUrl'] = '随笔::/collection'
+        ..['ruleExplore'] = {
+          'bookList': 'a.card',
+          'bookUrl': 'a@href',
+          'name': 'strong@text',
+        };
+      final source = importer.parse(jsonEncode(raw)).single;
+      final engine = SourceEngine(
+        client: MockClient((request) async {
+          final body = switch (request.url.path) {
+            '/collection' =>
+              '''<a class="card" href="/folio/summer"><strong>夏日</strong>
+          <object><a href="/people/scribe">撰稿人</a></object></a>
+          <a class="card" href="https://elsewhere.example/private"><strong>外站</strong></a>''',
+            '/folio/summer' => '<h1>夏日书简</h1>',
+            _ => fail('Unexpected detail path: ${request.url.path}'),
+          };
+          return http.Response(
+            body,
+            200,
+            headers: {'content-type': 'text/html; charset=utf-8'},
+          );
+        }),
+      );
+      addTearDown(engine.close);
+      final books = await engine.explore(source, source.exploreEntries.single);
+      expect(books.single.url, 'https://books.example/folio/summer');
+      final detail = await engine.refreshBookInfo(source, books.single);
+      expect(detail.title, '夏日书简');
+    },
+  );
+
   test('searches, resolves detail and TOC links, and extracts paragraphs', () async {
     final requests = <Uri>[];
     final client = MockClient((request) async {
@@ -556,6 +626,66 @@ void main() {
     expect(chapter.paragraphs, ['第一段。', '第二段。', '换行。']);
     expect(chapter.paragraphs.join(), isNot(contains('危险代码')));
     expect(chapter.paragraphs.join(), isNot(contains('隐藏样式')));
+  });
+
+  test('explore builds detail links from scalar JSON fields only', () async {
+    final raw = sourceJson()
+      ..['exploreUrl'] = '诗集::/index'
+      ..['ruleExplore'] = {
+        'bookList': r'$.records[*]',
+        'name': r'$.label',
+        'bookUrl': r'/volumes/{{$.volume}}?edition={{$.edition}}',
+      }
+      ..['ruleBookInfo'] = {'name': r'$.fullTitle'};
+    final source = importer.parse(jsonEncode(raw)).single;
+    final requests = <Uri>[];
+    final engine = SourceEngine(
+      client: MockClient((request) async {
+        requests.add(request.url);
+        final body = request.url.path == '/index'
+            ? {
+                'records': [
+                  {'label': '南风', 'volume': 21, 'edition': '甲&乙#初录'},
+                  {'label': '缺编号', 'edition': '初录'},
+                  {
+                    'label': '非标量',
+                    'volume': [1, 2],
+                    'edition': '初录',
+                  },
+                  {'label': '不能替换成上级目录', 'volume': '..', 'edition': '初录'},
+                ],
+              }
+            : {'fullTitle': '南风集'};
+        return http.Response(
+          jsonEncode(body),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+    addTearDown(engine.close);
+    final books = await engine.explore(source, source.exploreEntries.single);
+    expect(books.map((book) => book.title), ['南风']);
+    expect((await engine.refreshBookInfo(source, books.single)).title, '南风集');
+    expect(requests.last.path, '/volumes/21');
+    expect(requests.last.queryParameters, {'edition': '甲&乙#初录'});
+    expect(requests.last.fragment, isEmpty);
+    for (final rule in [
+      r'https://elsewhere.example/volumes/{{$.volume}}',
+      r'https://{{$.edition}}/volumes/1',
+      r'/volumes/{{$.volume}}/{{1+1}}',
+      r'/volumes/{{$.volume.toString()}}',
+    ]) {
+      final invalid = source.withFields({
+        'ruleExplore': {...source.exploreRules, 'bookUrl': rule},
+      });
+      expect(
+        await engine.explore(invalid, invalid.exploreEntries.single),
+        isEmpty,
+        reason: rule,
+      );
+    }
+    expect(requests.where((uri) => uri.path != '/index'), hasLength(1));
   });
 
   test('searches a JSON response with the safe JSONPath subset', () async {

@@ -5,6 +5,7 @@ import 'package:read_pilot/application/app_controller.dart';
 import 'package:read_pilot/data/app_repository.dart';
 import 'package:read_pilot/domain/reader_settings.dart';
 import 'package:read_pilot/services/source_engine.dart';
+import 'package:read_pilot/ui/components/brand_mark.dart';
 import 'package:sembast/sembast_memory.dart';
 
 void main() {
@@ -179,6 +180,16 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('我的'));
     await tester.pumpAndSettle();
+    final logo = find.byType(BrandMark);
+    expect(logo, findsOneWidget);
+    expect(
+      tester.getRect(logo).right,
+      lessThan(tester.getRect(find.text('阅读者')).left),
+    );
+    expect(
+      tester.getRect(logo).bottom,
+      greaterThan(tester.getRect(find.text('阅读者')).top),
+    );
     expect(find.text('阅读记录'), findsOneWidget);
     await tester.tap(find.text('阅读记录'));
     await tester.pumpAndSettle();

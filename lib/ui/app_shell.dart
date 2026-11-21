@@ -6,6 +6,7 @@ import '../domain/book.dart';
 import 'components/book_details.dart';
 import 'components/brand_mark.dart';
 import 'components/common.dart';
+import 'components/discovery_edge_back.dart';
 import 'screens/app_settings_screen.dart';
 import 'screens/backup_screen.dart';
 import 'screens/bookshelf_screen.dart';
@@ -23,6 +24,7 @@ import 'theme.dart';
 
 typedef LocalBookFilePicker = Future<List<LocalImportFile>?> Function();
 
+/// 从书架进入，其他主标签首次选中时才挂载，切走时保留页面状态。
 class AppShell extends StatefulWidget {
   const AppShell({super.key, required this.controller, this.pickLocalFiles});
   final AppController controller;
@@ -33,6 +35,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   int _selected = 0;
+  final _visitedTabs = <int>{0};
   bool _importing = false;
   bool _opening = false;
   bool _nestedShelf = false;
@@ -45,7 +48,10 @@ class _AppShellState extends State<AppShell> {
     DesignIcons.tabProfile,
   ];
 
-  void _select(int index) => setState(() => _selected = index);
+  void _select(int index) => setState(() {
+    _visitedTabs.add(index);
+    _selected = index;
+  });
 
   Future<void> _open(
     Book book, {
@@ -80,15 +86,18 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _details(Book book) => _push(
-    BookDetails(
-      book: book,
-      controller: widget.controller,
-      onRead: _open,
-      onReadAt: (book, anchor) => _open(book, position: anchor),
-      onOpenNotes: () => _notes(book.id),
-    ),
+  BookDetails _bookDetails(Book book) => BookDetails(
+    book: book,
+    controller: widget.controller,
+    onRead: _open,
+    onReadAt: (book, anchor) => _open(book, position: anchor),
+    onOpenNotes: () => _notes(book.id),
   );
+
+  void _details(Book book) => _push(_bookDetails(book));
+
+  void _discoveryDetails(Book book) =>
+      _push(DiscoveryEdgeBack(child: _bookDetails(book)));
 
   Future<List<LocalImportFile>?> _pickLocalFiles() async {
     final picker = widget.pickLocalFiles;
@@ -240,22 +249,30 @@ class _AppShellState extends State<AppShell> {
                         }
                       },
                     ),
-                    DiscoverScreen(
-                      controller: widget.controller,
-                      onDetails: _details,
-                      onOpen: _open,
-                      onSources: _sources,
-                      onImport: _importScreen,
-                    ),
-                    ProfileScreen(
-                      controller: widget.controller,
-                      onNotes: _notes,
-                      onHistory: _history,
-                      onSources: _sources,
-                      onImport: _importScreen,
-                      onBackup: _backup,
-                      onSettings: _settings,
-                    ),
+                    // 未访问的槽位只占位，避免书架首帧触发其他页的初始化。
+                    if (_visitedTabs.contains(1))
+                      DiscoverScreen(
+                        active: _selected == 1,
+                        controller: widget.controller,
+                        onDetails: _discoveryDetails,
+                        onOpen: _open,
+                        onSources: _sources,
+                        onImport: _importScreen,
+                      )
+                    else
+                      const SizedBox.shrink(),
+                    if (_visitedTabs.contains(2))
+                      ProfileScreen(
+                        controller: widget.controller,
+                        onNotes: _notes,
+                        onHistory: _history,
+                        onSources: _sources,
+                        onImport: _importScreen,
+                        onBackup: _backup,
+                        onSettings: _settings,
+                      )
+                    else
+                      const SizedBox.shrink(),
                   ],
                 );
                 return Scaffold(

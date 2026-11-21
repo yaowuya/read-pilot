@@ -180,6 +180,65 @@ void main() {
     expect(app.books, isEmpty);
   });
 
+  testWidgets('根书架按实际阅读时间混排，组取最新成员，平局保留原顺序', (t) async {
+    const single = 'public-renjian';
+    final tiles = (await t.runAsync(() async {
+      final empty = await app.createShelfGroup('空组');
+      final mixed = await app.createShelfGroup('重读', moveBooks: {one, two});
+      final shared = await app.createShelfGroup('另一个书单');
+      await app.setShelfGroupMembership(shared.id, two, true);
+      final fresh = await app.importText(Uint8List.fromList([65]), '新书.txt');
+      final unread = await app.importText(Uint8List.fromList([66]), '未读.txt');
+      final unreadGroup = await app.createShelfGroup(
+        '未读组',
+        moveBooks: {unread.id},
+      );
+      // 即使历史阅读早于 Unix 纪元，也比「从未阅读」靠前。
+      final time = DateTime.utc(1965);
+      for (final (id, opened) in [
+        (one, DateTime.utc(1960)),
+        (two, time),
+        (single, time.add(const Duration(milliseconds: 1))),
+      ]) {
+        await app.repository.saveBook(
+          app.book(id)!.copyWith(lastOpenedAt: opened),
+        );
+      }
+      await app.initialize();
+      return (
+        empty: 'shelf-group-${empty.id}',
+        mixed: 'shelf-group-${mixed.id}',
+        shared: 'shelf-group-${shared.id}',
+        unreadGroup: 'shelf-group-${unreadGroup.id}',
+        fresh: 'book-${fresh.id}',
+      );
+    }))!;
+    await pump(t);
+    void expectOrder(List<String> expected) {
+      final actual = [...expected]
+        ..sort((a, b) {
+          final p = t.getTopLeft(key(a)), q = t.getTopLeft(key(b));
+          final row = p.dy.compareTo(q.dy);
+          return row == 0 ? p.dx.compareTo(q.dx) : row;
+        });
+      expect(actual, expected);
+    }
+
+    expectOrder([
+      'book-$single',
+      tiles.mixed,
+      tiles.shared,
+      tiles.empty,
+      tiles.unreadGroup,
+      tiles.fresh,
+    ]);
+    expect(key('book-$two'), findsNothing);
+    await t.runAsync(() => app.savePosition(one, const ReadingPosition()));
+    await t.pumpAndSettle();
+    expectOrder([tiles.mixed, 'book-$single', tiles.shared]);
+    expect(find.byTooltip('继续阅读浮生六记'), findsOneWidget);
+  });
+
   testWidgets('390px 网格使用 2:2.9 书封和四格文件夹；状态筛选隐藏空匹配', (t) async {
     final ids = (await t.runAsync(() async {
       final a = await app.createShelfGroup('在读分组');
@@ -194,13 +253,15 @@ void main() {
       return [a.id, b.id];
     }))!;
     await pump(t);
-    final cover = t.getSize(key('book-$two'));
+    final cover = t.getRect(key('book-$two'));
     expect(cover.width, closeTo((390 - 25 * 2 - 22 * 2) / 3, .01));
     expect(cover.height / cover.width, closeTo(1.45, .01));
-    final folder = t.getRect(key('shelf-group-${ids.first}'));
-    final emptyFolder = t.getRect(key('shelf-group-${ids.last}'));
-    expect(folder.left, 25);
-    expect(emptyFolder.left - folder.right, closeTo(22, .01));
+    final row = [cover, for (final id in ids) t.getRect(key('shelf-group-$id'))]
+      ..sort((a, b) => a.left.compareTo(b.left));
+    expect(row.first.left, 25);
+    for (var i = 1; i < row.length; i++) {
+      expect(row[i].left - row[i - 1].right, closeTo(22, .01));
+    }
     final mini = t.getSize(
       find.descendant(
         of: key('shelf-group-${ids.first}'),

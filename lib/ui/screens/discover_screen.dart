@@ -9,7 +9,9 @@ import '../../domain/explore_kind.dart';
 import '../components/book_cover.dart';
 import '../components/common.dart';
 import '../components/design.dart';
+import '../components/discovery_edge_back.dart';
 import '../components/explore_kind_row.dart';
+import '../components/source_import_sheet.dart';
 import '../design_icons.dart';
 import '../theme.dart';
 import 'search_screen.dart';
@@ -25,7 +27,6 @@ extension _DiscoverAppearance on BuildContext {
   Color get footInk => appTone(const Color(0xFFB1B7C0), AppPalette.dark.muted);
   Color get chipFill => appTone(const Color(0xFFF5F6F8), AppPalette.dark.panel);
   Color get chipInk => appTone(const Color(0xFF5B626D), AppPalette.dark.muted);
-  Color get addInk => appTone(const Color(0xFF7D92AF), AppPalette.dark.blue);
   Color get rowTitle => appTone(const Color(0xFF343942), AppPalette.dark.ink);
   Color get rowDescription =>
       appTone(const Color(0xFF959DA9), AppPalette.dark.muted);
@@ -61,6 +62,7 @@ class DiscoverScreen extends StatefulWidget {
     this.onOpen,
     this.onBack,
     this.onImport,
+    this.active = true,
   });
 
   final AppController controller;
@@ -74,6 +76,9 @@ class DiscoverScreen extends StatefulWidget {
 
   /// 空态里的「导入本地书籍」；没有导入能力时不显示这条次链接。
   final VoidCallback? onImport;
+
+  /// An offstage tab stays mounted, but must not handle the shell's Back.
+  final bool active;
 
   @override
   State<DiscoverScreen> createState() => _DiscoverScreenState();
@@ -304,9 +309,16 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     });
   }
 
-  Future<void> _closePage() async {
-    if (!(_page?.abort.isCompleted ?? true)) _page!.abort.complete();
-    setState(() => _page = null);
+  bool get _hasInnerPage => _page != null || _detailSourceId != null;
+
+  void _backOneLayer() {
+    final page = _page;
+    if (page != null) {
+      if (!page.abort.isCompleted) page.abort.complete();
+      setState(() => _page = null);
+    } else if (_detailSourceId != null) {
+      setState(() => _detailSourceId = null);
+    }
   }
 
   /// 设计稿：搜索框提交后进搜索页，不再在发现页里内联出结果。
@@ -344,21 +356,40 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final compact = constraints.maxWidth < 650;
-      final page = _page;
-      if (page != null) return _buildPageView(page, compact);
-      final detail = _detailSource();
-      if (detail != null) return _buildSourceLayer(detail, compact);
-      final sources = widget.controller.exploreSourcesInGroup(_group);
-      if (_mode == ExploreMode.content && sources.isNotEmpty) {
-        return _buildContentMode(sources, compact);
+  Widget _innerLayer(Object layer, Widget child) => DiscoveryEdgeBack(
+    key: ValueKey(layer),
+    onBack: () {
+      if (widget.active && (_page ?? _detailSourceId) == layer) {
+        _backOneLayer();
       }
-      final all = _listedSources;
-      return _buildBrowseRoot(all, compact);
     },
+    child: child,
+  );
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !widget.active || !_hasInnerPage,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && widget.active && _hasInnerPage) _backOneLayer();
+    },
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 650;
+        final page = _page;
+        if (page != null) {
+          return _innerLayer(page, _buildPageView(page, compact));
+        }
+        final detail = _detailSource();
+        if (detail != null) {
+          return _innerLayer(detail.id, _buildSourceLayer(detail, compact));
+        }
+        final sources = widget.controller.exploreSourcesInGroup(_group);
+        if (_mode == ExploreMode.content && sources.isNotEmpty) {
+          return _buildContentMode(sources, compact);
+        }
+        return _buildBrowseRoot(_listedSources, compact);
+      },
+    ),
   );
 
   // ---------------------------------------------------------------- 根层
@@ -373,6 +404,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
     final canSearchOnline = widget.controller.sources.any((s) => s.enabled);
     return ListView(
+      key: const PageStorageKey('discover-browse-list'),
       padding: EdgeInsets.fromLTRB(
         compact ? AppSpacing.page : 32,
         compact ? 26 : 24,
@@ -388,6 +420,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           canSearchOnline ? '搜索书架与已启用的书源' : '可以先搜索书架与本地书籍',
           style: TextStyle(fontSize: 10, height: 1.7, color: context.hintInk),
         ),
+        const SizedBox(height: 16),
+        _buildImportAction(),
         if (_history.isNotEmpty) ...[
           const SizedBox(height: 21),
           Row(
@@ -420,6 +454,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           SizedBox(
             height: 36,
             child: ListView(
+              key: const PageStorageKey('discover-group-list'),
               scrollDirection: Axis.horizontal,
               children: [
                 Padding(
@@ -476,27 +511,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 ),
             ],
           ),
-          const SizedBox(height: 4),
-          TextButton(
-            key: const Key('discover-add-source'),
-            onPressed: widget.onSources,
-            style: TextButton.styleFrom(
-              minimumSize: const Size.fromHeight(54),
-              foregroundColor: context.addInk,
-              textStyle: const TextStyle(
-                fontFamily: 'NotoSansSC',
-                fontSize: 12,
-              ),
-            ),
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(DesignIcons.plus, size: 16),
-                SizedBox(width: 7),
-                Text('添加书源'),
-              ],
-            ),
-          ),
+          const SizedBox(height: 16),
           Text(
             '分类由各书源提供。只有搜索功能的书源，\n也可以通过顶部搜索找到书。',
             textAlign: TextAlign.center,
@@ -524,6 +539,16 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
+  Widget _buildImportAction() => Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: FilledButton.icon(
+      key: const Key('discover-add-source'),
+      onPressed: () => SourceImportSheet.show(context, widget.controller),
+      icon: const Icon(DesignIcons.plus, size: 18),
+      label: const Text('导入书源'),
+    ),
+  );
+
   Widget _buildTitleRow() => Row(
     children: [
       if (widget.onBack != null)
@@ -540,11 +565,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         child: LargeTitle(
           title: '发现',
           trailing: [
-            CircleIconButton(
+            TextButton.icon(
               key: const Key('discover-sources'),
-              icon: DesignIcons.sliders,
-              tooltip: '管理发现来源',
               onPressed: widget.onSources,
+              icon: const Icon(DesignIcons.sliders, size: 16),
+              label: const Text('书源管理'),
             ),
           ],
         ),
@@ -758,29 +783,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               color: context.appColors.muted,
             ),
           ),
-          const SizedBox(height: 18),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(44, 44),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 15,
-                  vertical: 10,
-                ),
-                textStyle: const TextStyle(
-                  fontFamily: 'NotoSansSC',
-                  fontSize: 12,
-                ),
-              ),
-              icon: Icon(
-                installed.isEmpty ? DesignIcons.plus : DesignIcons.sliders,
-                size: 15,
-              ),
-              onPressed: widget.onSources,
-              label: Text(installed.isEmpty ? '添加书源' : '管理书源'),
-            ),
-          ),
+          const SizedBox(height: 10),
           if (widget.onImport != null)
             TextButton(
               style: TextButton.styleFrom(
@@ -822,7 +825,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 key: const Key('discover-detail-back'),
                 icon: DesignIcons.chevronLeft,
                 tooltip: '返回发现',
-                onPressed: () => setState(() => _detailSourceId = null),
+                onPressed: _backOneLayer,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -854,6 +857,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         ),
         Expanded(
           child: ListView(
+            key: PageStorageKey('discover-categories-${source.id}'),
             padding: EdgeInsets.fromLTRB(
               compact ? AppSpacing.page : 32,
               18,
@@ -930,7 +934,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             compact ? AppSpacing.page : 32,
             0,
           ),
-          child: _buildTitleRow(),
+          child: Column(
+            children: [
+              _buildTitleRow(),
+              const SizedBox(height: 12),
+              _buildImportAction(),
+            ],
+          ),
         ),
         Padding(
           padding: EdgeInsets.fromLTRB(
@@ -1094,7 +1104,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               key: const Key('discover-page-back'),
               icon: DesignIcons.chevronLeft,
               tooltip: '返回发现',
-              onPressed: () => unawaited(_closePage()),
+              onPressed: _backOneLayer,
             ),
             const SizedBox(width: 10),
             Expanded(
