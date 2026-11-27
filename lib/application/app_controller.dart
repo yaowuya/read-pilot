@@ -1010,10 +1010,9 @@ class AppController extends ChangeNotifier {
 
   /// Returns the still-valid source candidates loaded for this shelf book.
   ///
-  /// The snapshot is book-scoped: it survives a completed source switch, a
-  /// moved reading position and a different target chapter, so reopening 换源
-  /// shows the list the user already loaded instead of scanning every source
-  /// again. Only the manual refresh control replaces it.
+  /// The snapshot is book-scoped, not tied to the source or chapter. Reopening
+  /// 换源 reuses the discovered rows and the previous source, rather than
+  /// rerunning the search. A manual refresh can replace the snapshot.
   ///
   /// Only shelf books use this persistence: a discovery/search result has no
   /// stable local identity to clean up when it disappears.
@@ -1050,11 +1049,15 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// Searches again and stores the result as this book's snapshot.
+  /// Searches again and stores the result when this search still belongs to
+  /// the chapter binding captured at the start.
   ///
-  /// A complete result always replaces the previous snapshot. An incomplete one
-  /// (some enabled source failed) only seeds a book that has no snapshot yet, so
-  /// a partially failing refresh keeps what the user already loaded without
+  /// A complete result replaces the previous snapshot only if the search was
+  /// not aborted and the book is still on the source it had when the search
+  /// started. A switch or deletion skips the write, so a late search cannot
+  /// cover the snapshot saved by the switch. An incomplete result (some
+  /// enabled source failed) only seeds a book that has no snapshot yet, so a
+  /// partially failing refresh keeps what the user already loaded without
   /// making the next opening scan every source again.
   Future<SourceCandidateSearchResult> reloadSourceCandidatesFor(
     Book current, {
@@ -1069,6 +1072,10 @@ class AppController extends ChangeNotifier {
     // Cache ordering is based on request start, not completion: a slow refresh
     // that finishes after a newer manual refresh must not overwrite it.
     final startedAt = DateTime.now().toUtc();
+    final shelfBook = book(current.id);
+    final binding = shelfBook != null && shelfBook.sourceId == current.sourceId
+        ? _chapterBinding(current.id)
+        : null;
     var aborted = false;
     abortTrigger?.then((_) => aborted = true, onError: (_) => aborted = true);
     final result = await findSourceCandidatesFor(
@@ -1076,31 +1083,46 @@ class AppController extends ChangeNotifier {
       abortTrigger: abortTrigger,
       onUpdate: onUpdate,
     );
-    final target = _sourceCandidateTarget(current);
-    final sourceId = current.sourceId;
-    if (!aborted && target != null && sourceId != null) {
-      await repository.saveSourceCandidateCache(
-        SourceCandidateCache(
-          bookId: current.id,
-          originSourceId: sourceId,
-          targetChapterIndex: target.index,
-          targetChapterId: target.id,
-          targetChapterTitle: target.title,
-          loadedAt: startedAt,
-          failedSources: result.failedSources,
-          entries: [
-            for (final candidate in result.candidates)
-              SourceCandidateCacheEntry(
-                candidate: candidate,
-                info: result.infoFor(candidate),
-              ),
-          ],
-        ),
-        replaceFreshExisting: result.hasCompleteCandidateResults,
-        requireInstalledCandidateSources: true,
-      );
+    if (!aborted &&
+        binding != null &&
+        _chapterBindings[current.id] == binding) {
+      final cache = _candidateSnapshot(current, result, startedAt);
+      if (cache != null) {
+        await repository.saveSourceCandidateCache(
+          cache,
+          replaceFreshExisting: result.hasCompleteCandidateResults,
+          requireInstalledCandidateSources: true,
+          requireOriginBinding: true,
+        );
+      }
     }
     return result;
+  }
+
+  SourceCandidateCache? _candidateSnapshot(
+    Book origin,
+    SourceCandidateSearchResult result,
+    DateTime loadedAt,
+  ) {
+    final target = _sourceCandidateTarget(origin);
+    final sourceId = origin.sourceId;
+    if (target == null || sourceId == null) return null;
+    return SourceCandidateCache(
+      bookId: origin.id,
+      originSourceId: sourceId,
+      targetChapterIndex: target.index,
+      targetChapterId: target.id,
+      targetChapterTitle: target.title,
+      loadedAt: loadedAt,
+      failedSources: result.failedSources,
+      entries: [
+        for (final candidate in result.candidates)
+          SourceCandidateCacheEntry(
+            candidate: candidate,
+            info: result.infoFor(candidate),
+          ),
+      ],
+    );
   }
 
   /// Same search as [findSourceCandidates], for books that are not on the shelf.
@@ -1264,19 +1286,13 @@ class AppController extends ChangeNotifier {
 
     await searchSources(
       current.title,
+      sourceIds: {...sourceOrderById.keys}..remove(current.sourceId),
       abortTrigger: abortTrigger,
       onResult: (group, processed, total) async {
         lastProcessed = processed;
         lastTotal = total;
         if (group.error != null) {
-          if (_sources.any(
-            (source) => source.id == group.source.id && source.enabled,
-          )) {
-            failedSources++;
-            if (group.source.id != current.sourceId) {
-              unavailableCandidateSourceIds.add(group.source.id);
-            }
-          }
+          markUnavailableCandidateSource(group.source.id);
         }
         if (isEnabledAlternativeSource(group.source.id)) {
           final sourceOrder =
@@ -1432,7 +1448,14 @@ class AppController extends ChangeNotifier {
   /// 不在书架的书（例如还没加入书架、只在发现页看到的搜索结果）换源只做内存
   /// 替换：加载目标书源的书目后直接返回，不写数据库，也没有书签与进度需要迁移，
   /// 与 Legado 对未上架书籍的处理一致。
-  Future<Book> switchBookSource(String bookId, Book candidate) async {
+  /// Rebinds the shelf book only after validating the destination directory
+  /// and chapter. [discoveredCandidates] preserves rows already shown if this
+  /// switch closes the sheet before the search has finished.
+  Future<Book> switchBookSource(
+    String bookId,
+    Book candidate, {
+    SourceCandidateSearchResult? discoveredCandidates,
+  }) async {
     final current = book(bookId);
     if (candidate.sourceId == null) {
       throw const SourceException('请选择其他可用书源。');
@@ -1487,6 +1510,11 @@ class AppController extends ChangeNotifier {
       expectedSourceId: latest.sourceId,
       expectedTargetSourceId: candidate.sourceId,
       expectedPosition: latest.position,
+      candidatesSeen: _candidateSnapshot(
+        latest,
+        discoveredCandidates ?? SourceCandidateSearchResult(const []),
+        DateTime.now().toUtc(),
+      ),
     );
 
     _chapterBindings.remove(bookId);
@@ -1942,8 +1970,7 @@ final class ChapterCacheBatchResult {
   final bool cancelled;
 }
 
-/// Ranked manual-switch candidates and failures among all searched enabled sources.
-/// The failure count also includes the current source, although its books are excluded.
+/// Ranked manual-switch candidates and failures among searched alternatives.
 class SourceCandidateSearchResult {
   SourceCandidateSearchResult(
     Iterable<Book> candidates, {
@@ -1976,10 +2003,10 @@ class SourceCandidateSearchResult {
   /// Cached and final results always report zero.
   final int pendingMetadata;
 
-  /// True when this is the last successful source search restored from disk.
+  /// True when these results are restored from disk rather than a live search.
   final bool fromCache;
 
-  /// The UTC time that a cached snapshot was last fully loaded.
+  /// The UTC time of the stored search or first switch snapshot.
   final DateTime? loadedAt;
 
   SourceCandidateInfo? infoFor(Book candidate) =>

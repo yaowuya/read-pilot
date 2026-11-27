@@ -67,11 +67,13 @@ class _SwitchController extends AppController {
   SourceCandidateSearchResult? cachedCandidates;
   Future<SourceCandidateSearchResult>? pendingSearch;
   Book? selected;
+  SourceCandidateSearchResult? candidatesSeenAtSwitch;
   int switches = 0;
   Future<Book>? pendingSwitch;
   Object? switchError;
   bool streamedCandidates = false;
   bool streamedCandidatesReady = false;
+  int streamedCandidateCount = 1;
   int streamedProcessed = 1;
   int streamedTotal = 400;
   int streamedPendingMetadata = 0;
@@ -151,9 +153,10 @@ class _SwitchController extends AppController {
     if (searchError != null) throw searchError!;
     if (streamedCandidates && pendingSearch == null) {
       // Simulate both the old premature update and a metadata-ready live row.
-      final partial = SourceCandidateSearchResult([
-        candidates.first,
-      ], pendingMetadata: streamedPendingMetadata);
+      final partial = SourceCandidateSearchResult(
+        candidates.take(streamedCandidateCount),
+        pendingMetadata: streamedPendingMetadata,
+      );
       onUpdate?.call(
         streamedCandidatesReady ? _withReadyInfo(partial) : partial,
         streamedProcessed,
@@ -169,9 +172,14 @@ class _SwitchController extends AppController {
   }
 
   @override
-  Future<Book> switchBookSource(String bookId, Book candidate) async {
+  Future<Book> switchBookSource(
+    String bookId,
+    Book candidate, {
+    SourceCandidateSearchResult? discoveredCandidates,
+  }) async {
     switches++;
     selected = candidate;
+    candidatesSeenAtSwitch = discoveredCandidates;
     if (switchError != null) throw switchError!;
     return pendingSwitch ??
         current.rebindSource(candidate, position: current.position);
@@ -494,11 +502,37 @@ void main() {
       await tester.pump();
       expect(controller.cancellations, 1);
       expect(find.textContaining('已停止'), findsWidgets);
+      expect(find.text('没有找到其他同名书源'), findsNothing);
+      expect(find.text('刷新重试'), findsNothing);
       controller.streamGate!.complete();
       await tester.pumpAndSettle();
       expect(row, findsOneWidget);
       expect(find.byKey(const Key('source-candidate-a-second')), findsNothing);
       expect(find.byTooltip('刷新候选'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'stopping with no streamed rows is not a completed empty search',
+    (tester) async {
+      controller
+        ..candidates = []
+        ..streamedCandidates = true
+        ..streamGate = Completer<void>();
+      await openSheet(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+
+      await tester.tap(find.byTooltip('停止搜索'));
+      await tester.pump();
+      controller.streamGate!.complete();
+      await tester.pumpAndSettle();
+
+      expect(controller.cancellations, 1);
+      expect(find.textContaining('已停止'), findsWidgets);
+      expect(find.byKey(const Key('source-switch-empty')), findsNothing);
+      expect(find.text('刷新重试'), findsNothing);
+      expect(find.byTooltip('刷新候选'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -633,10 +667,7 @@ void main() {
       expect(controller.cacheLookups, 2);
       expect(controller.reloads, 1);
       expect(controller.searches, 1);
-      expect(
-        find.byKey(const Key('source-candidate-a-second')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('source-candidate-z-first')), findsOneWidget);
       // 复用缓存时不再有独立的提示块，头部只保留标题行与筛选框。
       expect(find.byKey(const Key('source-switch-cache-status')), findsNothing);
       expect(tester.takeException(), isNull);
@@ -667,10 +698,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('source-switch-filter-empty')), findsOneWidget);
     expect(find.text('匹配 0 / 3 · 0 个书源'), findsOneWidget);
+    expect(find.text('刷新重试'), findsNothing);
     await tester.tap(find.widgetWithText(TextButton, '清除筛选'));
     await tester.pumpAndSettle();
     expect(find.text('候选 3 · 2 个书源'), findsOneWidget);
     expect(controller.searches, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('an empty scope filter can be cleared without another search', (
+    tester,
+  ) async {
+    controller.installedSources = [
+      BookSource({
+        'bookSourceUrl': 'https://unmatched.example',
+        'bookSourceName': '在线但无同名小说',
+        'respondTime': 30,
+      }),
+    ];
+    await openSheet(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('筛选范围'));
+    await tester.pumpAndSettle();
+    final onlineScope = find.ancestor(
+      of: find.text('仅在线'),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is CheckedPopupMenuItem<Object?>,
+      ),
+    );
+    await tester.tap(onlineScope.hitTestable());
+    await tester.pumpAndSettle();
+
+    expect(find.text('没有匹配的书源或章节'), findsOneWidget);
+    expect(find.text('刷新重试'), findsNothing);
+    await tester.tap(find.widgetWithText(TextButton, '清除筛选'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('全部书源'), findsOneWidget);
+    expect(find.text('Zeta').hitTestable(), findsOneWidget);
+    expect(controller.reloads, 1);
     expect(tester.takeException(), isNull);
   });
 
@@ -826,6 +892,37 @@ void main() {
   });
 
   testWidgets(
+    'an empty cached list shows the current source and lets the user refresh',
+    (tester) async {
+      controller.cachedCandidates = SourceCandidateSearchResult([]);
+      await openSheet(tester, size: const Size(320, 420));
+      await tester.pumpAndSettle();
+
+      expect(find.text('没有找到其他同名书源').hitTestable(), findsOneWidget);
+      expect(controller.reloads, 0);
+      final retry = find.widgetWithText(TextButton, '刷新重试').hitTestable();
+      expect(retry, findsOneWidget);
+      expect(find.text('当前书源：旧源').hitTestable(), findsOneWidget);
+
+      final pending = Completer<SourceCandidateSearchResult>();
+      controller.pendingSearch = pending.future;
+      await tester.tap(retry);
+      await tester.pump();
+      expect(controller.reloads, 1);
+      expect(find.text('正在重新加载书源…'), findsOneWidget);
+      expect(find.text('刷新重试'), findsNothing);
+
+      pending.complete(
+        SourceCandidateSearchResult([_book('retry', '重试源', '原作者')]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('重试源').hitTestable(), findsOneWidget);
+      expect(find.text('没有找到其他同名书源'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'empty partial and failed searches remain distinct and retryable',
     (tester) async {
       controller.candidates = [];
@@ -838,6 +935,9 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('候选 0 · 0 个书源'), findsOneWidget);
+      expect(find.text('暂未找到候选'), findsOneWidget);
+      expect(find.text('没有找到其他同名书源'), findsNothing);
+      expect(find.text('刷新重试').hitTestable(), findsOneWidget);
       expect(find.textContaining('已显示其他候选'), findsNothing);
       await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
@@ -896,6 +996,37 @@ void main() {
           .data,
       '字数：4',
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('switching before search completes forwards all streamed rows', (
+    tester,
+  ) async {
+    final stream = Completer<void>();
+    controller
+      ..streamedCandidates = true
+      ..streamedCandidateCount = 2
+      ..streamGate = stream;
+    await openSheet(tester, size: const Size(800, 1000));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final target = find.byKey(const Key('source-candidate-z-first'));
+    expect(target.hitTestable(), findsOneWidget);
+    expect(
+      find.byKey(const Key('source-candidate-a-second')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(find.textContaining('正在查找其他同名书源'), findsOneWidget);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+
+    expect(controller.cancellations, 1);
+    expect(controller.selected?.id, 'z-first');
+    expect(find.byType(SourceSwitchSheet), findsNothing);
+    final seen = controller.candidatesSeenAtSwitch;
+    stream.complete();
+    await tester.pumpAndSettle();
+    expect(seen?.candidates.map((book) => book.id), ['z-first', 'a-second']);
     expect(tester.takeException(), isNull);
   });
 

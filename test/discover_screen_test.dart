@@ -379,6 +379,10 @@ void main() {
     expect(controller.selections.last.showContent, isTrue);
     expect(find.text('导入书源').hitTestable(), findsOneWidget);
     expect(find.text('书源管理').hitTestable(), findsOneWidget);
+    expect(
+      tester.getCenter(find.text('导入书源')).dy,
+      closeTo(tester.getCenter(find.text('书源管理')).dy, 1),
+    );
     // 内容模式只列出当前书源的分类标签，不再铺开所有书源的行。
     expect(
       find.byKey(const ValueKey('discover-source-https://beta.example')),
@@ -563,8 +567,26 @@ void main() {
         sources: [alpha, beta],
         onSources: () => opens++,
       );
-      expect(find.text('书源管理').hitTestable(), findsOneWidget);
-      expect(find.text('导入书源').hitTestable(), findsOneWidget);
+      final add = find.byKey(const Key('discover-add-source'));
+      final manage = find.byKey(const Key('discover-sources'));
+      final title = find.text('发现');
+      expect(tester.getCenter(add).dy, closeTo(tester.getCenter(title).dy, 1));
+      expect(tester.getCenter(manage).dy, closeTo(tester.getCenter(add).dy, 1));
+      expect(
+        tester.getRect(add).right,
+        lessThanOrEqualTo(tester.getRect(manage).left),
+      );
+      expect(
+        tester.getRect(add).bottom,
+        lessThan(
+          tester.getRect(find.byKey(const Key('discover-search-field'))).top,
+        ),
+      );
+      for (final action in [add, manage]) {
+        expect(tester.getSize(action).height, greaterThanOrEqualTo(48));
+        expect(action.hitTestable(), findsOneWidget);
+        expect(tester.widget(action), isA<TextButton>());
+      }
       await tester.tap(find.text('导入书源'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('source-url')), findsOneWidget);
@@ -576,6 +598,38 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('large text keeps both labelled source actions ahead of search', (
+    tester,
+  ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    var opens = 0;
+    await _pumpDiscover(
+      tester,
+      size: const Size(320, 640),
+      sources: const [],
+      onBack: () {},
+      onSources: () => opens++,
+    );
+    final searchTop = tester
+        .getTopLeft(find.byKey(const Key('discover-search-field')))
+        .dy;
+    final add = find.byKey(const Key('discover-add-source'));
+    final manage = find.byKey(const Key('discover-sources'));
+    for (final action in [add, manage]) {
+      final rect = tester.getRect(action);
+      expect(rect.bottom, lessThan(searchTop));
+      expect(rect.left, greaterThanOrEqualTo(0));
+      expect(rect.right, lessThanOrEqualTo(320));
+      expect(rect.height, greaterThanOrEqualTo(48));
+      expect(action.hitTestable(), findsOneWidget);
+    }
+    expect(tester.getRect(add).overlaps(tester.getRect(manage)), isFalse);
+    await tester.tap(find.text('书源管理'));
+    expect(opens, 1);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('back button returns to the bookshelf', (tester) async {
     var backs = 0;

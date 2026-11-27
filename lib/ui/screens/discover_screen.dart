@@ -420,8 +420,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           canSearchOnline ? '搜索书架与已启用的书源' : '可以先搜索书架与本地书籍',
           style: TextStyle(fontSize: 10, height: 1.7, color: context.hintInk),
         ),
-        const SizedBox(height: 16),
-        _buildImportAction(),
         if (_history.isNotEmpty) ...[
           const SizedBox(height: 21),
           Row(
@@ -539,43 +537,65 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
-  Widget _buildImportAction() => Align(
-    alignment: AlignmentDirectional.centerStart,
-    child: FilledButton.icon(
-      key: const Key('discover-add-source'),
-      onPressed: () => SourceImportSheet.show(context, widget.controller),
-      icon: const Icon(DesignIcons.plus, size: 18),
-      label: const Text('导入书源'),
-    ),
-  );
-
-  Widget _buildTitleRow() => Row(
-    children: [
-      if (widget.onBack != null)
-        Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: CircleIconButton(
-            key: const Key('discover-back'),
-            icon: DesignIcons.chevronLeft,
-            tooltip: '返回书架',
-            onPressed: widget.onBack!,
-          ),
+  Widget _buildTitleRow() {
+    final actionStyle = TextButton.styleFrom(
+      foregroundColor: context.appColors.blue,
+      minimumSize: const Size(48, 48),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      textStyle: const TextStyle(
+        fontFamily: 'NotoSansSC',
+        fontSize: 13,
+        fontWeight: FontWeight.w500,
+      ),
+    );
+    // 按实际文字宽度换行；大字号保留完整名称和触控区域，不把入口藏进菜单。
+    return OverflowBar(
+      alignment: MainAxisAlignment.spaceBetween,
+      overflowAlignment: OverflowBarAlignment.start,
+      spacing: 8,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.onBack != null)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 8),
+                child: CircleIconButton(
+                  key: const Key('discover-back'),
+                  icon: DesignIcons.chevronLeft,
+                  tooltip: '返回书架',
+                  onPressed: widget.onBack!,
+                ),
+              ),
+            const IntrinsicWidth(child: LargeTitle(title: '发现')),
+          ],
         ),
-      Expanded(
-        child: LargeTitle(
-          title: '发现',
-          trailing: [
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 4,
+          children: [
+            TextButton.icon(
+              key: const Key('discover-add-source'),
+              style: actionStyle,
+              onPressed: () =>
+                  SourceImportSheet.show(context, widget.controller),
+              icon: const Icon(DesignIcons.plus, size: 16),
+              label: const Text('导入书源'),
+            ),
             TextButton.icon(
               key: const Key('discover-sources'),
+              style: actionStyle.copyWith(
+                foregroundColor: WidgetStatePropertyAll(context.appColors.ink),
+              ),
               onPressed: widget.onSources,
               icon: const Icon(DesignIcons.sliders, size: 16),
               label: const Text('书源管理'),
             ),
           ],
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
 
   Widget _buildSearchRow() => Container(
     height: 52,
@@ -934,13 +954,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             compact ? AppSpacing.page : 32,
             0,
           ),
-          child: Column(
-            children: [
-              _buildTitleRow(),
-              const SizedBox(height: 12),
-              _buildImportAction(),
-            ],
-          ),
+          child: _buildTitleRow(),
         ),
         Padding(
           padding: EdgeInsets.fromLTRB(

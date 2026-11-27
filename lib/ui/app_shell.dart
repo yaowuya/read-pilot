@@ -559,17 +559,6 @@ class _TabBar extends StatelessWidget {
                                   ),
                           ),
                         ),
-                        const SizedBox(height: 3),
-                        Container(
-                          width: 4,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: selected == index
-                                ? context.appColors.blue
-                                : Colors.transparent,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
                       ],
                     ),
                   ),

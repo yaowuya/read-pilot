@@ -322,6 +322,74 @@ void main() {
     },
   );
 
+  test('nearby chapter number beats a distant unique title suffix', () {
+    final current = _book(
+      id: 'shelf-book',
+      sourceId: 'https://old.example',
+      sourceLabel: '旧源',
+      position: const ReadingPosition(chapterIndex: 8),
+      chapters: [
+        for (var index = 0; index < 8; index++)
+          _chapter('old-$index', '第${213 + index}章 过场'),
+        _chapter('old-8', '第221章 不拘一格'),
+        _chapter('old-9', '第222章 收束'),
+      ],
+    );
+    final replacement = _book(
+      id: 'replacement',
+      sourceId: 'https://new.example',
+      sourceLabel: '新源',
+      chapters: [
+        _chapter('decoy', '第1章 不拘一格'),
+        for (var index = 0; index < 10; index++)
+          _chapter('pad-$index', '第${index + 1}章 垫章'),
+        _chapter('target', '第221章 别名'),
+        _chapter('after', '第222章 收束'),
+      ],
+    );
+
+    final plan = const SourceSwitchMapper().plan(
+      current: current,
+      replacement: replacement,
+      bookmarks: const [],
+    );
+
+    expect(plan.book.position.chapterIndex, 11);
+  });
+
+  test('dissimilar nearby titles keep the old chapter index', () {
+    final current = _book(
+      id: 'shelf-book',
+      sourceId: 'https://old.example',
+      sourceLabel: '旧源',
+      position: const ReadingPosition(chapterIndex: 2),
+      chapters: [
+        _chapter('old-0', '第1章 甲'),
+        _chapter('old-1', '第2章 乙'),
+        _chapter('old-2', '第3章 丙'),
+      ],
+    );
+    final replacement = _book(
+      id: 'replacement',
+      sourceId: 'https://new.example',
+      sourceLabel: '新源',
+      chapters: [
+        _chapter('new-0', '序'),
+        _chapter('new-1', '楔子'),
+        _chapter('new-2', '后记'),
+        _chapter('new-3', '附录'),
+      ],
+    );
+
+    final plan = const SourceSwitchMapper().plan(
+      current: current,
+      replacement: replacement,
+      bookmarks: const [],
+    );
+
+    expect(plan.book.position.chapterIndex, 2);
+  });
+
   test('owns immutable copies of replacement chapters and bookmarks', () {
     final chapters = [
       _chapter('new', '第一章', ['正文']),

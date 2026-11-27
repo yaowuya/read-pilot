@@ -93,7 +93,11 @@ class _DetailsController extends AppController {
   }
 
   @override
-  Future<Book> switchBookSource(String bookId, Book candidate) async {
+  Future<Book> switchBookSource(
+    String bookId,
+    Book candidate, {
+    SourceCandidateSearchResult? discoveredCandidates,
+  }) async {
     switched = true;
     current = current.rebindSource(candidate, position: current.position);
     notifyListeners();

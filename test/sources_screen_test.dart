@@ -169,6 +169,18 @@ void main() {
     }
   }
 
+  testWidgets('链接模式提示书源链接，文件模式仍提示 JSON', (tester) async {
+    await openImportSheet(tester, pasteJson: false);
+    expect(find.text('填写书源链接，先预览，再决定是否导入。'), findsOneWidget);
+    expect(find.text('书源链接'), findsOneWidget);
+    expect(find.text('选择自己的 JSON 来源，先预览，再决定是否导入。'), findsNothing);
+    await tester.tap(find.byKey(const Key('source-mode-file')));
+    await tester.pumpAndSettle();
+    expect(find.text('选择自己的 JSON 来源，先预览，再决定是否导入。'), findsOneWidget);
+    expect(find.text('填写书源链接，先预览，再决定是否导入。'), findsNothing);
+    expect(find.text('选择 JSON 文件'), findsOneWidget);
+  });
+
   testWidgets('fresh import opens URL and keeps its address after preview', (
     tester,
   ) async {

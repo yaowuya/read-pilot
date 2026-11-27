@@ -173,27 +173,33 @@ class AppRepository {
   Future<SourceCandidateCache?> sourceCandidateCache(
     String bookId, {
     DateTime? now,
-  }) async {
+  }) => database.transaction((transaction) async {
     final record = _sourceSwitchCandidateCaches.record(
       SourceCandidateCache.recordKey(bookId),
     );
-    final stored = await record.get(database);
+    final stored = await record.get(transaction);
+    final cache = _freshCandidateCache(stored, bookId, now ?? DateTime.now());
+    // Cleanup shares the read transaction so it cannot delete a newer switch.
+    if (cache == null && stored != null) await record.delete(transaction);
+    return cache;
+  });
+
+  SourceCandidateCache? _freshCandidateCache(
+    Map<String, Object?>? stored,
+    String bookId,
+    DateTime now,
+  ) {
     if (stored == null) return null;
-    SourceCandidateCache cache;
     try {
-      cache = SourceCandidateCache.fromJson(Map<String, dynamic>.from(stored));
+      final cache = SourceCandidateCache.fromJson(
+        Map<String, dynamic>.from(stored),
+      );
+      return cache.bookId == bookId && cache.isFreshAt(now) ? cache : null;
     } on FormatException {
-      await record.delete(database);
       return null;
     } on TypeError {
-      await record.delete(database);
       return null;
     }
-    if (cache.bookId != bookId || !cache.isFreshAt(now ?? DateTime.now())) {
-      await record.delete(database);
-      return null;
-    }
-    return cache;
   }
 
   /// Saves the source-switch snapshot for its book.
@@ -207,28 +213,28 @@ class AppRepository {
   /// dead sources would never cache anything and would rescan on every open.
   /// When [requireInstalledCandidateSources] is true, the transaction also
   /// rejects a refresh whose candidates were all deleted or disabled mid-load.
+  /// [requireOriginBinding] prevents a late search for the old source from
+  /// overwriting the candidate list saved by a successful switch.
   Future<bool> saveSourceCandidateCache(
     SourceCandidateCache cache, {
     bool replaceFreshExisting = true,
     bool requireInstalledCandidateSources = false,
+    bool requireOriginBinding = false,
     DateTime? now,
   }) async {
     final checkedAt = now ?? DateTime.now();
     return database.transaction((transaction) async {
-      if (await _books.record(cache.bookId).get(transaction) == null) {
+      final book = await _books.record(cache.bookId).get(transaction);
+      if (book == null ||
+          (requireOriginBinding && book['sourceId'] != cache.originSourceId)) {
         return false;
       }
       var snapshot = cache;
       if (requireInstalledCandidateSources && cache.entries.isNotEmpty) {
-        final installed = <SourceCandidateCacheEntry>[];
-        for (final entry in cache.entries) {
-          final sourceId = entry.candidate.sourceId;
-          if (sourceId == null) continue;
-          final storedSource = await _sources.record(sourceId).get(transaction);
-          if (storedSource != null && storedSource['enabled'] != false) {
-            installed.add(entry);
-          }
-        }
+        final installed = await _enabledCandidateEntries(
+          transaction,
+          cache.entries,
+        );
         // If an in-flight refresh now contains only sources that were deleted
         // or disabled, do not resurrect a fresh authoritative empty snapshot.
         // A delete that follows this transaction will prune it atomically too.
@@ -238,33 +244,38 @@ class AppRepository {
         }
       }
       final key = SourceCandidateCache.recordKey(snapshot.bookId);
-      final stored = await _sourceSwitchCandidateCaches
-          .record(key)
-          .get(transaction);
-      if (stored != null) {
-        try {
-          final existing = SourceCandidateCache.fromJson(
-            Map<String, dynamic>.from(stored),
-          );
-          if (existing.isFreshAt(checkedAt)) {
-            if (!replaceFreshExisting) return false;
-            if (!existing.loadedAt.toUtc().isBefore(
-              snapshot.loadedAt.toUtc(),
-            )) {
-              return false;
-            }
-          }
-        } on FormatException {
-          // An unreadable leftover is replaced by the snapshot below.
-        } on TypeError {
-          // An unreadable leftover is replaced by the snapshot below.
-        }
+      final record = _sourceSwitchCandidateCaches.record(key);
+      final existing = _freshCandidateCache(
+        await record.get(transaction),
+        snapshot.bookId,
+        checkedAt,
+      );
+      if (existing != null &&
+          (!replaceFreshExisting ||
+              !existing.loadedAt.isBefore(snapshot.loadedAt))) {
+        return false;
       }
-      await _sourceSwitchCandidateCaches
-          .record(key)
-          .put(transaction, snapshot.toJson());
+      await record.put(transaction, snapshot.toJson());
       return true;
     });
+  }
+
+  Future<List<SourceCandidateCacheEntry>> _enabledCandidateEntries(
+    DatabaseClient client,
+    Iterable<SourceCandidateCacheEntry> entries,
+  ) async {
+    final enabled = <String, bool>{};
+    final available = <SourceCandidateCacheEntry>[];
+    for (final entry in entries) {
+      final sourceId = entry.candidate.sourceId;
+      if (sourceId == null) continue;
+      if (!enabled.containsKey(sourceId)) {
+        final source = await _sources.record(sourceId).get(client);
+        enabled[sourceId] = source != null && source['enabled'] != false;
+      }
+      if (enabled[sourceId]!) available.add(entry);
+    }
+    return available;
   }
 
   Future<List<ShelfGroup>> shelfGroups() => _orderedShelfGroups(database);
@@ -660,16 +671,18 @@ class AppRepository {
     return updated;
   });
 
-  /// Replaces one existing source binding and its note positions atomically.
-  /// Optional current/target-source and position expectations reject stale
-  /// plans before writing.
-  /// Any failure rolls back both; note text edits and deletions are preserved.
+  /// Replaces the source binding and moves note positions atomically. If a
+  /// candidate snapshot is supplied, it also remembers the source being left
+  /// and candidates discovered before the switch, in the same transaction.
+  /// Optional source/position expectations reject stale plans before writing;
+  /// note text edits and deletions are preserved.
   Future<void> replaceBookSource(
     Book book,
     Iterable<Bookmark> bookmarks, {
     String? expectedSourceId,
     String? expectedTargetSourceId,
     ReadingPosition? expectedPosition,
+    SourceCandidateCache? candidatesSeen,
   }) async {
     await database.transaction((transaction) async {
       final existing = await _books.record(book.id).get(transaction);
@@ -696,10 +709,9 @@ class AppRepository {
         throw StateError('阅读位置已变化，请重试换源。');
       }
       await _books.record(book.id).put(transaction, book.toJson());
-      // The candidate snapshot belongs to the book, not to the source that
-      // produced it: reopening 换源 after a successful switch must still show
-      // the list the user already loaded instead of scanning every source
-      // again. Only an explicit manual refresh replaces it.
+      if (candidatesSeen != null) {
+        await _rememberSwitchCandidates(transaction, current, candidatesSeen);
+      }
       for (final bookmark in bookmarks) {
         if (bookmark.bookId != book.id) {
           throw ArgumentError.value(
@@ -715,6 +727,61 @@ class AppRepository {
         });
       }
     });
+  }
+
+  Future<void> _rememberSwitchCandidates(
+    DatabaseClient client,
+    Book previous,
+    SourceCandidateCache discovered,
+  ) async {
+    if (discovered.bookId != previous.id ||
+        discovered.originSourceId != previous.sourceId) {
+      return;
+    }
+    final record = _sourceSwitchCandidateCaches.record(previous.id);
+    final existing = _freshCandidateCache(
+      await record.get(client),
+      previous.id,
+      DateTime.now(),
+    );
+    final rollback = _previousSourceCandidate(previous);
+    final entries = <(String?, String?), SourceCandidateCacheEntry>{};
+    // Keep metadata from the first usable entry for each source/book URL. The
+    // old shelf record keeps its ID across rebindings, so it isn't a cache key.
+    for (final entry in [
+      ...?existing?.entries,
+      ...discovered.entries,
+      ?rollback,
+    ]) {
+      final key = (entry.candidate.sourceId, entry.candidate.url);
+      if (entries[key]?.info == null) entries[key] = entry;
+    }
+    final available = await _enabledCandidateEntries(client, entries.values);
+    final snapshot = (existing ?? discovered).copyWith(entries: available);
+    await record.put(client, snapshot.toJson());
+  }
+
+  SourceCandidateCacheEntry? _previousSourceCandidate(Book book) {
+    final sourceId = book.sourceId;
+    final url = book.url;
+    if (sourceId == null || url == null || url.isEmpty) return null;
+    // Just the address and display fields: switching validates a fresh
+    // directory and chapter instead of treating old text as a rollback backup.
+    return SourceCandidateCacheEntry(
+      candidate: Book(
+        id: '$sourceId::$url',
+        title: book.title,
+        author: book.author,
+        description: book.description,
+        category: book.category,
+        coverStyle: book.coverStyle,
+        sourceLabel: book.sourceLabel,
+        sourceId: sourceId,
+        url: url,
+        coverUrl: book.coverUrl,
+        addedAt: book.addedAt,
+      ),
+    );
   }
 
   /// Caches a chapter only while its original source and TOC slot still match.

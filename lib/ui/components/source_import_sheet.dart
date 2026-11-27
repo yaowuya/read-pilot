@@ -266,7 +266,9 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
         Text('导入书源', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 6),
         Text(
-          '选择自己的 JSON 来源，先预览，再决定是否导入。',
+          _mode == SourceImportKind.url
+              ? '填写书源链接，先预览，再决定是否导入。'
+              : '选择自己的 JSON 来源，先预览，再决定是否导入。',
           style: TextStyle(
             fontSize: 12,
             height: 1.6,
@@ -294,7 +296,7 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
             enabled: !_busy,
             keyboardType: TextInputType.url,
             decoration: const InputDecoration(
-              labelText: '书源 JSON 地址',
+              labelText: '书源链接',
               hintText: 'https://example.com/sources.json',
             ),
           )

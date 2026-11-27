@@ -212,6 +212,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       final switched = await widget.controller.switchBookSource(
         widget.book.id,
         candidate,
+        discoveredCandidates: _result,
       );
       if (mounted) Navigator.pop(context, switched);
     } catch (error) {
@@ -404,7 +405,6 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                         scrollController,
                         result,
                         candidates,
-                        filtering,
                         compact: compact,
                       ),
                     ),
@@ -855,8 +855,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   Widget _results(
     ScrollController scrollController,
     SourceCandidateSearchResult? result,
-    List<Book> candidates,
-    bool filtering, {
+    List<Book> candidates, {
     required bool compact,
   }) {
     // 已经有候选在列就不压转圈：下面的列表会随着书源返回继续增长，
@@ -872,7 +871,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       padding: EdgeInsets.fromLTRB(16, compact ? 0 : 8, 16, 16),
       itemCount: candidates.length + 1,
       itemBuilder: (context, index) => index == 0
-          ? _listHeader(result, candidates, filtering)
+          ? _listHeader(result, candidates)
           : Padding(
               padding: const EdgeInsets.only(bottom: 9),
               child: _candidateRow(candidates[index - 1]),
@@ -956,10 +955,11 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   Widget _listHeader(
     SourceCandidateSearchResult? result,
     List<Book> candidates,
-    bool filtering,
   ) {
+    // 有实际候选但没有可见行，是关键词或范围筛选；不是搜索无结果。
+    final filteredOut = result?.candidates.isNotEmpty ?? false;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _candidateHeading(),
         if (result != null && result.failedSources > 0)
@@ -976,10 +976,14 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
               ),
             ),
           ),
-        if (result != null && candidates.isEmpty)
+        if (result != null &&
+            candidates.isEmpty &&
+            (filteredOut || (!_stopped && _error == null)))
           Padding(
             key: Key(
-              filtering ? 'source-switch-filter-empty' : 'source-switch-empty',
+              filteredOut
+                  ? 'source-switch-filter-empty'
+                  : 'source-switch-empty',
             ),
             padding: const EdgeInsets.symmetric(vertical: 24),
             child: Column(
@@ -994,28 +998,40 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  filtering
+                  filteredOut
                       ? '没有匹配的书源或章节'
                       : result.failedSources > 0
                       ? '暂未找到候选'
                       : '没有找到其他同名书源',
+                  textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 13, color: _muted),
                 ),
                 const SizedBox(height: 8),
-                Text(
-                  filtering
-                      ? '换个关键词，或清除筛选查看全部候选。'
-                      : result.failedSources > 0
-                      ? '部分书源未能完成搜索，可以点刷新重试。'
-                      : '可以点刷新重新扫描全部书源。',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 10, height: 1.9, color: _muted),
-                ),
-                if (filtering)
+                if (filteredOut) ...[
+                  Text(
+                    '调整关键词或范围，或清除筛选查看全部候选。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 10, height: 1.9, color: _muted),
+                  ),
                   TextButton(
-                    onPressed: _clearFilter,
+                    onPressed: () => _clearFilter(resetScope: true),
                     child: const Text('清除筛选'),
                   ),
+                ] else ...[
+                  Text(
+                    '当前书源：${widget.book.sourceLabel}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: _ink),
+                  ),
+                  TextButton(
+                    onPressed: _switchingId == null
+                        ? () => _reload(manual: true)
+                        : null,
+                    child: const Text('刷新重试'),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1036,9 +1052,11 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     _sheetController.jumpTo(next);
   }
 
-  void _clearFilter() {
+  void _clearFilter({bool resetScope = false}) {
     _filter.clear();
-    setState(() {});
+    setState(() {
+      if (resetScope) _scope = _SourceScope.all;
+    });
   }
 
   /// 换源的搜索选项。Legado 把「限定作者」「加载字数」做成面板里的开关，

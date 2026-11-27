@@ -46,6 +46,7 @@ class _SwitchSourceEngine extends SourceEngine {
   Uint8List coverBytes = Uint8List.fromList(const [1, 2, 3]);
   Object? failure;
   final searchFailures = <String, Object>{};
+  final searchRequests = <String>[];
   String? delayedSearchSourceId;
   Completer<List<Book>>? delayedSearch;
   String? completedSearchSourceId;
@@ -65,6 +66,7 @@ class _SwitchSourceEngine extends SourceEngine {
     int page = 1,
     Future<void>? abortTrigger,
   }) async {
+    searchRequests.add(source.id);
     final failure = searchFailures[source.id];
     if (failure != null) throw failure;
     if (source.id == delayedSearchSourceId && delayedSearch != null) {
@@ -244,6 +246,7 @@ class _FailingSwitchRepository extends AppRepository {
     String? expectedSourceId,
     String? expectedTargetSourceId,
     ReadingPosition? expectedPosition,
+    SourceCandidateCache? candidatesSeen,
   }) async => throw StateError('persist failed');
 }
 
@@ -944,9 +947,158 @@ void main() {
     final restored = await controller.sourceCandidateCacheFor(switched);
     expect(restored, isNotNull);
     expect(restored!.fromCache, isTrue);
-    expect(restored.candidates.map((book) => book.id), [other.id]);
-    expect(restored.infoFor(restored.candidates.single)?.wordCount, isNotNull);
+    expect(restored.candidates.map((book) => book.sourceId), [
+      otherSource,
+      currentSource,
+    ]);
+    expect(restored.infoFor(restored.candidates.first)?.wordCount, isNotNull);
   });
+
+  test('can return to the original source without another search', () async {
+    controller.dispose();
+    final engine = _SwitchSourceEngine();
+    controller = AppController(AppRepository(database), engine);
+    await controller.initialize();
+    await controller.importSources(
+      jsonEncode([_searchSource(0), _searchSource(1)]),
+    );
+    const oldSource = 'https://source-0.example';
+    const newSource = 'https://source-1.example';
+    final oldBook = _remoteBook(
+      id: 'round-trip-source-book',
+      sourceId: oldSource,
+      sourceLabel: 'Source 0',
+    );
+    final replacement = _remoteBook(
+      id: 'only-replacement-source',
+      sourceId: newSource,
+      sourceLabel: 'Source 1',
+    );
+    await controller.addBook(oldBook);
+    engine.results[newSource] = [replacement];
+    expect(
+      (await controller.reloadSourceCandidatesFor(
+        oldBook,
+      )).candidates.single.id,
+      replacement.id,
+    );
+    await controller.switchBookSource(oldBook.id, replacement);
+
+    // A new controller must restore the rollback option from the same shelf.
+    controller.dispose();
+    controller = AppController(AppRepository(database), engine);
+    await controller.initialize();
+    final switched = controller.book(oldBook.id)!;
+    final restored = (await controller.sourceCandidateCacheFor(switched))!;
+    expect(restored.candidates.map((book) => book.sourceId), [oldSource]);
+    final previous = restored.candidates.single;
+    expect(previous.url, oldBook.url);
+    expect(previous.chapters, isEmpty);
+    expect(engine.searchRequests, [newSource]);
+    engine.failure = const SourceException('原源目录暂不可用');
+    await expectLater(
+      controller.switchBookSource(oldBook.id, previous),
+      throwsA(isA<SourceException>()),
+    );
+    expect(controller.book(oldBook.id)!.sourceId, newSource);
+    expect(
+      controller.book(oldBook.id)!.position.toJson(),
+      switched.position.toJson(),
+    );
+
+    engine
+      ..failure = null
+      ..loadedBook = oldBook;
+    final returned = await controller.switchBookSource(oldBook.id, previous);
+    expect(returned.sourceId, oldSource);
+    expect(returned.id, oldBook.id);
+    expect(
+      (await controller.sourceCandidateCacheFor(
+        returned,
+      ))?.candidates.map((book) => book.sourceId),
+      [newSource],
+    );
+    expect(engine.searchRequests, [newSource]);
+    await controller.setSourceEnabled(
+      controller.sources.singleWhere((source) => source.id == newSource),
+      false,
+    );
+    expect(
+      (await controller.sourceCandidateCacheFor(returned))?.candidates,
+      isEmpty,
+    );
+  });
+
+  for (final stopAfterSwitch in [true, false]) {
+    test(
+      'preserves visible candidates when switching early (abort: $stopAfterSwitch)',
+      () async {
+        controller.dispose();
+        final engine = _SwitchSourceEngine();
+        controller = AppController(AppRepository(database), engine);
+        await controller.initialize();
+        await controller.importSources(
+          jsonEncode(List.generate(4, _searchSource)),
+        );
+        Book localResult(int index) => _remoteBook(
+          id: 'early-switch-$index',
+          sourceId: 'https://source-$index.example',
+          sourceLabel: 'Source $index',
+        );
+        final original = localResult(0);
+        final selected = localResult(1);
+        final other = localResult(2);
+        final lateBook = localResult(3);
+        await controller.addBook(original);
+        engine.results[selected.sourceId!] = [selected];
+        engine.results[other.sourceId!] = [other];
+        final gate = Completer<List<Book>>();
+        engine
+          ..delayedSearchSourceId = lateBook.sourceId!
+          ..delayedSearch = gate;
+        final shown = Completer<SourceCandidateSearchResult>();
+        final abort = Completer<void>();
+        final loading = controller.reloadSourceCandidatesFor(
+          original,
+          abortTrigger: abort.future,
+          onUpdate: (partial, _, _) {
+            if (!shown.isCompleted && partial.candidates.length == 2) {
+              shown.complete(partial);
+            }
+          },
+        );
+        late Book switched;
+        try {
+          final visible = await shown.future.timeout(
+            const Duration(seconds: 2),
+          );
+          expect(await controller.sourceCandidateCacheFor(original), isNull);
+          switched = await controller.switchBookSource(
+            original.id,
+            selected,
+            discoveredCandidates: visible,
+          );
+          if (stopAfterSwitch) abort.complete();
+        } finally {
+          gate.complete([lateBook]);
+          await loading;
+        }
+        final result = await controller.sourceCandidateCacheFor(switched);
+        expect(result?.candidates.map((book) => book.sourceId), [
+          other.sourceId,
+          original.sourceId,
+        ]);
+        expect(
+          engine.searchRequests,
+          unorderedEquals([
+            selected.sourceId,
+            other.sourceId,
+            lateBook.sourceId,
+          ]),
+        );
+      },
+    );
+  }
 
   test('restores a successful empty source-candidate cache', () async {
     controller.dispose();

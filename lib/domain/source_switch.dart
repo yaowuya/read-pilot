@@ -16,7 +16,8 @@ final class SourceSwitchMapper {
   const SourceSwitchMapper();
 
   /// Maps this book's anchors onto a nonempty remote catalog with a book URL.
-  /// Unique full titles take priority over unique suffixes, then clamped indexes.
+  /// Unique full titles win. Otherwise a same chapter number in a nearby window,
+  /// then a distinctive title suffix in that window, then the old index.
   /// Unique cached text refines paragraph anchors; ambiguous/uncached text retains indexes.
   /// Invalid replacements throw ArgumentError; other books' bookmarks pass through.
   SourceSwitchPlan plan({
@@ -32,7 +33,6 @@ final class SourceSwitchMapper {
       );
     }
     final fullIndexes = <String, int?>{};
-    final suffixIndexes = <String, int?>{};
     // A null entry marks ambiguity: repeated titles must not pick the first match.
     void addUnique(Map<String, int?> indexes, String key, int index) {
       if (key.isNotEmpty) {
@@ -41,19 +41,28 @@ final class SourceSwitchMapper {
     }
 
     for (var index = 0; index < replacement.chapters.length; index++) {
-      final title = replacement.chapters[index].title;
-      addUnique(fullIndexes, _fullChapterKey(title), index);
-      addUnique(suffixIndexes, _chapterKey(title), index);
+      addUnique(
+        fullIndexes,
+        _fullChapterKey(replacement.chapters[index].title),
+        index,
+      );
     }
 
     int mapChapter(int oldIndex) {
       if (current.chapters.isEmpty) return 0;
       final safeOld = oldIndex.clamp(0, current.chapters.length - 1);
       final title = current.chapters[safeOld].title;
-      final exact =
-          fullIndexes[_fullChapterKey(title)] ??
-          suffixIndexes[_chapterKey(title)];
-      return exact ?? safeOld.clamp(0, replacement.chapters.length - 1);
+      final exact = fullIndexes[_fullChapterKey(title)];
+      if (exact != null) return exact;
+      // Different sources often insert a short preface, so the same chapter
+      // sits a few slots away. A distant suffix must not override that.
+      final nearby = _nearbyChapter(
+        oldIndex: safeOld,
+        oldLength: current.chapters.length,
+        title: title,
+        chapters: replacement.chapters,
+      );
+      return nearby ?? safeOld.clamp(0, replacement.chapters.length - 1);
     }
 
     int mapParagraph(
@@ -154,6 +163,103 @@ final class SourceSwitchMapper {
       '',
     ),
   );
+
+  /// Same chapter number, else a suffix that occurs once, inside a short window.
+  ///
+  /// The window covers the old index and the length-scaled index, plus 12
+  /// chapters on either side. Twelve covers a preface or a short inserted
+  /// block without scanning a distant duplicate.
+  static int? _nearbyChapter({
+    required int oldIndex,
+    required int oldLength,
+    required String title,
+    required List<Chapter> chapters,
+  }) {
+    if (chapters.isEmpty) return null;
+    final number = _chapterNumber(title);
+    final suffix = _chapterKey(title);
+    final scaled = oldLength == 0
+        ? 0
+        : (oldIndex * chapters.length) ~/ oldLength;
+    final low = math.min(oldIndex, scaled);
+    final high = math.max(oldIndex, scaled);
+    const margin = 12;
+    final start = math.max(0, low - margin);
+    final end = math.min(chapters.length - 1, high + margin);
+    int? numberHit;
+    var numberAmbiguous = false;
+    int? suffixHit;
+    var suffixAmbiguous = false;
+    for (var index = start; index <= end; index++) {
+      final candidate = chapters[index].title;
+      if (number != null && _chapterNumber(candidate) == number) {
+        if (numberHit != null) {
+          numberAmbiguous = true;
+        } else {
+          numberHit = index;
+        }
+      }
+      if (suffix.isNotEmpty && _chapterKey(candidate) == suffix) {
+        if (suffixHit != null) {
+          suffixAmbiguous = true;
+        } else {
+          suffixHit = index;
+        }
+      }
+    }
+    if (numberHit != null && !numberAmbiguous) return numberHit;
+    if (suffixHit != null && !suffixAmbiguous) return suffixHit;
+    return null;
+  }
+
+  static int? _chapterNumber(String title) {
+    final match = RegExp(
+      r'第\s*([0-9]+|[零〇一二三四五六七八九十百千万两]+)\s*[章节卷回部集篇]',
+    ).firstMatch(title);
+    if (match == null) return null;
+    final raw = match.group(1)!;
+    return int.tryParse(raw) ?? _chineseNumber(raw);
+  }
+
+  static int? _chineseNumber(String raw) {
+    const digits = {
+      '零': 0,
+      '〇': 0,
+      '一': 1,
+      '二': 2,
+      '两': 2,
+      '三': 3,
+      '四': 4,
+      '五': 5,
+      '六': 6,
+      '七': 7,
+      '八': 8,
+      '九': 9,
+    };
+    const units = {'十': 10, '百': 100, '千': 1000, '万': 10000};
+    var total = 0;
+    var current = 0;
+    var seen = false;
+    for (final char in raw.split('')) {
+      final digit = digits[char];
+      if (digit != null) {
+        current = digit;
+        seen = true;
+        continue;
+      }
+      final unit = units[char];
+      if (unit == null) return null;
+      if (unit == 10000) {
+        final head = total + current;
+        total = (head == 0 ? 1 : head) * unit;
+      } else {
+        total += (current == 0 ? 1 : current) * unit;
+      }
+      current = 0;
+      seen = true;
+    }
+    return seen ? total + current : null;
+  }
 
   static String _paragraphKey(String value) => value.toLowerCase().replaceAll(
     RegExp(r'''[\s 　，。！？；：、,.!?;:\-—_《》【】()\[\]“”"']+'''),

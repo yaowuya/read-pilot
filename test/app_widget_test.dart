@@ -25,6 +25,14 @@ void main() {
     await database.close();
   });
 
+  blueNavDot() => find.descendant(
+    of: find.byKey(const Key('nav-0')),
+    matching: find.byWidgetPredicate((widget) {
+      final decoration = widget is Container ? widget.decoration : null;
+      return decoration is BoxDecoration && decoration.shape == BoxShape.circle;
+    }),
+  );
+
   // 阅读页默认沉浸式，操作顶栏/底栏前需先点正文中部唤出工具栏。
   Future<void> showChrome(WidgetTester tester) async {
     if (find.byKey(const Key('reader-settings')).evaluate().isNotEmpty) return;
@@ -56,6 +64,7 @@ void main() {
     expect(find.byKey(const Key('nav-0')), findsOneWidget);
     expect(find.byKey(const Key('nav-2')), findsOneWidget);
     expect(find.byType(NavigationBar), findsNothing);
+    expect(blueNavDot(), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
