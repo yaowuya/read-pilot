@@ -25,7 +25,8 @@ import 'sample_catalog.dart';
 class AppRepository {
   AppRepository(this.database);
 
-  final Database database;
+  /// 冷启动先挂内存库展示书架摘要，书库打开后再换成这个字段指向的本地库。
+  Database database;
   final _books = stringMapStoreFactory.store('books');
   final _notes = stringMapStoreFactory.store('bookmarks');
   final _readerMarks = stringMapStoreFactory.store('reader_marks');

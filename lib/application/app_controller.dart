@@ -240,6 +240,8 @@ class AppController extends ChangeNotifier {
 
   bool _firstInitialization = true;
   bool _needsLibraryChoice = false;
+  bool _restReady = false;
+  Future<void>? _restInFlight;
   bool get needsLibraryChoice => _needsLibraryChoice;
 
   Future<void> chooseInitialLibrary({required bool withExamples}) async {
@@ -252,7 +254,22 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
+  /// 装完书架数据和其余本地数据后才返回。启动路径用 [initializeShelf]。
   Future<void> initialize({bool deferLibraryChoice = false}) async {
+    await initializeShelf(deferLibraryChoice: deferLibraryChoice);
+    await ensureLibraryRest();
+  }
+
+  /// 只装入书架首屏要用的库选择、书籍、分组和阅读设置。
+  ///
+  /// 书源、净化规则、书签、标注、足迹和预设留在 [ensureLibraryRest]。
+  /// 书架阶段仍会读完整本书记录，包括已缓存的章节正文。
+  ///
+  /// fp-debt: 正文仍放在书籍记录里，打开数据库时就会进内存。本次只把书架
+  /// 用不到的数据移出首屏。上限：书籍记录仍含章节正文。触发：这样改完后
+  /// 启动仍然明显变长，且库里已有缓存章节。升级：正文另存，书架只保留
+  /// 章节标题和段落数。
+  Future<void> initializeShelf({bool deferLibraryChoice = false}) async {
     final firstOpen = _firstInitialization;
     _firstInitialization = false;
     await repository.initialize(deferLibraryChoice: deferLibraryChoice);
@@ -260,27 +277,84 @@ class AppController extends ChangeNotifier {
     // A new controller already has the empty-store defaults. Do not use the
     // absence of a seed alone: restored/legacy records still need hydration.
     if (firstOpen && _needsLibraryChoice && repository.isEmpty) {
+      _restReady = true;
       _notify();
       return;
     }
     _books = await repository.books();
     _chapterBindings.clear();
     _shelfGroups = await repository.shelfGroups();
-    final loadedRules = Map.of(await repository.allTextRules());
-    _textRulesRevisions.updateAll((_, revision) => revision + 1);
-    for (final id in loadedRules.keys) {
-      _textRulesRevisions.putIfAbsent(id, () => 1);
-    }
-    _textRules = loadedRules;
-    _sources = await repository.sources();
-    _bookmarks = await repository.bookmarks();
-    _readerMarks = await repository.readerMarks();
-    _readingActivities = await repository.readingActivities();
     _settings = await repository.settings();
-    _changeSourceSettings = await repository.changeSourceSettings();
-    _sourceCheckSettings = await repository.sourceCheckSettings();
-    _readerStylePresets = await repository.readerStylePresets();
     _notify();
+  }
+
+  Completer<void>? _previewGate;
+
+  /// 用上次写下的书架摘要先显示首屏。本地库还在打开时，阅读入口会等待 [finishShelfPreview]。
+  void adoptShelfPreview(List<Book> books) {
+    _books = books;
+    _needsLibraryChoice = false;
+    _previewGate = Completer<void>();
+    _notify();
+  }
+
+  /// 本地库已经换上之后，再装入真实书架。
+  Future<void> finishShelfPreview() async {
+    final gate = _previewGate;
+    try {
+      await initializeShelf(deferLibraryChoice: true);
+      if (gate != null && !gate.isCompleted) gate.complete();
+    } catch (error, stack) {
+      if (gate != null && !gate.isCompleted) gate.completeError(error, stack);
+      rethrow;
+    }
+  }
+
+  void failShelfPreview(Object error, StackTrace stack) {
+    final gate = _previewGate;
+    if (gate != null && !gate.isCompleted) gate.completeError(error, stack);
+  }
+
+  /// 装入书架首屏不需要的本地数据。重复调用等待同一次加载，失败后可以再试。
+  ///
+  /// 完成前，书源、规则、书签、标注和足迹仍是空的，不能当成用户没有这些数据。
+  Future<void> ensureLibraryRest() {
+    final gate = _previewGate;
+    if (gate != null) return gate.future.then((_) => _startLibraryRest());
+    return _startLibraryRest();
+  }
+
+  Future<void> _startLibraryRest() {
+    if (_restReady) return Future<void>.value();
+    final current = _restInFlight;
+    if (current != null) return current;
+    final run = _loadLibraryRest();
+    _restInFlight = run;
+    return run;
+  }
+
+  Future<void> _loadLibraryRest() async {
+    try {
+      final loadedRules = Map.of(await repository.allTextRules());
+      _textRulesRevisions.updateAll((_, revision) => revision + 1);
+      for (final id in loadedRules.keys) {
+        _textRulesRevisions.putIfAbsent(id, () => 1);
+      }
+      _textRules = loadedRules;
+      _sources = await repository.sources();
+      _bookmarks = await repository.bookmarks();
+      _readerMarks = await repository.readerMarks();
+      _readingActivities = await repository.readingActivities();
+      _changeSourceSettings = await repository.changeSourceSettings();
+      _sourceCheckSettings = await repository.sourceCheckSettings();
+      _readerStylePresets = await repository.readerStylePresets();
+      if (_disposed) return;
+      _restReady = true;
+      _notify();
+    } catch (error) {
+      _restInFlight = null;
+      rethrow;
+    }
   }
 
   /// Resolves a directory without adding the book or moving reading progress.
@@ -288,6 +362,7 @@ class AppController extends ChangeNotifier {
     final existing = book(candidate.id);
     if (existing != null) return existing;
     if (candidate.isRemote && candidate.chapters.isEmpty) {
+      await ensureLibraryRest();
       return engine.loadBook(_source(candidate.sourceId!), candidate);
     }
     return candidate;
@@ -590,6 +665,8 @@ class AppController extends ChangeNotifier {
   /// Throws SourceException if the book/binding/TOC slot becomes stale; retry the
   /// current binding instead of displaying the rejected download. Storage errors propagate.
   Future<Chapter> chapter(String bookId, int index) async {
+    // 净化规则和书源都在后半段。缓存章节也要等它们，避免先按原文排版。
+    await ensureLibraryRest();
     final current = book(bookId);
     if (current == null || index < 0 || index >= current.chapters.length) {
       throw const SourceException('这本书或章节已被移除。');
@@ -981,20 +1058,23 @@ class AppController extends ChangeNotifier {
     void Function(int processed, int total)? onProgress,
     FutureOr<void> Function(SourceSearchGroup group, int processed, int total)?
     onResult,
-  }) => _sourceSearchScheduler.run(
-    _sources.where(
-      (source) => source.enabled && (sourceIds?.contains(source.id) ?? true),
-    ),
-    (source) =>
-        _search(source, keyword, page: page, abortTrigger: abortTrigger),
-    abortTrigger: abortTrigger,
-    onResult: onProgress == null && onResult == null
-        ? null
-        : (group, processed, total) async {
-            await onResult?.call(group, processed, total);
-            onProgress?.call(processed, total);
-          },
-  );
+  }) async {
+    await ensureLibraryRest();
+    return _sourceSearchScheduler.run(
+      _sources.where(
+        (source) => source.enabled && (sourceIds?.contains(source.id) ?? true),
+      ),
+      (source) =>
+          _search(source, keyword, page: page, abortTrigger: abortTrigger),
+      abortTrigger: abortTrigger,
+      onResult: onProgress == null && onResult == null
+          ? null
+          : (group, processed, total) async {
+              await onResult?.call(group, processed, total);
+              onProgress?.call(processed, total);
+            },
+    );
+  }
 
   /// Finds same-title results while keeping source order and author preference.
   Future<SourceCandidateSearchResult> findSourceCandidates(

@@ -27,12 +27,19 @@ class Chapter {
     required this.title,
     this.url,
     Iterable<String> paragraphs = const [],
-  }) : paragraphs = List<String>.unmodifiable(paragraphs);
+    int? paragraphCount,
+  }) : paragraphs = List<String>.unmodifiable(paragraphs),
+       _paragraphCount = paragraphCount ?? paragraphs.length;
 
   final String id;
   final String title;
   final String? url;
   final List<String> paragraphs;
+  final int _paragraphCount;
+
+  /// 正文长度。书架摘要只有计数、没有段落文本时，进度仍用这个数。
+  int get paragraphCount =>
+      paragraphs.isNotEmpty ? paragraphs.length : _paragraphCount;
 
   bool get isCached => paragraphs.isNotEmpty;
 
@@ -44,6 +51,7 @@ class Chapter {
     title: json['title'] as String,
     url: json['url'] as String?,
     paragraphs: (json['paragraphs'] as List? ?? const []).cast<String>(),
+    paragraphCount: (json['paragraphCount'] as num?)?.toInt(),
   );
 
   Map<String, dynamic> toJson() => {
@@ -140,7 +148,7 @@ class Book {
     if (finished) return 1;
     if (!hasStarted || chapters.isEmpty) return 0;
     final index = position.chapterIndex.clamp(0, chapters.length - 1);
-    final count = chapters[index].paragraphs.length;
+    final count = chapters[index].paragraphCount;
     final fraction = count == 0 ? 0.0 : position.paragraphIndex / count;
     return ((index + fraction.clamp(0, 1)) / chapters.length).clamp(0, 1);
   }

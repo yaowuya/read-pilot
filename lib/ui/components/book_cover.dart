@@ -157,7 +157,6 @@ class _GeneratedCover extends StatelessWidget {
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontFamily: 'NotoSansSC',
                     fontSize: width * .16,
                     height: 1.45,
                     fontWeight: FontWeight.w600,
