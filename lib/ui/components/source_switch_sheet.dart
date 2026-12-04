@@ -1098,6 +1098,64 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                     () => draft = draft.copyWith(sortByWordCount: value),
                   ),
                 ),
+                const SizedBox(height: 12),
+                Text('换过去时保留', style: Theme.of(context).textTheme.titleMedium),
+                SwitchListTile(
+                  key: const Key('source-options-migrate-progress'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.migrateReadingProgress,
+                  title: const Text('阅读进度'),
+                  subtitle: const Text('关闭后从新目录第一章开始'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(migrateReadingProgress: value),
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('source-options-migrate-author'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.migrateAuthor,
+                  title: const Text('作者'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(migrateAuthor: value),
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('source-options-migrate-cover'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.migrateCover,
+                  title: const Text('封面'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(migrateCover: value),
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('source-options-migrate-category'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.migrateCategory,
+                  title: const Text('分类'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(migrateCategory: value),
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('source-options-migrate-remark'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.migrateRemark,
+                  title: const Text('简介'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(migrateRemark: value),
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('source-options-delete-cache'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.deleteCachedChapters,
+                  title: const Text('删除已缓存章节'),
+                  subtitle: const Text('只清正文，目录仍换成新源'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(deleteCachedChapters: value),
+                  ),
+                ),
                 const SizedBox(height: 8),
                 Align(
                   alignment: Alignment.centerRight,

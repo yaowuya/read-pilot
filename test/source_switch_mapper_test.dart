@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:read_pilot/domain/book.dart';
+import 'package:read_pilot/domain/change_source_settings.dart';
 import 'package:read_pilot/domain/source_switch.dart';
 
 Book _book({
@@ -428,5 +429,54 @@ void main() {
     expect(plan.book.chapters, hasLength(1));
     expect(plan.bookmarks, isEmpty);
     expect(() => plan.bookmarks.add(bookmarks.single), throwsUnsupportedError);
+  });
+
+  test('migration keeps the old fields and can drop cached chapter text', () {
+    final current = _book(
+      id: 'shelf-book',
+      sourceId: 'https://old.example',
+      sourceLabel: '旧源',
+      coverUrl: 'https://old.example/cover',
+      chapters: [_chapter('old', '第一章', ['旧正文'])],
+    ).copyWith(author: '旧作者', description: '旧简介', category: '旧类');
+    final replacement = _book(
+      id: 'replacement',
+      sourceId: 'https://new.example',
+      sourceLabel: '新源',
+      coverUrl: 'https://new.example/cover',
+      chapters: [_chapter('new', '第一章', ['新正文'])],
+    ).copyWith(author: '新作者', description: '新简介', category: '新类');
+    final planned = const SourceSwitchMapper().plan(
+      current: current,
+      replacement: replacement,
+      bookmarks: const [],
+    );
+
+    final kept = const SourceSwitchMapper().applyMigration(
+      planned,
+      previous: current,
+      settings: const ChangeSourceSettings(),
+    );
+    expect(kept.book.author, '旧作者');
+    expect(kept.book.description, '旧简介');
+    expect(kept.book.category, '旧类');
+    expect(kept.book.coverUrl, 'https://old.example/cover');
+    expect(kept.book.chapters.single.paragraphs, ['新正文']);
+
+    final cleared = const SourceSwitchMapper().applyMigration(
+      planned,
+      previous: current,
+      settings: const ChangeSourceSettings(
+        migrateAuthor: false,
+        migrateCover: false,
+        migrateReadingProgress: false,
+        deleteCachedChapters: true,
+      ),
+    );
+    expect(cleared.book.author, '新作者');
+    expect(cleared.book.coverUrl, 'https://new.example/cover');
+    expect(cleared.book.position.chapterIndex, 0);
+    expect(cleared.book.chapters.single.paragraphs, isEmpty);
+    expect(cleared.book.chapters.single.paragraphCount, 1);
   });
 }

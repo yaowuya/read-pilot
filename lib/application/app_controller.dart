@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../data/app_repository.dart';
 import '../data/sample_catalog.dart';
+import '../domain/batch_source_change.dart';
 import '../domain/book.dart';
 import '../domain/book_source.dart';
 import '../domain/change_source_settings.dart';
@@ -1575,10 +1576,15 @@ class AppController extends ChangeNotifier {
     final latestBookmarks = _bookmarks
         .where((bookmark) => bookmark.bookId == current.id)
         .toList();
-    final plan = const SourceSwitchMapper().plan(
+    final mapped = const SourceSwitchMapper().plan(
       current: latest,
       replacement: replacement,
       bookmarks: latestBookmarks,
+    );
+    final plan = const SourceSwitchMapper().applyMigration(
+      mapped,
+      previous: latest,
+      settings: _changeSourceSettings,
     );
     // Only the prefetched destination is validated; do not chase a moving reader.
     if (plan.book.position.chapterIndex != targetIndex) {
@@ -1614,6 +1620,100 @@ class AppController extends ChangeNotifier {
     ];
     _notify();
     return plan.book;
+  }
+
+  /// 为多本书在选定书源里找同名结果。本地书跳过，当前书源不重复搜索。
+  ///
+  /// 查找是一本接一本的：批量换源要加载目录，并发会把同一批书源打满。
+  Future<List<BatchSourceChangeItem>> previewBatchSourceChange(
+    Iterable<String> bookIds,
+    Iterable<String> sourceIds, {
+    void Function(int done, int total, String title)? onProgress,
+  }) async {
+    await ensureLibraryRest();
+    final selected = [
+      for (final id in bookIds)
+        if (book(id) case final Book item) item,
+    ];
+    final allowed = sourceIds.toSet();
+    final sources = [
+      for (final source in _sources)
+        if (source.enabled && allowed.contains(source.id)) source,
+    ];
+    final items = <BatchSourceChangeItem>[];
+    for (var index = 0; index < selected.length; index++) {
+      final current = book(selected[index].id) ?? selected[index];
+      onProgress?.call(index + 1, selected.length, current.title);
+      if (!current.isRemote) {
+        items.add(
+          BatchSourceChangeItem(
+            book: current,
+            status: BatchSourceChangeStatus.skipped,
+          ),
+        );
+        continue;
+      }
+      Book? best;
+      for (final source in sources) {
+        if (source.id == current.sourceId) continue;
+        try {
+          final hits = await engine.search(source, current.title);
+          final pick = pickBatchSourceCandidate(
+            book: current,
+            hits: hits,
+            checkAuthor: _changeSourceSettings.checkAuthor,
+          );
+          if (pick == null) continue;
+          final loaded = await engine.loadBook(source, pick);
+          if (loaded.chapters.isEmpty) continue;
+          if (best == null || loaded.chapters.length > best.chapters.length) {
+            best = loaded;
+          }
+        } catch (_) {
+          // 单个书源失败不影响其余书源。
+        }
+      }
+      items.add(
+        best == null
+            ? BatchSourceChangeItem(
+                book: current,
+                status: BatchSourceChangeStatus.notFound,
+              )
+            : BatchSourceChangeItem(
+                book: current,
+                status: BatchSourceChangeStatus.matched,
+                candidate: best,
+              ),
+      );
+    }
+    return items;
+  }
+
+  /// 把预览里能迁移的书逐本换源。失败的书留下，不回滚已经换成功的。
+  Future<BatchSourceChangeResult> applyBatchSourceChange(
+    Iterable<BatchSourceChangeItem> items,
+  ) async {
+    var changed = 0;
+    var failed = 0;
+    var skipped = 0;
+    for (final item in items) {
+      final candidate = item.candidate;
+      if (item.status != BatchSourceChangeStatus.matched || candidate == null) {
+        skipped++;
+        continue;
+      }
+      try {
+        await switchBookSource(item.book.id, candidate);
+        changed++;
+      } catch (_) {
+        failed++;
+      }
+    }
+    return BatchSourceChangeResult(
+      changed: changed,
+      failed: failed,
+      skipped: skipped,
+    );
   }
 
   /// Refreshes and validates a cover before publishing its new URL.

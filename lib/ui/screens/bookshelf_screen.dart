@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart' show mergeSort;
 import 'package:flutter/material.dart';
 
 import '../../application/app_controller.dart';
+import '../../domain/batch_source_change.dart';
 import '../../domain/book.dart';
 import '../../domain/shelf_group.dart';
+import '../components/batch_source_change_sheet.dart';
 import '../components/common.dart';
 import '../components/shelf_cover.dart';
 import '../components/shelf_group_sheets.dart';
@@ -315,6 +317,21 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     } catch (error) {
       if (mounted) showOperationError(context, errorMessage(error));
     }
+  }
+
+  Future<void> _changeSources(Set<String> ids) async {
+    final result = await showModalBottomSheet<BatchSourceChangeResult>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => BatchSourceChangeSheet(controller: _app, bookIds: ids),
+    );
+    if (!mounted || result == null) return;
+    showMessage(
+      context,
+      '已换 ${result.changed} 本，失败 ${result.failed} 本，跳过 ${result.skipped} 本',
+    );
+    if (_selecting && result.changed > 0) _back();
   }
 
   Future<void> _remove(Set<String> ids) async {
@@ -749,6 +766,13 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 : () => _remove(Set.of(_selected)),
             icon: const Icon(DesignIcons.trash, size: 16),
             label: const Text('移出书架'),
+          ),
+          TextButton(
+            key: const Key('shelf-batch-change-source'),
+            onPressed: _selected.isEmpty
+                ? null
+                : () => _changeSources(Set.of(_selected)),
+            child: const Text('换源'),
           ),
           SizedBox(width: tight ? 11 : 16),
           Expanded(

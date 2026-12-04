@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'book.dart';
+import 'change_source_settings.dart';
 
 /// Immutable book and bookmark values ready for one atomic source switch.
 final class SourceSwitchPlan {
@@ -148,6 +149,42 @@ final class SourceSwitchMapper {
     return SourceSwitchPlan(
       book: current.rebindSource(replacement, position: newPosition),
       bookmarks: mappedBookmarks,
+    );
+  }
+
+  /// 按 Legado 换源开关，决定新书保留旧书的哪些字段。
+  ///
+  /// 分组跟随书籍 id，不在这里改。阅读排版是全书架共用的，没有按书迁移。
+  SourceSwitchPlan applyMigration(
+    SourceSwitchPlan planned, {
+    required Book previous,
+    required ChangeSourceSettings settings,
+  }) {
+    final chapters = settings.deleteCachedChapters
+        ? [
+            for (final chapter in planned.book.chapters)
+              Chapter(
+                id: chapter.id,
+                title: chapter.title,
+                url: chapter.url,
+                paragraphCount: chapter.paragraphCount,
+              ),
+          ]
+        : null;
+    return SourceSwitchPlan(
+      book: planned.book.copyWith(
+        author: settings.migrateAuthor ? previous.author : null,
+        description: settings.migrateRemark ? previous.description : null,
+        category: settings.migrateCategory ? previous.category : null,
+        coverUrl: settings.migrateCover
+            ? (previous.coverUrl ?? planned.book.coverUrl)
+            : null,
+        chapters: chapters,
+        position: settings.migrateReadingProgress
+            ? null
+            : const ReadingPosition(),
+      ),
+      bookmarks: planned.bookmarks,
     );
   }
 
