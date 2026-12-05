@@ -2,10 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:read_pilot/application/app_controller.dart';
+import 'package:read_pilot/data/app_repository.dart';
 import 'package:read_pilot/domain/book.dart';
 import 'package:read_pilot/domain/reader_mark.dart';
+import 'package:read_pilot/services/source_engine.dart';
 import 'package:read_pilot/ui/components/reader_toc_sheet.dart';
 import 'package:read_pilot/ui/design_icons.dart';
+import 'package:sembast/sembast_memory.dart';
 
 Book _book() => Book(
   id: 'toc-fixture',
@@ -283,6 +287,125 @@ void main() {
     expect(selected?.chapterIndex, 2);
     expect(selected?.paragraphIndex, 0);
   });
+
+  testWidgets('search finds a paid chapter by its mark', (tester) async {
+    await _open(
+      tester,
+      currentChapterIndex: 0,
+      book: _book().copyWith(
+        chapters: [
+          Chapter(id: '0', title: '序章'),
+          Chapter(id: '1', title: '正文', vip: true),
+        ],
+      ),
+    );
+
+    await tester.enterText(find.byKey(const Key('toc-search-field')), '付费');
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('toc-chapter-1')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('toc-chapter-0')), findsNothing);
+  });
+
+  testWidgets(
+    'cleaned catalog titles keep marks, original search and indices',
+    (tester) async {
+      final database = (await tester.runAsync(
+        () => databaseFactoryMemory.openDatabase('toc-title-rules'),
+      ))!;
+      final controller = AppController(AppRepository(database), SourceEngine());
+      addTearDown(() async {
+        controller.dispose();
+        await database.close();
+      });
+      final book = _book().copyWith(
+        chapters: [
+          Chapter(id: 'first', title: '序章'),
+          Chapter(
+            id: 'second',
+            title: '付费预告',
+            vip: true,
+            volume: true,
+            updatedAt: '近期更新',
+          ),
+        ],
+      );
+      await tester.runAsync(() async {
+        await controller.initialize();
+        await controller.saveGlobalTextRule(
+          needle: '付费',
+          replacement: '阅读',
+          scope: book.title,
+          scopeTitle: true,
+          scopeContent: false,
+        );
+      });
+
+      ReadingPosition? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  selected = await openBookDirectory(
+                    context,
+                    controller: controller,
+                    book: book,
+                    confirmStart: true,
+                  );
+                },
+                child: const Text('打开目录'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开目录'));
+      await tester.pumpAndSettle();
+      final row = find.byKey(const Key('toc-chapter-1'));
+      expect(find.text('阅读预告 · 卷 · 付费 · 近期更新'), findsOneWidget);
+
+      Future<void> search(String query) async {
+        await tester.enterText(
+          find.byKey(const Key('toc-search-field')),
+          query,
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await search('阅读预告');
+      expect(row.hitTestable(), findsOneWidget);
+      await tester.runAsync(
+        () => controller.saveGlobalTextRule(
+          id: controller.globalTextRules.single.id,
+          needle: '付费',
+          replacement: '章节',
+          scope: book.title,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('没有找到这个章节'), findsOneWidget);
+
+      await search('付费预告');
+      expect(find.text('章节预告 · 卷 · 付费 · 近期更新'), findsOneWidget);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('从「章节预告」开始阅读'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('toc-start-reading')));
+      await tester.pumpAndSettle();
+
+      expect(selected?.chapterIndex, 1);
+      expect(selected?.paragraphIndex, 0);
+      expect(book.chapters[1].title, '付费预告');
+      expect(book.chapters[1].id, 'second');
+      expect(controller.book(book.id), isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('opens near the current chapter and searches all titles', (
     tester,

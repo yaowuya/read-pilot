@@ -5,9 +5,188 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:read_pilot/services/source_runtime/request_plan.dart';
+import 'package:read_pilot/services/source_runtime/source_debug_trace.dart';
 import 'package:read_pilot/services/source_runtime/source_transport.dart';
 
 void main() {
+  test(
+    'a retained debugger zone releases the trace when the action ends',
+    () async {
+      final trace = SourceDebugTrace();
+      final zone = await trace.run(() async {
+        expect(SourceDebugTrace.current, same(trace));
+        return Zone.current;
+      });
+      expect(zone.run(() => SourceDebugTrace.current), isNull);
+    },
+  );
+
+  test('captures only requests within the active debug action', () async {
+    final transport = SourceTransport(
+      client: MockClient((_) async => http.Response('ok', 200)),
+    );
+    addTearDown(transport.close);
+    final policy = SourceNetworkPolicy(
+      allowedOrigins: {'https://books.example'},
+    );
+    Future<void> fetch(String path) async {
+      await transport.execute(
+        RequestPlan(
+          uri: Uri.parse('https://books.example/$path'),
+          method: 'GET',
+          headers: const {},
+        ),
+        policy: policy,
+      );
+    }
+
+    final first = SourceDebugTrace();
+    final second = SourceDebugTrace();
+    final resumeFirst = Completer<void>();
+    final resumeLate = Completer<void>();
+    late final Future<void> lateRequest;
+    final active = first.run(() async {
+      await resumeFirst.future;
+      lateRequest = resumeLate.future.then((_) => fetch('after-action'));
+      await fetch('first');
+    });
+    await second.run(() => fetch('second'));
+    await fetch('background');
+    resumeFirst.complete();
+    await active;
+    resumeLate.complete();
+    await lateRequest;
+
+    expect(first.requests.map((request) => request.target), [
+      'https://books.example/first',
+    ]);
+    expect(second.requests.map((request) => request.target), [
+      'https://books.example/second',
+    ]);
+  });
+
+  test(
+    'caps recorded requests and previews while returning complete text',
+    () async {
+      final body = '${'文' * (SourceDebugTrace.maxPreviewLength - 1)}😀tail';
+      final bytes = utf8.encode(body);
+      var sent = 0;
+      final transport = SourceTransport(
+        client: MockClient((_) async {
+          sent++;
+          return http.Response.bytes(
+            bytes,
+            200,
+            headers: {'content-type': 'text/plain'},
+          );
+        }),
+      );
+      addTearDown(transport.close);
+      final policy = SourceNetworkPolicy(
+        allowedOrigins: {'https://books.example'},
+      );
+      final trace = SourceDebugTrace();
+      final plan = RequestPlan(
+        uri: Uri.parse(
+          'https://books.example/${'x' * 512}?key=private#private',
+        ),
+        method: 'GET',
+        headers: const {},
+      );
+      await trace.run(() async {
+        for (var i = 0; i < SourceDebugTrace.maxRequests + 2; i++) {
+          final response = await transport.execute(plan, policy: policy);
+          expect(response.text, body);
+        }
+      });
+
+      expect(sent, SourceDebugTrace.maxRequests + 2);
+      expect(trace.requests, hasLength(SourceDebugTrace.maxRequests));
+      expect(trace.omittedRequests, 2);
+      final request = trace.requests.first;
+      expect(request.target, hasLength(SourceDebugTrace.maxTargetLength));
+      expect(request.target, endsWith('…'));
+      expect(request.responseBodyBytes, bytes.length);
+      expect(request.preview, '文' * (SourceDebugTrace.maxPreviewLength - 1));
+      expect(request.previewTruncated, isTrue);
+    },
+  );
+
+  test(
+    'keeps redirect and error status without consuming their bodies',
+    () async {
+      final cancelledPaths = <String>[];
+      final transport = SourceTransport(
+        client: MockClient.streaming((request, _) async {
+          final path = request.url.path;
+          final redirect = path == '/search';
+          return http.StreamedResponse(
+            Stream<List<int>>.multi((controller) {
+              controller.onCancel = () => cancelledPaths.add(path);
+            }),
+            redirect ? 302 : 401,
+            contentLength: redirect ? 147 : null,
+            headers: {
+              'content-type': 'text/html; charset=utf-8',
+              if (redirect) 'location': '/login?token=private#fragment',
+            },
+          );
+        }),
+      );
+      addTearDown(transport.close);
+      final trace = SourceDebugTrace();
+      await expectLater(
+        trace.run(
+          () => transport.execute(
+            RequestPlan(
+              uri: Uri.parse(
+                'https://books.example/search?key=private#fragment',
+              ),
+              method: 'POST',
+              headers: const {'content-type': 'application/json'},
+              body: utf8.encode('{}'),
+            ),
+            policy: SourceNetworkPolicy(
+              allowedOrigins: {'https://books.example'},
+            ),
+          ),
+        ),
+        throwsA(
+          isA<SourceTransportException>().having(
+            (error) => error.statusCode,
+            'status',
+            401,
+          ),
+        ),
+      );
+
+      expect(cancelledPaths, ['/search', '/login']);
+      expect(trace.requests.map((request) => request.method), ['POST', 'GET']);
+      expect(trace.requests.map((request) => request.target), [
+        'https://books.example/search',
+        'https://books.example/login',
+      ]);
+      expect(trace.requests.map((request) => request.requestBodyBytes), [2, 0]);
+      expect(trace.requests.map((request) => request.statusCode), [302, 401]);
+      expect(trace.requests.map((request) => request.responseContentType), [
+        'text/html',
+        'text/html',
+      ]);
+      expect(trace.requests.map((request) => request.declaredResponseBytes), [
+        147,
+        null,
+      ]);
+      expect(
+        trace.requests.map((request) => request.responseBodyBytes),
+        everyElement(isNull),
+      );
+      expect(
+        trace.requests.map((request) => request.preview),
+        everyElement(isNull),
+      );
+    },
+  );
+
   test(
     'executes a request plan and returns a typed response envelope',
     () async {
@@ -57,18 +236,23 @@ void main() {
     );
     addTearDown(transport.close);
 
-    final response = await transport.execute(
-      RequestPlan(
-        uri: Uri.parse('https://books.example/cover.png'),
-        method: 'GET',
-        headers: const {},
+    final trace = SourceDebugTrace();
+    final response = await trace.run(
+      () => transport.execute(
+        RequestPlan(
+          uri: Uri.parse('https://books.example/cover.png'),
+          method: 'GET',
+          headers: const {},
+        ),
+        policy: SourceNetworkPolicy(allowedOrigins: {'https://books.example'}),
+        decodeText: false,
       ),
-      policy: SourceNetworkPolicy(allowedOrigins: {'https://books.example'}),
-      decodeText: false,
     );
 
     expect(response.bytes, const [0x89, 0x50, 0x4e, 0x47, 0xff]);
     expect(response.text, isEmpty);
+    expect(trace.requests.single.responseBodyBytes, 5);
+    expect(trace.requests.single.preview, isNull);
   });
 
   test(
@@ -250,6 +434,30 @@ void main() {
     );
   });
 
+  test('decodes a Shift-JIS response from its charset', () async {
+    final transport = SourceTransport(
+      client: MockClient(
+        (_) async => http.Response.bytes(
+          const [0x82, 0xA0],
+          200,
+          headers: {'content-type': 'text/plain; charset=shift_jis'},
+        ),
+      ),
+    );
+    addTearDown(transport.close);
+
+    final response = await transport.execute(
+      RequestPlan(
+        uri: Uri.parse('https://books.example/sjis'),
+        method: 'GET',
+        headers: const {},
+      ),
+      policy: SourceNetworkPolicy(allowedOrigins: {'https://books.example'}),
+    );
+
+    expect(response.text, 'あ');
+  });
+
   test('decodes a whole-buffer GBK response from its charset', () async {
     final transport = SourceTransport(
       client: MockClient(
@@ -364,6 +572,140 @@ void main() {
         ),
       ),
     );
+  });
+
+  for (final expires in [false, true]) {
+    test(
+      expires
+          ? 'the transport deadline covers a stalled response body'
+          : 'the transport cancels a stalled response body',
+      () async {
+        final abort = Completer<void>();
+        final reading = Completer<void>();
+        final stopped = Completer<void>();
+        final body = StreamController<List<int>>(
+          onListen: reading.complete,
+          onCancel: stopped.complete,
+        );
+        addTearDown(body.close);
+        final transport = SourceTransport(
+          client: MockClient.streaming((_, _) async {
+            return http.StreamedResponse(body.stream, 200);
+          }),
+          timeout: expires
+              ? const Duration(milliseconds: 100)
+              : const Duration(seconds: 15),
+        );
+        addTearDown(transport.close);
+
+        final result = expectLater(
+          transport
+              .execute(
+                RequestPlan(
+                  uri: Uri.parse('https://books.example/stream'),
+                  method: 'GET',
+                  headers: const {},
+                ),
+                policy: SourceNetworkPolicy(
+                  allowedOrigins: {'https://books.example'},
+                ),
+                abortTrigger: abort.future,
+              )
+              .timeout(const Duration(seconds: 1)),
+          throwsA(
+            isA<SourceTransportException>().having(
+              (error) => error.kind,
+              'kind',
+              expires
+                  ? SourceTransportErrorKind.timeout
+                  : SourceTransportErrorKind.cancelled,
+            ),
+          ),
+        );
+        await reading.future.timeout(const Duration(seconds: 1));
+        if (!expires) abort.complete();
+        await result;
+        await stopped.future.timeout(const Duration(seconds: 1));
+      },
+    );
+  }
+
+  test('does not accept a body completed in the same turn as cancel', () async {
+    final abort = Completer<void>();
+    final reading = Completer<void>();
+    final body = StreamController<List<int>>(onListen: reading.complete);
+    final transport = SourceTransport(
+      client: MockClient.streaming((_, _) async {
+        return http.StreamedResponse(body.stream, 200);
+      }),
+    );
+    addTearDown(transport.close);
+    final result = expectLater(
+      transport.execute(
+        RequestPlan(
+          uri: Uri.parse('https://books.example/completed-with-cancel'),
+          method: 'GET',
+          headers: const {},
+        ),
+        policy: SourceNetworkPolicy(allowedOrigins: {'https://books.example'}),
+        abortTrigger: abort.future,
+      ),
+      throwsA(
+        isA<SourceTransportException>().having(
+          (error) => error.kind,
+          'kind',
+          SourceTransportErrorKind.cancelled,
+        ),
+      ),
+    );
+    await reading.future;
+    abort.complete();
+    final closed = body.close();
+    await result;
+    await closed;
+  });
+
+  test('discards a response that arrives after cancellation', () async {
+    final abort = Completer<void>();
+    final sending = Completer<void>();
+    final headers = Completer<http.StreamedResponse>();
+    final discarded = Completer<void>();
+    final body = StreamController<List<int>>(onCancel: discarded.complete);
+    addTearDown(() {
+      if (!headers.isCompleted) headers.completeError(StateError('test ended'));
+      // On failure, an unread single-subscription stream may never finish close.
+      body.close().ignore();
+    });
+    final transport = SourceTransport(
+      client: MockClient.streaming((_, _) {
+        sending.complete();
+        return headers.future;
+      }),
+    );
+    addTearDown(transport.close);
+    final result = expectLater(
+      transport.execute(
+        RequestPlan(
+          uri: Uri.parse('https://books.example/late'),
+          method: 'GET',
+          headers: const {},
+        ),
+        policy: SourceNetworkPolicy(allowedOrigins: {'https://books.example'}),
+        abortTrigger: abort.future,
+      ),
+      throwsA(
+        isA<SourceTransportException>().having(
+          (error) => error.kind,
+          'kind',
+          SourceTransportErrorKind.cancelled,
+        ),
+      ),
+    );
+    await sending.future;
+    abort.complete();
+    await result;
+    headers.complete(http.StreamedResponse(body.stream, 200));
+    await discarded.future.timeout(const Duration(seconds: 1));
   });
 
   test('enforces its timeout when the HTTP client ignores abort', () async {

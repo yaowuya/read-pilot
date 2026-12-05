@@ -183,6 +183,49 @@ void main() {
     }
   });
 
+  test('runs a pure search URL expression only on Android', () {
+    final pure = SourceDefinition.fromJson(
+      _source()..['searchUrl'] = '/search?q={{key.trim()}}',
+    );
+    expect(
+      pure.capabilitiesFor(SourceRuntimeProfile.androidCore).runtimeImplemented,
+      isTrue,
+    );
+    expect(
+      pure.capabilitiesFor(SourceRuntimeProfile.webCore).runtimeImplemented,
+      isFalse,
+    );
+
+    final host = SourceDefinition.fromJson(
+      _source()..['searchUrl'] = '/search?q={{java.get("k")}}',
+    );
+    expect(
+      host.capabilitiesFor(SourceRuntimeProfile.androidCore).runtimeImplemented,
+      isFalse,
+    );
+  });
+
+  test('accepts up to eight search URLs in an array', () {
+    final definition = SourceDefinition.fromJson(
+      _source()..['searchUrl'] = ['/a?q={{key}}', '/b?q={{key}}'],
+    );
+
+    expect(definition.searchUrl, '/a?q={{key}}\n/b?q={{key}}');
+    expect(definition.toJson()['searchUrl'], ['/a?q={{key}}', '/b?q={{key}}']);
+    expect(
+      SourceDefinition.fromJson(
+        _source()..['searchUrl'] = '["/c","/d"]',
+      ).searchUrl,
+      '/c\n/d',
+    );
+    expect(
+      () => SourceDefinition.fromJson(
+        _source()..['searchUrl'] = List.filled(9, '/a'),
+      ),
+      throwsFormatException,
+    );
+  });
+
   test('reports script-wrapped search URLs as JavaScript requirements', () {
     final definition = SourceDefinition.fromJson(
       _source()
@@ -430,11 +473,204 @@ void main() {
     },
   );
 
-  test('keeps unrestricted JavaScript blocked on the Android profile', () {
-    final definition = SourceDefinition.fromJson(
-      _source()..['jsLib'] = 'function unrestricted() { return 1; }',
+  test(
+    'host APIs in field post-processing are not reported as implemented',
+    () {
+      final definition = SourceDefinition.fromJson(
+        _source()
+          ..['ruleContent'] = {
+            'content': '@CSS:article@text@js:java.getText()',
+          },
+      );
+
+      expect(
+        definition
+            .capabilitiesFor(SourceRuntimeProfile.androidCore)
+            .runtimeImplemented,
+        isFalse,
+      );
+    },
+  );
+
+  test('a pure @js search URL is sandboxed and a host bridge is not', () {
+    final pure = SourceDefinition.fromJson(
+      _source()..['searchUrl'] = '@js:baseUrl + "/search"',
+    );
+    expect(
+      pure.capabilitiesFor(SourceRuntimeProfile.androidCore).runtimeImplemented,
+      isTrue,
     );
 
+    final bridged = SourceDefinition.fromJson(
+      _source()..['searchUrl'] = '@js:java.get("cookie")',
+    );
+    expect(
+      SourceDefinition.requestScriptOf(bridged.toJson()['searchUrl'] as String),
+      contains('java'),
+    );
+    expect(
+      bridged
+          .capabilitiesFor(SourceRuntimeProfile.androidCore)
+          .runtimeImplemented,
+      isFalse,
+    );
+  });
+
+  test('runs @js field tails on search, detail and toc for Android only', () {
+    final definition = SourceDefinition.fromJson(
+      _source(
+        ruleSearch: {
+          'bookList': '@CSS:.book',
+          'name': '@CSS:a@text@js:result.trim()',
+          'bookUrl': '@CSS:a@href',
+        },
+      ),
+    );
+
+    expect(
+      definition
+          .capabilitiesFor(SourceRuntimeProfile.androidCore)
+          .runtimeImplemented,
+      isTrue,
+    );
+    expect(
+      definition
+          .capabilitiesFor(SourceRuntimeProfile.webCore)
+          .runtimeImplemented,
+      isFalse,
+    );
+
+    final listScript = SourceDefinition.fromJson(
+      _source(
+        ruleSearch: {
+          'bookList': '@CSS:.book@js:result',
+          'name': '@CSS:a@text',
+          'bookUrl': '@CSS:a@href',
+        },
+      ),
+    );
+    expect(
+      listScript
+          .capabilitiesFor(SourceRuntimeProfile.androidCore)
+          .runtimeImplemented,
+      isTrue,
+    );
+
+    final webList = SourceDefinition.fromJson(
+      _source(
+        ruleSearch: {
+          'bookList': '@CSS:.book@webjs:result',
+          'name': '@CSS:a@text',
+          'bookUrl': '@CSS:a@href',
+        },
+      ),
+    );
+    expect(
+      webList
+          .capabilitiesFor(SourceRuntimeProfile.androidCore)
+          .runtimeImplemented,
+      isFalse,
+    );
+  });
+
+  test('evaluates an @js header only on the Android sandbox profile', () {
+    final definition = SourceDefinition.fromJson(
+      _source()..['header'] = '@js:({"X-Reader":"enabled"})',
+    );
+
+    expect(definition.headerScript, contains('X-Reader'));
+    expect(
+      definition
+          .capabilitiesFor(SourceRuntimeProfile.androidCore)
+          .runtimeImplemented,
+      isTrue,
+    );
+    expect(
+      definition
+          .capabilitiesFor(SourceRuntimeProfile.webCore)
+          .runtimeImplemented,
+      isFalse,
+    );
+
+    final webHeader = SourceDefinition.fromJson(
+      _source()..['header'] = '@webjs:document.cookie',
+    );
+    expect(webHeader.headerScript, isNull);
+    expect(
+      webHeader
+          .capabilitiesFor(SourceRuntimeProfile.androidCore)
+          .runtimeImplemented,
+      isFalse,
+    );
+  });
+
+  test('evaluates a whole <js> header only on the Android sandbox profile', () {
+    final definition = SourceDefinition.fromJson(
+      _source()..['header'] = '<js>({"X-Reader":"enabled"})</js>',
+    );
+
+    expect(definition.headerScript, contains('X-Reader'));
+    expect(definition.staticHeaders, isEmpty);
+    expect(
+      definition
+          .capabilitiesFor(SourceRuntimeProfile.androidCore)
+          .runtimeImplemented,
+      isTrue,
+    );
+    expect(
+      definition
+          .capabilitiesFor(SourceRuntimeProfile.nativeCore)
+          .runtimeImplemented,
+      isFalse,
+    );
+  });
+
+  test('a host-bridge header script is not treated as sandboxed', () {
+    final definition = SourceDefinition.fromJson(
+      _source()..['header'] = '<js>java.get("cookie")</js>',
+    );
+
+    expect(definition.headerScript, isNull);
+    expect(
+      definition
+          .capabilitiesFor(SourceRuntimeProfile.androidCore)
+          .runtimeImplemented,
+      isFalse,
+    );
+  });
+
+  test('runs a pure jsLib only on the Android sandbox profile', () {
+    final definition = SourceDefinition.fromJson(
+      _source()..['jsLib'] = 'function helper(value) { return value.trim(); }',
+    );
+
+    expect(definition.sandboxedJsLib, contains('function helper'));
+    expect(
+      definition
+          .capabilitiesFor(SourceRuntimeProfile.androidCore)
+          .runtimeImplemented,
+      isTrue,
+    );
+    expect(
+      definition
+          .capabilitiesFor(SourceRuntimeProfile.nativeCore)
+          .runtimeImplemented,
+      isFalse,
+    );
+    expect(
+      definition
+          .capabilitiesFor(SourceRuntimeProfile.webCore)
+          .runtimeImplemented,
+      isFalse,
+    );
+  });
+
+  test('keeps a host-bridge jsLib blocked on the Android profile', () {
+    final definition = SourceDefinition.fromJson(
+      _source()..['jsLib'] = 'java.get("private")',
+    );
+
+    expect(definition.sandboxedJsLib, isEmpty);
     expect(
       definition
           .capabilitiesFor(SourceRuntimeProfile.androidCore)

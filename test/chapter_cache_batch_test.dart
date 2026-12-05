@@ -33,6 +33,7 @@ class _BatchEngine extends SourceEngine {
     BookSource source,
     Chapter chapter, {
     Future<void>? abortTrigger,
+    String? nextChapterUrl,
   }) {
     requests.add(chapter.id);
     if (failures.contains(chapter.id)) {

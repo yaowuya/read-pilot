@@ -65,6 +65,12 @@ abstract final class SourceHealthTag {
   /// written by older versions, including Legado's own.
   static bool isInvalid(String group) =>
       all.contains(group) || group.contains('失效') || group == timeout;
+
+  /// User groups only. Health verdicts such as `搜索失效` are not genres.
+  static Set<String> contentGroups(Iterable<String> groups) => {
+    for (final group in groups)
+      if (!isInvalid(group)) group,
+  };
 }
 
 final class SourceHealthResult {
@@ -95,6 +101,7 @@ final class SourceHealthReport {
     required Iterable<SourceHealthResult> results,
     this.duration = Duration.zero,
     this.timedOutAt,
+    this.retries = 0,
   }) : results = List.unmodifiable(results);
 
   final String sourceId;
@@ -112,6 +119,9 @@ final class SourceHealthReport {
   /// Legado stores `timeout + elapsed` in that case so a dead source sorts
   /// behind every live one rather than looking merely slow.
   final Duration? timedOutAt;
+
+  /// Transient request retries started during this check.
+  final int retries;
 
   bool get hasFailures => results.any((result) => result.isFailure);
 

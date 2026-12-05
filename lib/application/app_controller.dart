@@ -16,7 +16,9 @@ import '../domain/reader_mark.dart';
 import '../domain/reading_activity.dart';
 import '../domain/shelf_group.dart';
 import '../domain/source_check_settings.dart';
+import '../domain/source_list_sort.dart';
 import '../domain/source_health.dart';
+import '../domain/source_health_history.dart';
 import '../domain/source_import.dart';
 import '../domain/source_switch.dart';
 import '../domain/source_switch_candidate.dart';
@@ -44,14 +46,20 @@ class AppController extends ChangeNotifier {
     this.engine, {
     SourceImportService? sourceImportService,
     SourceSearchScheduler? sourceSearchScheduler,
+    DateTime Function()? sourceCheckClock,
   }) : sourceImportService = sourceImportService ?? SourceImportService(),
        _sourceSearchScheduler =
-           sourceSearchScheduler ?? const SourceSearchScheduler();
+           sourceSearchScheduler ?? const SourceSearchScheduler(),
+       _sourceCheckClock = sourceCheckClock ?? DateTime.now;
 
   final AppRepository repository;
   final SourceEngine engine;
   final SourceImportService sourceImportService;
   final SourceSearchScheduler _sourceSearchScheduler;
+  final DateTime Function() _sourceCheckClock;
+
+  static const maxScheduledSourceChecks = 16;
+  static const _healthScheduler = SourceSearchScheduler(maxConcurrent: 4);
   // Catalog + first-chapter reads decorate an already-visible row, so several
   // can run together. They no longer block the search or the list, so the only
   // thing this bound protects is the phone's radio and memory: a busy search of
@@ -65,10 +73,20 @@ class AppController extends ChangeNotifier {
   List<ReaderStylePreset> _readerStylePresets = [];
   List<ReadingActivity> _readingActivities = [];
   Map<String, List<BookTextRule>> _textRules = {};
+  List<GlobalTextRule> _globalTextRules = const [];
+  int _globalTextRulesRevision = 0;
   final _textRulesRevisions = <String, int>{};
   ReaderSettings _settings = const ReaderSettings();
   ChangeSourceSettings _changeSourceSettings = const ChangeSourceSettings();
+  SourceListSort _sourceListSort = SourceListSort.manual;
+  bool _sourceListGroupByDomain = false;
   SourceCheckSettings _sourceCheckSettings = const SourceCheckSettings();
+  List<SourceHealthHistoryEntry> _sourceHealthHistory = const [];
+  final _activeSourceChecks = <String, Completer<void>>{};
+  SourceHealthBatchProgress? _sourceHealthBatch;
+  Completer<void>? _sourceHealthBatchAbort;
+  SourceCheckSchedule? _sourceCheckSchedule;
+  Timer? _sourceCheckTimer;
   // A shelf ID/TOC may be reused after deletion or a round-trip source switch.
   // Its old in-flight loads must neither be joined nor committed to the new book.
   final _chapterBindings = <String, Object>{};
@@ -210,18 +228,51 @@ class AppController extends ChangeNotifier {
   List<BookTextRule> textRules(String bookId) =>
       List<BookTextRule>.unmodifiable(_textRules[bookId] ?? const []);
 
-  /// 编辑规则仍可查看已保存的全部规则，阅读排版只使用本机启用的规则。
-  List<BookTextRule> effectiveTextRules(String bookId) =>
-      _settings.cleanText ? textRules(bookId) : const [];
+  List<GlobalTextRule> get globalTextRules => _globalTextRules;
+
+  /// The global list runs first, then book-specific rules. Neither layer
+  /// modifies the original chapters or the saved reading anchors.
+  List<BookTextRule> effectiveTextRules(String bookId) {
+    if (!_settings.cleanText) return const [];
+    final current = _globalTextRules.isEmpty ? null : book(bookId);
+    final local = _textRules[bookId] ?? const <BookTextRule>[];
+    return List.unmodifiable([
+      if (current != null)
+        for (final rule in _globalTextRules)
+          if (rule.enabled && rule.scopeContent && rule.appliesTo(current))
+            rule,
+      ...local.where((rule) => rule.enabled),
+    ]);
+  }
+
+  /// Resolve scope once for a book. The formatter transforms only display
+  /// titles, so it never changes catalog identity or reading anchors.
+  String Function(String) chapterTitleFormatter(Book book) {
+    final rules = _settings.cleanText
+        ? _globalTextRules
+              .where(
+                (rule) =>
+                    rule.enabled && rule.scopeTitle && rule.appliesTo(book),
+              )
+              .toList()
+        : const <GlobalTextRule>[];
+    if (rules.isEmpty) return (title) => title;
+    return (title) => BookTextRules.apply(
+      title,
+      rules,
+      outputLimit: 4096,
+      keepNonBlank: true,
+    );
+  }
 
   /// 净化关闭时布局来自原文，不可重用净化版的分页结果。
-  int textRulesRevision(String bookId) =>
-      _settings.cleanText ? _textRulesRevisions[bookId] ?? 0 : -1;
+  int textRulesRevision(String bookId) => _settings.cleanText
+      ? (_textRulesRevisions[bookId] ?? 0) + _globalTextRulesRevision
+      : -1;
 
-  /// 仅改变显示结果，保留原始段落、标注锚点与已保存的本书规则。
-  String displayParagraph(String bookId, String raw) => _settings.cleanText
-      ? BookTextRules.apply(raw, _textRules[bookId] ?? const [])
-      : raw;
+  /// 仅改变显示结果，保留原始段落、标注锚点与已保存的规则。
+  String displayParagraph(String bookId, String raw) =>
+      BookTextRules.apply(raw, effectiveTextRules(bookId));
 
   Book? book(String id) {
     for (final item in _books) {
@@ -343,14 +394,21 @@ class AppController extends ChangeNotifier {
       }
       _textRules = loadedRules;
       _sources = await repository.sources();
+      _globalTextRules = await repository.globalTextRules();
+      _globalTextRulesRevision++;
       _bookmarks = await repository.bookmarks();
       _readerMarks = await repository.readerMarks();
       _readingActivities = await repository.readingActivities();
       _changeSourceSettings = await repository.changeSourceSettings();
+      _sourceListSort = await repository.sourceListSort();
+      _sourceListGroupByDomain = await repository.sourceListGroupByDomain();
       _sourceCheckSettings = await repository.sourceCheckSettings();
+      _sourceCheckSchedule = await repository.sourceCheckSchedule();
+      _sourceHealthHistory = await repository.sourceHealthHistory();
       _readerStylePresets = await repository.readerStylePresets();
       if (_disposed) return;
       _restReady = true;
+      _armSourceCheckTimer();
       _notify();
     } catch (error) {
       _restInFlight = null;
@@ -488,6 +546,104 @@ class AppController extends ChangeNotifier {
     await repository.deleteTextRule(bookId, ruleId);
     await _reloadTextRules(bookId);
   }
+
+  Future<void> _updateGlobalTextRules(
+    void Function(List<GlobalTextRule>) change,
+  ) async {
+    await ensureLibraryRest();
+    _globalTextRules = await repository.changeGlobalTextRules(change);
+    _globalTextRulesRevision++;
+    _notify();
+  }
+
+  static int _globalRuleIndex(List<GlobalTextRule> rules, String id) {
+    final index = rules.indexWhere((rule) => rule.id == id);
+    if (index < 0) throw StateError('全局正文替换规则已不存在。');
+    return index;
+  }
+
+  static String _nextGlobalTextRuleId(List<GlobalTextRule> rules) {
+    var id =
+        'global-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    while (rules.any((rule) => rule.id == id)) {
+      id = '${id}_';
+    }
+    return id;
+  }
+
+  Future<void> saveGlobalTextRule({
+    String? id,
+    required String needle,
+    required String replacement,
+    String? name,
+    String scope = '',
+    String scopeExclude = '',
+    String group = '',
+    bool? scopeTitle,
+    bool? scopeContent,
+    GlobalTextScopeMatch? scopeMatch,
+    bool? isRegex,
+  }) => _updateGlobalTextRules((rules) {
+    final index = id == null ? null : _globalRuleIndex(rules, id);
+    final previous = index == null ? null : rules[index];
+    final match =
+        scopeMatch ?? previous?.scopeMatch ?? GlobalTextScopeMatch.exact;
+    final saved = GlobalTextRule(
+      id: id ?? _nextGlobalTextRuleId(rules),
+      needle: needle,
+      replacement: replacement,
+      enabled: previous?.enabled ?? true,
+      name: name?.trim() ?? previous?.name ?? '',
+      scope: match == GlobalTextScopeMatch.exact ? scope.trim() : scope,
+      scopeExclude: match == GlobalTextScopeMatch.exact
+          ? scopeExclude.trim()
+          : scopeExclude,
+      group: group.trim(),
+      scopeTitle: scopeTitle ?? previous?.scopeTitle ?? false,
+      scopeContent: scopeContent ?? previous?.scopeContent ?? true,
+      scopeMatch: match,
+      isRegex: isRegex ?? previous?.isRegex ?? false,
+    );
+    if (index == null) {
+      rules.add(saved);
+    } else {
+      rules[index] = saved;
+    }
+  });
+
+  /// Appends the explicitly selected rules in preview order, atomically.
+  /// Incoming IDs cannot update or overwrite a saved rule.
+  Future<void> importGlobalTextRules(Iterable<GlobalTextRule> selected) async {
+    final pending = selected.take(BookTextRules.maxGlobalRules + 1).toList();
+    if (pending.isEmpty) return;
+    await _updateGlobalTextRules((rules) {
+      if (rules.length + pending.length > BookTextRules.maxGlobalRules) {
+        throw const FormatException('全局替换规则数量已达上限，请减少本次导入的规则。');
+      }
+      for (final rule in pending) {
+        rules.add(rule.copyWith(id: _nextGlobalTextRuleId(rules)));
+      }
+    });
+  }
+
+  Future<void> setGlobalTextRuleEnabled(String id, bool enabled) =>
+      _updateGlobalTextRules((rules) {
+        final index = _globalRuleIndex(rules, id);
+        rules[index] = rules[index].copyWith(enabled: enabled);
+      });
+
+  Future<void> moveGlobalTextRule(String id, int delta) =>
+      _updateGlobalTextRules((rules) {
+        final index = _globalRuleIndex(rules, id);
+        final target = index + delta;
+        if (target >= 0 && target < rules.length) {
+          rules.insert(target, rules.removeAt(index));
+        }
+      });
+
+  Future<void> deleteGlobalTextRule(String id) => _updateGlobalTextRules(
+    (rules) => rules.removeAt(_globalRuleIndex(rules, id)),
+  );
 
   Future<Uint8List> exportLocalBackup() => repository.exportLocalBackup();
 
@@ -647,6 +803,10 @@ class AppController extends ChangeNotifier {
       _chapterBindings.putIfAbsent(bookId, Object.new);
 
   void _invalidateSourceReads(Set<String> changedIds) {
+    for (final id in changedIds) {
+      final check = _activeSourceChecks[id];
+      if (check != null && !check.isCompleted) check.complete();
+    }
     for (final item in _books) {
       if (changedIds.contains(item.sourceId)) _chapterBindings.remove(item.id);
     }
@@ -945,7 +1105,11 @@ class AppController extends ChangeNotifier {
       return latest;
     }
 
-    final loaded = await engine.loadChapter(source, current.chapters[index]);
+    final loaded = await engine.loadChapter(
+      source,
+      current.chapters[index],
+      nextChapterUrl: current.followingChapterUrl(index),
+    );
     requireCurrentBinding();
     final saved = await repository.cacheChapter(
       current.id,
@@ -977,30 +1141,278 @@ class AppController extends ChangeNotifier {
   Future<SourceHealthReport> checkSourceHealth(
     String sourceId, {
     Future<void>? abortTrigger,
+  }) async => (await _checkSourceHealth(
+    sourceId,
+    trigger: SourceHealthTrigger.manual,
+    abortTrigger: abortTrigger,
+  )).report;
+
+  Future<({SourceHealthReport report, bool committed})> _checkSourceHealth(
+    String sourceId, {
+    required SourceHealthTrigger trigger,
+    Future<void>? abortTrigger,
   }) async {
+    if (_disposed) throw StateError('书源管理已关闭。');
+    if (_activeSourceChecks.containsKey(sourceId)) {
+      throw StateError('这条书源正在校验。');
+    }
     final source = _source(sourceId);
-    final report = await SourceHealthCheck(
-      engine,
-      settings: _sourceCheckSettings,
-    ).check(source, abortTrigger: abortTrigger);
-    // A cancelled run says nothing about the source, so it must not overwrite the
-    // last real verdict with zero-duration noise.
-    if (!_isCancelled(report)) {
+    final abort = Completer<void>();
+    _activeSourceChecks[sourceId] = abort;
+    void stop() {
+      if (!abort.isCompleted) abort.complete();
+    }
+
+    abortTrigger?.then((_) => stop(), onError: (_) => stop());
+    try {
+      final report = await SourceHealthCheck(
+        engine,
+        settings: _sourceCheckSettings,
+        retryTransientRequests: _sourceCheckSettings.retryTransientRequests,
+      ).check(source, abortTrigger: abort.future);
+      bool isActive() => !_disposed && !abort.isCompleted;
+      if (!isActive() || _isCancelled(report)) {
+        return (report: report, committed: false);
+      }
+      final entry = SourceHealthHistoryEntry.fromReport(
+        report,
+        completedAt: _sourceCheckClock().toUtc(),
+        trigger: trigger,
+      );
       final updated = await repository.recordSourceHealth(
         source: source,
         report: report,
+        history: entry,
+        isActive: isActive,
       );
+      if (updated == null || _disposed) {
+        return (report: report, committed: false);
+      }
+      final checked = jsonEncode(source.toJson());
       _sources = [
-        for (final item in _sources) item.id == sourceId ? updated : item,
+        for (final item in _sources)
+          item.id == sourceId && jsonEncode(item.toJson()) == checked
+              ? updated
+              : item,
       ];
+      _sourceHealthHistory = List.unmodifiable([
+        entry,
+        ..._sourceHealthHistory.take(SourceHealthHistoryEntry.maxEntries - 1),
+      ]);
       _notify();
+      return (report: report, committed: true);
+    } finally {
+      _activeSourceChecks.remove(sourceId);
+      stop();
     }
-    return report;
   }
 
   static bool _isCancelled(SourceHealthReport report) => report.results.any(
     (result) => result.status == SourceHealthStatus.cancelled,
   );
+
+  List<SourceHealthHistoryEntry> get sourceHealthHistory =>
+      _sourceHealthHistory;
+  SourceHealthBatchProgress? get sourceHealthBatch => _sourceHealthBatch;
+
+  Future<SourceHealthBatchResult> runSourceHealthBatch(
+    Iterable<String> sourceIds,
+  ) async {
+    final ids = sourceIds.toSet();
+    await ensureLibraryRest();
+    return _runSourceHealthBatch(ids, SourceHealthTrigger.manual);
+  }
+
+  void cancelSourceHealthBatch() {
+    final abort = _sourceHealthBatchAbort;
+    if (abort != null && !abort.isCompleted) abort.complete();
+  }
+
+  Future<SourceHealthBatchResult> _runSourceHealthBatch(
+    Iterable<String> ids,
+    SourceHealthTrigger trigger, {
+    Future<bool> Function()? claimSchedule,
+  }) async {
+    if (_disposed) throw StateError('书源管理已关闭。');
+    if (_sourceHealthBatch != null) throw StateError('校验任务正在运行。');
+    final abort = Completer<void>();
+    _sourceHealthBatchAbort = abort;
+    final total = ids.length;
+    var completed = 0;
+    var failed = 0;
+    var skipped = 0;
+    void publishProgress() {
+      _sourceHealthBatch = (
+        trigger: trigger,
+        total: total,
+        completed: completed,
+        failed: failed,
+        skipped: skipped,
+      );
+      _notify();
+    }
+
+    StreamSubscription<SourceCheckInterval>? scheduleWatch;
+    try {
+      publishProgress();
+      if (claimSchedule != null) {
+        final interval = _sourceCheckSettings.monitorInterval;
+        scheduleWatch = repository.watchSourceCheckInterval().listen((saved) {
+          if (saved != interval) cancelSourceHealthBatch();
+        }, onError: (Object _, StackTrace _) => cancelSourceHealthBatch());
+        if (!await claimSchedule() || abort.isCompleted) {
+          return (
+            passed: 0,
+            failed: 0,
+            skipped: 0,
+            cancelled: abort.isCompleted,
+          );
+        }
+      }
+      if (abort.isCompleted) {
+        return (passed: 0, failed: 0, skipped: 0, cancelled: true);
+      }
+      await _healthScheduler.run<String, SourceHealthStatus>(
+        ids,
+        (id) async {
+          final source = _sources.where((item) => item.id == id).firstOrNull;
+          if (source == null ||
+              !source.enabled ||
+              !source.readsText ||
+              _activeSourceChecks.containsKey(id)) {
+            return SourceHealthStatus.skipped;
+          }
+          try {
+            final outcome = await _checkSourceHealth(
+              id,
+              trigger: trigger,
+              abortTrigger: abort.future,
+            );
+            if (!outcome.committed) return SourceHealthStatus.skipped;
+            if (outcome.report.hasFailures) return SourceHealthStatus.failed;
+            return outcome.report.results.any(
+                  (result) => result.status == SourceHealthStatus.passed,
+                )
+                ? SourceHealthStatus.passed
+                : SourceHealthStatus.skipped;
+          } catch (_) {
+            return SourceHealthStatus.failed;
+          }
+        },
+        abortTrigger: abort.future,
+        onResult: (status, processed, _) {
+          completed = processed;
+          if (status == SourceHealthStatus.failed) failed++;
+          if (status == SourceHealthStatus.skipped) skipped++;
+          publishProgress();
+        },
+      );
+      return (
+        passed: completed - failed - skipped,
+        failed: failed,
+        skipped: skipped,
+        cancelled: abort.isCompleted,
+      );
+    } finally {
+      cancelSourceHealthBatch();
+      await scheduleWatch?.cancel();
+      _sourceHealthBatch = null;
+      _sourceHealthBatchAbort = null;
+      _notify();
+    }
+  }
+
+  DateTime? get nextSourceCheckAt {
+    final interval = _sourceCheckSettings.monitorInterval.duration;
+    if (interval == null) return null;
+    return (_sourceCheckSchedule?.startedAt ?? _sourceCheckClock()).add(
+      interval,
+    );
+  }
+
+  void resumeSourceChecks() => _armSourceCheckTimer();
+
+  void _armSourceCheckTimer({Duration minimumDelay = Duration.zero}) {
+    _sourceCheckTimer?.cancel();
+    final due = nextSourceCheckAt;
+    if (_disposed || !_restReady || due == null) return;
+    final remaining = due.difference(_sourceCheckClock());
+    final delay = remaining < minimumDelay ? minimumDelay : remaining;
+    _sourceCheckTimer = Timer(
+      delay,
+      () => unawaited(_runScheduledSourceChecks()),
+    );
+  }
+
+  Future<void> _runScheduledSourceChecks() async {
+    const defer = Duration(minutes: 1);
+    final interval = _sourceCheckSettings.monitorInterval;
+    if (_disposed || !_restReady || interval.duration == null) return;
+    if (_sourceHealthBatch != null || _activeSourceChecks.isNotEmpty) {
+      _armSourceCheckTimer(minimumDelay: defer);
+      return;
+    }
+    final previous = _sourceCheckSchedule;
+    final now = _sourceCheckClock().toUtc();
+    if (previous != null &&
+        now.isBefore(previous.startedAt.add(interval.duration!))) {
+      _armSourceCheckTimer();
+      return;
+    }
+    final eligible = [
+      for (final source in _sources)
+        if (source.enabled && source.readsText) source.id,
+    ]..sort();
+    final cursor = previous?.cursor;
+    final nextIndex = cursor == null
+        ? 0
+        : eligible.indexWhere((id) => id.compareTo(cursor) > 0);
+    final start = nextIndex < 0 ? 0 : nextIndex;
+    final ids = [
+      for (
+        var offset = 0;
+        offset < eligible.length && offset < maxScheduledSourceChecks;
+        offset++
+      )
+        eligible[(start + offset) % eligible.length],
+    ];
+    final next = (startedAt: now, cursor: ids.lastOrNull ?? previous?.cursor);
+    try {
+      var claimed = false;
+      final result = await _runSourceHealthBatch(
+        ids,
+        SourceHealthTrigger.scheduled,
+        claimSchedule: () async {
+          claimed = await repository.claimSourceCheckSchedule(
+            interval: interval,
+            previous: previous,
+            next: next,
+          );
+          if (!claimed ||
+              _disposed ||
+              _sourceCheckSettings.monitorInterval != interval) {
+            return false;
+          }
+          _sourceCheckSchedule = next;
+          return true;
+        },
+      );
+      if (_disposed) return;
+      if (!claimed || result.cancelled) {
+        final settingsBeforeReload = _sourceCheckSettings;
+        final savedSettings = await repository.sourceCheckSettings();
+        final savedSchedule = await repository.sourceCheckSchedule();
+        if (identical(settingsBeforeReload, _sourceCheckSettings)) {
+          _sourceCheckSettings = savedSettings;
+          _sourceCheckSchedule = savedSchedule;
+        }
+      }
+      _armSourceCheckTimer(minimumDelay: claimed ? Duration.zero : defer);
+      _notify();
+    } catch (_) {
+      _armSourceCheckTimer(minimumDelay: defer);
+    }
+  }
 
   Future<SourceImportPreview> prepareSourceImport(
     SourceImportInput input, {
@@ -1025,6 +1437,37 @@ class AppController extends ChangeNotifier {
     final preview = await prepareSourceImport(SourceImportInput.text(input));
     final result = await commitSourceImport(preview);
     return result.total;
+  }
+
+  /// Turns off every enabled source that still carries a health-check tag.
+  ///
+  /// Returns how many sources were disabled. Sources that are already off,
+  /// or that only have user groups, are left alone.
+  Future<int> disableInvalidSources() => _disableSources(
+    (source) => source.enabled && source.invalidGroups.isNotEmpty,
+  );
+
+  /// Turns off every enabled audio, image, file, or video source.
+  Future<int> disableNonTextSources() =>
+      _disableSources((source) => source.enabled && !source.readsText);
+
+  Future<int> _disableSources(bool Function(BookSource source) select) async {
+    final targets = [
+      for (final source in _sources)
+        if (select(source)) source,
+    ];
+    if (targets.isEmpty) return 0;
+    for (final source in targets) {
+      await repository.setSourceEnabled(source.id, false);
+      _invalidateSourceReads({source.id});
+    }
+    final disabled = targets.map((source) => source.id).toSet();
+    _sources = [
+      for (final source in _sources)
+        disabled.contains(source.id) ? source.withEnabled(false) : source,
+    ];
+    _notify();
+    return targets.length;
   }
 
   Future<void> setSourceEnabled(BookSource source, bool value) async {
@@ -1063,7 +1506,10 @@ class AppController extends ChangeNotifier {
     await ensureLibraryRest();
     return _sourceSearchScheduler.run(
       _sources.where(
-        (source) => source.enabled && (sourceIds?.contains(source.id) ?? true),
+        (source) =>
+            source.enabled &&
+            source.readsText &&
+            (sourceIds?.contains(source.id) ?? true),
       ),
       (source) =>
           _search(source, keyword, page: page, abortTrigger: abortTrigger),
@@ -1142,6 +1588,7 @@ class AppController extends ChangeNotifier {
   /// making the next opening scan every source again.
   Future<SourceCandidateSearchResult> reloadSourceCandidatesFor(
     Book current, {
+    Set<String>? sourceIds,
     Future<void>? abortTrigger,
     void Function(
       SourceCandidateSearchResult partial,
@@ -1161,6 +1608,7 @@ class AppController extends ChangeNotifier {
     abortTrigger?.then((_) => aborted = true, onError: (_) => aborted = true);
     final result = await findSourceCandidatesFor(
       current,
+      sourceIds: sourceIds,
       abortTrigger: abortTrigger,
       onUpdate: onUpdate,
     );
@@ -1185,6 +1633,8 @@ class AppController extends ChangeNotifier {
     SourceCandidateSearchResult result,
     DateTime loadedAt,
   ) {
+    // The persisted snapshot represents all sources, not a temporary scope.
+    if (result.isScoped) return null;
     final target = _sourceCandidateTarget(origin);
     final sourceId = origin.sourceId;
     if (target == null || sourceId == null) return null;
@@ -1216,6 +1666,7 @@ class AppController extends ChangeNotifier {
   /// queue, so a usable row appears long before a long all-source search ends.
   Future<SourceCandidateSearchResult> findSourceCandidatesFor(
     Book current, {
+    Set<String>? sourceIds,
     Future<void>? abortTrigger,
     void Function(
       SourceCandidateSearchResult partial,
@@ -1235,8 +1686,12 @@ class AppController extends ChangeNotifier {
     // 大，强制过滤会漏掉可用候选。
     final checkAuthor = _changeSourceSettings.checkAuthor;
     final sourceOrderById = {
-      for (final entry in _sources.where((source) => source.enabled).indexed)
-        entry.$2.id: entry.$1,
+      for (final (index, source) in _sources.indexed)
+        if (source.enabled &&
+            source.readsText &&
+            source.id != current.sourceId &&
+            (sourceIds?.contains(source.id) ?? true))
+          source.id: index,
     };
     final seen = <String>{};
     final ready =
@@ -1259,9 +1714,11 @@ class AppController extends ChangeNotifier {
     var lastTotal = 0;
 
     bool isEnabledAlternativeSource(String? sourceId) =>
-        sourceId != null &&
-        sourceId != current.sourceId &&
-        _sources.any((source) => source.id == sourceId && source.enabled);
+        sourceOrderById.containsKey(sourceId) &&
+        _sources.any(
+          (source) =>
+              source.id == sourceId && source.enabled && source.readsText,
+        );
 
     void markUnavailableCandidateSource(String? sourceId) {
       if (!isEnabledAlternativeSource(sourceId)) return;
@@ -1284,6 +1741,7 @@ class AppController extends ChangeNotifier {
         failedSources: failedSources,
         unavailableCandidateSourceIds: unavailableCandidateSourceIds,
         candidateInfoById: infoById,
+        isScoped: sourceIds != null,
         pendingMetadata:
             activeMetadataLoads + metadataQueue.length - nextMetadata,
       );
@@ -1367,7 +1825,7 @@ class AppController extends ChangeNotifier {
 
     await searchSources(
       current.title,
-      sourceIds: {...sourceOrderById.keys}..remove(current.sourceId),
+      sourceIds: sourceOrderById.keys.toSet(),
       abortTrigger: abortTrigger,
       onResult: (group, processed, total) async {
         lastProcessed = processed;
@@ -1449,6 +1907,7 @@ class AppController extends ChangeNotifier {
         source,
         mappedChapter,
         abortTrigger: abortTrigger,
+        nextChapterUrl: loaded.followingChapterUrl(mappedIndex),
       );
       if (aborted) return null;
       final info = SourceCandidateInfo(
@@ -1565,6 +2024,7 @@ class AppController extends ChangeNotifier {
     final loadedChapter = await engine.loadChapter(
       source,
       replacement.chapters[targetIndex],
+      nextChapterUrl: replacement.followingChapterUrl(targetIndex),
     );
     replacement = replacement.copyWith(
       chapters: [...replacement.chapters]..[targetIndex] = loadedChapter,
@@ -1663,6 +2123,7 @@ class AppController extends ChangeNotifier {
     final loaded = await engine.loadChapter(
       source,
       catalog.chapters[targetIndex],
+      nextChapterUrl: catalog.followingChapterUrl(targetIndex),
     );
     final slot = current.chapters[chapterIndex];
     final stored = Chapter(
@@ -1743,7 +2204,8 @@ class AppController extends ChangeNotifier {
     final allowed = sourceIds.toSet();
     final sources = [
       for (final source in _sources)
-        if (source.enabled && allowed.contains(source.id)) source,
+        if (source.enabled && source.readsText && allowed.contains(source.id))
+          source,
     ];
     final items = <BatchSourceChangeItem>[];
     for (var index = 0; index < selected.length; index++) {
@@ -1828,7 +2290,11 @@ class AppController extends ChangeNotifier {
       throw const SourceException('本地书籍没有可刷新的网络封面。');
     }
     final source = _source(current.sourceId!);
-    final refreshed = await engine.refreshBookInfo(source, current);
+    final refreshed = await engine.refreshBookInfo(
+      source,
+      current,
+      canReName: false,
+    );
     if (refreshed.coverUrl == null) {
       throw const SourceException('当前书源没有提供封面。');
     }
@@ -1867,6 +2333,9 @@ class AppController extends ChangeNotifier {
     if (value.sourceId == null || value.coverUrl == null) return null;
     return engine.loadCover(_source(value.sourceId!), value.coverUrl!);
   }
+
+  Future<ExploreKindSet> resolveExploreKinds(BookSource source) =>
+      engine.resolveExploreKinds(source);
 
   Future<SourceSearchGroup> exploreSource(
     SourceExploreCategory category, {
@@ -1920,11 +2389,35 @@ class AppController extends ChangeNotifier {
   /// only sources that opted into explore.
   List<BookSource> get exploreSources => List.unmodifiable([
     for (final source in _sources)
-      if (source.enabled && source.enabledExplore && source.hasExplore) source,
+      if (source.enabled &&
+          source.readsText &&
+          source.enabledExplore &&
+          source.hasExplore)
+        source,
   ]);
 
   /// 换源面板的搜索开关（作者过滤、按字数排序）。
   ChangeSourceSettings get changeSourceSettings => _changeSourceSettings;
+
+  /// 书源列表的排序。和阅读一样记在本机，下次打开仍用上次的选法。
+  SourceListSort get sourceListSort => _sourceListSort;
+
+  Future<void> setSourceListSort(SourceListSort sort) async {
+    if (_sourceListSort == sort) return;
+    _sourceListSort = sort;
+    _notify();
+    await repository.saveSourceListSort(sort);
+  }
+
+  /// 书源列表是否按域名分组。和排序记在同一处。
+  bool get sourceListGroupByDomain => _sourceListGroupByDomain;
+
+  Future<void> setSourceListGroupByDomain(bool value) async {
+    if (_sourceListGroupByDomain == value) return;
+    _sourceListGroupByDomain = value;
+    _notify();
+    await repository.saveSourceListGroupByDomain(value);
+  }
 
   /// Every group name declared by any installed source, sorted for the filter.
   /// Every user-visible source group.
@@ -2014,9 +2507,81 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
+  /// Removes [group] from each selected source. A missing name is ignored.
+  Future<void> removeSourceGroup(Iterable<String> ids, String group) async {
+    final name = group.trim();
+    if (name.isEmpty) return;
+    final wanted = ids.toSet();
+    var changed = false;
+    for (final source in _sources) {
+      if (!wanted.contains(source.id) || !source.hasGroup(name)) continue;
+      await repository.replaceSource(source.removeGroups([name]));
+      changed = true;
+    }
+    if (!changed) return;
+    _sources = await repository.sources();
+    _notify();
+  }
+
+  /// Adds [group] to each selected source. An existing name is left as-is.
+  Future<void> addSourceGroup(Iterable<String> ids, String group) async {
+    final name = group.trim();
+    if (name.isEmpty) return;
+    final wanted = ids.toSet();
+    var changed = false;
+    for (final source in _sources) {
+      if (!wanted.contains(source.id) || source.hasGroup(name)) continue;
+      await repository.replaceSource(source.addGroups([name]));
+      changed = true;
+    }
+    if (!changed) return;
+    _sources = await repository.sources();
+    _notify();
+  }
+
+  /// Drops health-check failure tags and `// Error:` notes on the given sources.
+  Future<int> clearInvalidSourceMarks(Iterable<String> ids) async {
+    final wanted = ids.toSet();
+    var cleared = 0;
+    for (final source in _sources) {
+      if (!wanted.contains(source.id)) continue;
+      final hasError = source.comment.contains(BookSource.errorCommentPrefix);
+      if (source.invalidGroups.isEmpty && !hasError) continue;
+      await repository.replaceSource(
+        source.removeInvalidGroups().removeErrorComment(),
+      );
+      cleared++;
+    }
+    if (cleared == 0) return 0;
+    _sources = await repository.sources();
+    _notify();
+    return cleared;
+  }
+
   Future<void> moveSourceToBottom(String id) async {
     final moved = await repository.moveSourceToBottom(id);
     if (moved == null) return;
+    _sources = await repository.sources();
+    _notify();
+  }
+
+  /// Moves one source a single step in the manual order. [steps] is -1 or 1.
+  Future<void> moveSource(String id, {required int steps}) async {
+    final moved = await repository.moveSource(id, steps: steps);
+    if (moved == null) return;
+    _sources = await repository.sources();
+    _notify();
+  }
+
+  /// Persists a drag drop using source IDs rather than stale row indices.
+  Future<void> moveSourceRelative(
+    String id,
+    String anchorId, {
+    required bool after,
+  }) async {
+    if (!await repository.moveSourceRelative(id, anchorId, after: after)) {
+      return;
+    }
     _sources = await repository.sources();
     _notify();
   }
@@ -2079,19 +2644,50 @@ class AppController extends ChangeNotifier {
     required int page,
     Future<void>? abortTrigger,
   }) async {
+    final watch = Stopwatch()..start();
     try {
-      return SourceSearchGroup(
+      final books = await engine.search(
         source,
-        await engine.search(
-          source,
-          keyword,
-          page: page,
-          abortTrigger: abortTrigger,
-        ),
+        keyword,
+        page: page,
+        abortTrigger: abortTrigger,
       );
+      watch.stop();
+      await _rememberRespondTime(source.id, watch.elapsedMilliseconds);
+      return SourceSearchGroup(source, books);
     } catch (error) {
+      watch.stop();
+      if (error is SourceException &&
+          (error.kind == SourceFailureKind.timeout ||
+              error.kind == SourceFailureKind.offline)) {
+        // Legado sorts a dead source after every source that answered.
+        await _rememberRespondTime(
+          source.id,
+          15000 + watch.elapsedMilliseconds,
+        );
+      }
       return SourceSearchGroup(source, [], error: error.toString());
     }
+  }
+
+  /// A successful search is a response-time sample, same idea as a health check.
+  Future<void> _rememberRespondTime(String id, int milliseconds) async {
+    if (_disposed || milliseconds < 0) return;
+    final current = _sources.where((item) => item.id == id).firstOrNull;
+    if (current == null) return;
+    final recorded = milliseconds == 0 ? 1 : milliseconds;
+    final updated = current.withRespondTime(recorded);
+    try {
+      await repository.replaceSource(updated);
+    } catch (_) {
+      return;
+    }
+    if (_disposed) return;
+    _sources = [
+      for (final item in _sources)
+        if (item.id == id) updated else item,
+    ];
+    _notify();
   }
 
   Future<void> updateSettings(ReaderSettings settings) async {
@@ -2111,8 +2707,22 @@ class AppController extends ChangeNotifier {
 
   Future<void> updateSourceCheckSettings(SourceCheckSettings settings) async {
     if (!settings.isUsable) throw const FormatException('至少需要开启搜索或发现检查。');
-    await repository.saveSourceCheckSettings(settings);
+    final intervalChanged =
+        settings.monitorInterval != _sourceCheckSettings.monitorInterval;
+    final schedule =
+        intervalChanged && settings.monitorInterval.duration != null
+        ? (startedAt: _sourceCheckClock().toUtc(), cursor: null)
+        : null;
+    await repository.saveSourceCheckSettings(settings, schedule: schedule);
+    if (_disposed) return;
     _sourceCheckSettings = settings;
+    if (schedule != null) _sourceCheckSchedule = schedule;
+    if (intervalChanged) {
+      if (_sourceHealthBatch?.trigger == SourceHealthTrigger.scheduled) {
+        cancelSourceHealthBatch();
+      }
+      _armSourceCheckTimer();
+    }
     _notify();
   }
 
@@ -2225,6 +2835,11 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _sourceCheckTimer?.cancel();
+    cancelSourceHealthBatch();
+    for (final abort in _activeSourceChecks.values) {
+      if (!abort.isCompleted) abort.complete();
+    }
     engine.close();
     sourceImportService.close();
     super.dispose();
@@ -2266,6 +2881,7 @@ class SourceCandidateSearchResult {
     Iterable<String> unavailableCandidateSourceIds = const [],
     Map<String, SourceCandidateInfo> candidateInfoById = const {},
     this.pendingMetadata = 0,
+    this.isScoped = false,
     this.fromCache = false,
     this.loadedAt,
   }) : candidates = List.unmodifiable(candidates),
@@ -2290,6 +2906,9 @@ class SourceCandidateSearchResult {
   /// Candidate metadata still in the bounded load queue for a live search.
   /// Cached and final results always report zero.
   final int pendingMetadata;
+
+  /// A result restricted to a source selection is not an all-source snapshot.
+  final bool isScoped;
 
   /// True when these results are restored from disk rather than a live search.
   final bool fromCache;
@@ -2319,6 +2938,7 @@ class SourceCandidateSearchResult {
           candidate.id: ?candidateInfoById[candidate.id],
       },
       pendingMetadata: pendingMetadata,
+      isScoped: isScoped,
       fromCache: fromCache,
       loadedAt: loadedAt,
     );

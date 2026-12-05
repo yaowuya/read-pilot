@@ -61,6 +61,7 @@ class _SwitchController extends AppController {
   int searches = 0;
   int cacheLookups = 0;
   int reloads = 0;
+  final reloadScopes = <Set<String>?>[];
   int failedSources = 0;
   int cancellations = 0;
   Object? searchError;
@@ -115,6 +116,7 @@ class _SwitchController extends AppController {
   @override
   Future<SourceCandidateSearchResult> reloadSourceCandidatesFor(
     Book current, {
+    Set<String>? sourceIds,
     Future<void>? abortTrigger,
     void Function(
       SourceCandidateSearchResult partial,
@@ -124,6 +126,7 @@ class _SwitchController extends AppController {
     onUpdate,
   }) async {
     reloads++;
+    reloadScopes.add(sourceIds);
     final result = await findSourceCandidatesFor(
       current,
       abortTrigger: abortTrigger,
@@ -140,6 +143,7 @@ class _SwitchController extends AppController {
   @override
   Future<SourceCandidateSearchResult> findSourceCandidatesFor(
     Book current, {
+    Set<String>? sourceIds,
     Future<void>? abortTrigger,
     void Function(
       SourceCandidateSearchResult partial,
@@ -706,7 +710,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('an empty scope filter can be cleared without another search', (
+  testWidgets('online scope and refresh both restrict the search requests', (
     tester,
   ) async {
     controller.installedSources = [
@@ -728,7 +732,12 @@ void main() {
     );
     await tester.tap(onlineScope.hitTestable());
     await tester.pumpAndSettle();
+    const allowed = {'https://unmatched.example'};
+    expect(controller.reloadScopes, [null, allowed]);
 
+    await tester.tap(find.byTooltip('刷新候选'));
+    await tester.pumpAndSettle();
+    expect(controller.reloadScopes, [null, allowed, allowed]);
     expect(find.text('没有匹配的书源或章节'), findsOneWidget);
     expect(find.text('刷新重试'), findsNothing);
     await tester.tap(find.widgetWithText(TextButton, '清除筛选'));
@@ -736,7 +745,7 @@ void main() {
 
     expect(find.text('全部书源'), findsOneWidget);
     expect(find.text('Zeta').hitTestable(), findsOneWidget);
-    expect(controller.reloads, 1);
+    expect(controller.reloadScopes, [null, allowed, allowed, null]);
     expect(tester.takeException(), isNull);
   });
 

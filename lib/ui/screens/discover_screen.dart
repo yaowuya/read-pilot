@@ -6,6 +6,7 @@ import '../../application/app_controller.dart';
 import '../../domain/book.dart';
 import '../../domain/book_source.dart';
 import '../../domain/explore_kind.dart';
+import '../../domain/source_definition.dart';
 import '../components/book_cover.dart';
 import '../components/common.dart';
 import '../components/design.dart';
@@ -96,6 +97,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   /// 每条书源的发现分类；脚本生成的分类会有 [ExploreKindSet.unsupportedReason]。
   final _kindsBySource = <String, ExploreKindSet>{};
+  int _kindToken = 0;
   final _infoBySource = <String, Map<String, String>>{};
 
   /// 根层的搜索框，提交后把关键词带进搜索页。
@@ -164,6 +166,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   List<BookSource> get _listedSources => [
     for (final source in widget.controller.sources)
       if (source.enabled &&
+          source.readsText &&
           source.enabledExplore &&
           (source.hasExplore || source.searchUrl.isNotEmpty))
         source,
@@ -173,6 +176,21 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     _kindsBySource.clear();
     for (final source in widget.controller.exploreSources) {
       _kindsBySource[source.id] = source.exploreKindSet;
+    }
+    final token = ++_kindToken;
+    unawaited(_resolveScriptKinds(token));
+  }
+
+  Future<void> _resolveScriptKinds(int token) async {
+    for (final source in widget.controller.exploreSources) {
+      final url = source.definition.exploreUrl ?? '';
+      final script = SourceDefinition.requestScriptOf(url);
+      if (script == null || !SourceDefinition.isSandboxedLibrary(script)) {
+        continue;
+      }
+      final resolved = await widget.controller.resolveExploreKinds(source);
+      if (!mounted || token != _kindToken) return;
+      setState(() => _kindsBySource[source.id] = resolved);
     }
   }
 
@@ -1341,8 +1359,11 @@ class _ExploreBookTile extends StatelessWidget {
     final meta = [
       book.author,
       book.category,
+      book.wordCount,
+      book.updatedAt,
     ].where((value) => value.trim().isNotEmpty).join(' · ');
     final intro = bookIntroText(book.description);
+    final latest = book.displayedLatestChapter;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -1382,6 +1403,18 @@ class _ExploreBookTile extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 13,
                           color: context.appColors.ink,
+                        ),
+                      ),
+                    ],
+                    if (latest.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        '最新：$latest',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: context.appColors.muted,
                         ),
                       ),
                     ],

@@ -254,6 +254,26 @@ void main() {
   );
   final gamma = _source('https://gamma.example', '伽马书源');
 
+  testWidgets('browse mode hides non-text sources', (tester) async {
+    await _pumpDiscover(
+      tester,
+      sources: [
+        _source('https://text.example', '文字源', explore: '热门::/hot'),
+        BookSource({
+          'bookSourceUrl': 'https://audio.example',
+          'bookSourceName': '有声源',
+          'bookSourceType': 1,
+          'enabled': true,
+          'enabledExplore': true,
+          'exploreUrl': '热门::/hot',
+        }),
+      ],
+    );
+
+    expect(find.text('文字源'), findsOneWidget);
+    expect(find.text('有声源'), findsNothing);
+  });
+
   testWidgets('browse mode lists one row per explore source', (tester) async {
     await _pumpDiscover(tester, sources: [alpha, beta, gamma]);
 

@@ -20,6 +20,7 @@ class _SlowFirstNeighbor extends SourceEngine {
     BookSource source,
     Chapter chapter, {
     Future<void>? abortTrigger,
+    String? nextChapterUrl,
   }) async {
     requested.add(chapter.id);
     if (requested.length == 1) await release.future;

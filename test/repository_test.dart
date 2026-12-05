@@ -263,6 +263,119 @@ void main() {
     },
   );
 
+  test('moveSource steps one place without jumping tied sources', () async {
+    final importer = SourceImporter();
+    await repository.commitSourceImport(
+      SourceImportPreview(
+        sources: importer.parse(
+          jsonEncode([
+            _sourceJson(origin: 'https://jia.example', name: '甲'),
+            _sourceJson(origin: 'https://yi.example', name: '乙'),
+            _sourceJson(origin: 'https://bing.example', name: '丙'),
+          ]),
+        ),
+        provenance: const SourceImportProvenance(
+          kind: SourceImportKind.text,
+          responseBytes: 128,
+        ),
+      ),
+    );
+
+    final before = await repository.sources();
+    final moving = before[2];
+    await repository.moveSource(moving.id, steps: -1);
+    final after = await repository.sources();
+    expect(after.map((source) => source.id), [
+      before[0].id,
+      before[2].id,
+      before[1].id,
+    ]);
+
+    expect(await repository.moveSource(after.first.id, steps: -1), isNull);
+    expect((await repository.sources()).first.id, after.first.id);
+  });
+
+  test(
+    'a drag can move across multiple rows without overwriting source fields',
+    () async {
+      final originals = SourceImporter().parse(
+        jsonEncode([
+          _sourceJson(origin: 'https://a.example', name: '甲'),
+          _sourceJson(origin: 'https://b.example', name: '乙'),
+          _sourceJson(origin: 'https://c.example', name: '丙'),
+        ]),
+      );
+      await repository.saveSources(originals);
+      final before = await repository.sources();
+      final moved = before.first;
+      final anchor = before.last;
+      await repository.saveSources([
+        anchor.withComment('保留备注').withEnabled(false),
+      ]);
+
+      expect(
+        await repository.moveSourceRelative(moved.id, anchor.id, after: true),
+        isTrue,
+      );
+
+      final after = await repository.sources();
+      expect(after.map((source) => source.id), [
+        before[1].id,
+        anchor.id,
+        moved.id,
+      ]);
+      expect(after[1].comment, '保留备注');
+      expect(after[1].enabled, isFalse);
+    },
+  );
+
+  test('an older import keeps the stored source', () async {
+    final importer = SourceImporter();
+    Future<SourceImportCommitResult> commit(Map<String, dynamic> json) {
+      return repository.commitSourceImport(
+        SourceImportPreview(
+          sources: importer.parse(jsonEncode(json)),
+          provenance: const SourceImportProvenance(
+            kind: SourceImportKind.text,
+            responseBytes: 64,
+          ),
+        ),
+      );
+    }
+
+    final first = await commit(
+      _sourceJson(name: '第一版')..['lastUpdateTime'] = 200,
+    );
+    expect(first.added, 1);
+
+    final older = await commit(
+      _sourceJson(name: '更旧的版本')..['lastUpdateTime'] = 100,
+    );
+    expect(older.unchanged, 1);
+    expect(older.updated, 0);
+    expect((await repository.sources()).single.name, '第一版');
+
+    final pinned = (await repository.sources()).single
+        .withCustomOrder(-4)
+        .withRespondTime(1800)
+        .withEnabledExplore(false);
+    await repository.saveSource(pinned);
+
+    final newer = await commit(
+      _sourceJson(name: '更新的版本')
+        ..['lastUpdateTime'] = 300
+        ..['customOrder'] = 9
+        ..['respondTime'] = 10
+        ..['enabledExplore'] = true,
+    );
+    expect(newer.updated, 1);
+    final stored = (await repository.sources()).single;
+    expect(stored.name, '更新的版本');
+    expect(stored.customOrder, -4);
+    expect(stored.respondTime, 1800);
+    expect(stored.enabledExplore, isFalse);
+  });
+
   test('source import selection controls records and sidecar state', () async {
     final importer = SourceImporter();
     final preview = SourceImportPreview(

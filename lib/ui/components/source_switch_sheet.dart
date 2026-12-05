@@ -6,6 +6,7 @@ import '../../application/app_controller.dart';
 import '../../domain/book.dart';
 import '../../domain/change_source_settings.dart';
 import '../../domain/reader_settings.dart';
+import '../../domain/source_health.dart';
 import '../../domain/source_switch_candidate.dart';
 import '../design_icons.dart';
 import '../theme.dart';
@@ -129,7 +130,12 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       final cached = await widget.controller.sourceCandidateCacheFor(
         widget.book,
       );
-      if (!mounted) return;
+      if (!mounted ||
+          !_loading ||
+          _abort != null ||
+          _scope != _SourceScope.all) {
+        return;
+      }
       if (cached != null) {
         setState(() {
           _result = cached;
@@ -143,7 +149,9 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     } catch (_) {
       // A corrupted or unavailable cache must not prevent a live source search.
     }
-    if (mounted) await _reload();
+    if (mounted && _loading && _abort == null && _scope == _SourceScope.all) {
+      await _reload();
+    }
   }
 
   /// Start a fresh search. Manual refreshes intentionally clear the displayed
@@ -165,6 +173,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     try {
       final result = await widget.controller.reloadSourceCandidatesFor(
         widget.book,
+        sourceIds: _scopeSourceIds,
         abortTrigger: abort.future,
         // 上千个书源要搜几分钟：每完成一个就把已找到的候选画出来。
         // 手动刷新已清空旧卡片，下面出现的都是本轮新结果。
@@ -241,7 +250,9 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     final sourceId = widget.book.sourceId;
     if (sourceId == null) return const <String>{};
     for (final source in widget.controller.sources) {
-      if (source.id == sourceId) return source.groups.toSet();
+      if (source.id == sourceId) {
+        return SourceHealthTag.contentGroups(source.groups);
+      }
     }
     return const <String>{};
   }
@@ -256,24 +267,23 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     };
   }
 
-  /// 最近一次健康校验有响应的书源 id，作为「仅在线」的依据。
+  /// 最近一次校验通过的文字书源。失败也会写下响应时间，不能单靠它判断在线。
   Set<String> get _onlineSourceIds => {
     for (final source in widget.controller.sources)
-      if (source.respondTime > 0) source.id,
+      if (source.checkedOnline) source.id,
   };
 
-  /// 胶囊取景对应的书源白名单；`null` 表示不限制。
-  Set<String>? get _scopeSourceIds {
-    switch (_scope) {
-      case _SourceScope.all:
-        return null;
-      case _SourceScope.sameGroup:
-        final ids = _sameGroupSourceIds;
-        return ids.isEmpty ? null : ids;
-      case _SourceScope.online:
-        final ids = _onlineSourceIds;
-        return ids.isEmpty ? null : ids;
-    }
+  /// 当前搜索范围的白名单。空集合不扩大为全部书源。
+  Set<String>? get _scopeSourceIds => switch (_scope) {
+    _SourceScope.all => null,
+    _SourceScope.sameGroup => _sameGroupSourceIds,
+    _SourceScope.online => _onlineSourceIds,
+  };
+
+  void _changeScope(_SourceScope value) {
+    if (_scope == value || _switchingId != null) return;
+    setState(() => _scope = value);
+    unawaited(_reload());
   }
 
   String get _scopeLabel {
@@ -580,7 +590,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     final index = book.position.chapterIndex;
     final chapters = book.chapters;
     final title = index >= 0 && index < chapters.length
-        ? chapters[index].title
+        ? chapters[index].catalogLabel
         : null;
     final readTo = title == null ? '尚未加载当前章节' : '读到：第 ${index + 1} 章 · $title';
     return Padding(
@@ -671,7 +681,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
               key: const Key('source-switch-filters'),
               tooltip: '筛选范围',
               enabled: _switchingId == null,
-              onSelected: (value) => setState(() => _scope = value),
+              onSelected: _changeScope,
               itemBuilder: (_) => [
                 CheckedPopupMenuItem(
                   value: _SourceScope.all,
@@ -965,8 +975,10 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     SourceCandidateSearchResult? result,
     List<Book> candidates,
   ) {
-    // 有实际候选但没有可见行，是关键词或范围筛选；不是搜索无结果。
-    final filteredOut = result?.candidates.isNotEmpty ?? false;
+    // 范围搜索可能没有候选，仍给出返回全部书源的途径。
+    final filteredOut =
+        (result?.candidates.isNotEmpty ?? false) ||
+        (_scope != _SourceScope.all && !_loading);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1023,7 +1035,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                     style: TextStyle(fontSize: 10, height: 1.9, color: _muted),
                   ),
                   TextButton(
-                    onPressed: () => _clearFilter(resetScope: true),
+                    onPressed: _clearFilter,
                     child: const Text('清除筛选'),
                   ),
                 ] else ...[
@@ -1061,11 +1073,13 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     _sheetController.jumpTo(next);
   }
 
-  void _clearFilter({bool resetScope = false}) {
+  void _clearFilter() {
     _filter.clear();
-    setState(() {
-      if (resetScope) _scope = _SourceScope.all;
-    });
+    if (_scope == _SourceScope.all) {
+      setState(() {});
+    } else {
+      _changeScope(_SourceScope.all);
+    }
   }
 
   /// 换源的搜索选项。Legado 把「限定作者」「加载字数」做成面板里的开关，
@@ -1211,6 +1225,13 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     return _loading && info?.errorMessage == null ? '字数：正在加载…' : '字数：暂未获取';
   }
 
+  /// Measured catalog title wins; the search rule fills the row before that.
+  String _candidateLatestChapter(Book candidate, SourceCandidateInfo? info) {
+    final measured = info?.latestChapterTitle?.trim() ?? '';
+    if (measured.isNotEmpty) return measured;
+    return candidate.latestChapter.trim();
+  }
+
   Widget _candidateRow(Book candidate) {
     final switching = _switchingId == candidate.id;
     final info = _result?.infoFor(candidate);
@@ -1294,9 +1315,9 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                           color: ready ? _ink : _muted,
                         ),
                       ),
-                      if (info?.latestChapterTitle?.trim().isNotEmpty == true)
+                      if (_candidateLatestChapter(candidate, info).isNotEmpty)
                         Text(
-                          '最新：${info!.latestChapterTitle}',
+                          '最新：${_candidateLatestChapter(candidate, info)}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 11, color: _muted),

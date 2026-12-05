@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../application/app_controller.dart';
 import '../../domain/book.dart';
 import '../../domain/reader_settings.dart';
+import '../components/book_text_rule_sheet.dart';
 import '../components/brand_mark.dart';
 import '../components/common.dart';
 import '../components/design.dart';
@@ -65,6 +66,22 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
     ),
   );
 
+  Future<void> _globalTextRules() async {
+    try {
+      await controller.ensureLibraryRest();
+      if (!mounted) return;
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        constraints: const BoxConstraints(maxWidth: 600),
+        builder: (_) => BookTextRuleSheet.global(controller: controller),
+      );
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppTopBar(
@@ -106,9 +123,16 @@ class _AppSettingsScreenState extends State<AppSettingsScreen> {
                   'settings-clean-text',
                   DesignIcons.eraser,
                   '正文净化',
-                  '应用本书的文字净化规则',
+                  '应用章名和正文的替换规则',
                   settings.cleanText,
                   (v) => _save(settings.copyWith(cleanText: v)),
+                ),
+                ListRow(
+                  key: const Key('settings-global-text-rules'),
+                  icon: DesignIcons.eraser,
+                  title: '全局替换规则',
+                  trailingText: '${controller.globalTextRules.length} 条',
+                  onTap: _globalTextRules,
                 ),
                 _toggle(
                   'settings-assistant',

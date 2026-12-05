@@ -175,11 +175,16 @@ class SourceImportCommitResult {
   SourceImportCommitResult({
     required this.added,
     required this.updated,
+    this.unchanged = 0,
     required Iterable<String> sourceIds,
   }) : sourceIds = List.unmodifiable(sourceIds);
 
   final int added;
   final int updated;
+
+  /// Selected sources left untouched because the stored copy is the same
+  /// version or newer.
+  final int unchanged;
   final List<String> sourceIds;
   int get total => added + updated;
 }

@@ -31,11 +31,13 @@ Chapter _chapter(
   String id,
   String title, [
   List<String> paragraphs = const [],
+  bool volume = false,
 ]) => Chapter(
   id: id,
   title: title,
   url: 'https://chapter.example/$id',
   paragraphs: paragraphs,
+  volume: volume,
 );
 
 void main() {
@@ -437,14 +439,18 @@ void main() {
       sourceId: 'https://old.example',
       sourceLabel: '旧源',
       coverUrl: 'https://old.example/cover',
-      chapters: [_chapter('old', '第一章', ['旧正文'])],
+      chapters: [
+        _chapter('old', '第一章', ['旧正文']),
+      ],
     ).copyWith(author: '旧作者', description: '旧简介', category: '旧类');
     final replacement = _book(
       id: 'replacement',
       sourceId: 'https://new.example',
       sourceLabel: '新源',
       coverUrl: 'https://new.example/cover',
-      chapters: [_chapter('new', '第一章', ['新正文'])],
+      chapters: [
+        _chapter('new', '第一章', ['新正文']),
+      ],
     ).copyWith(author: '新作者', description: '新简介', category: '新类');
     final planned = const SourceSwitchMapper().plan(
       current: current,
@@ -478,5 +484,114 @@ void main() {
     expect(cleared.book.position.chapterIndex, 0);
     expect(cleared.book.chapters.single.paragraphs, isEmpty);
     expect(cleared.book.chapters.single.paragraphCount, 1);
+  });
+
+  test(
+    'a trailing unlinked volume falls back to the last readable chapter',
+    () {
+      final current = _book(
+        id: 'shelf-book',
+        sourceId: 'https://old.example',
+        sourceLabel: '旧源',
+        position: const ReadingPosition(chapterIndex: 1),
+        chapters: [_chapter('old-0', '第一章'), _chapter('old-1', '第二卷')],
+      );
+      final replacement = _book(
+        id: 'replacement',
+        sourceId: 'https://new.example',
+        sourceLabel: '新源',
+        chapters: [
+          _chapter('new-0', '第一章'),
+          Chapter(id: 'heading', title: '第二卷', volume: true),
+        ],
+      );
+      final plan = const SourceSwitchMapper().plan(
+        current: current,
+        replacement: replacement,
+        bookmarks: const [],
+      );
+
+      expect(plan.book.position.chapterIndex, 0);
+    },
+  );
+
+  test(
+    'switching before a catalog is loaded starts at the first readable row',
+    () {
+      final current = _book(
+        id: 'shelf-book',
+        sourceId: 'https://old.example',
+        sourceLabel: '旧源',
+        chapters: [],
+      );
+      final replacement = _book(
+        id: 'replacement',
+        sourceId: 'https://new.example',
+        sourceLabel: '新源',
+        chapters: [
+          Chapter(id: 'heading', title: '第一卷', volume: true),
+          _chapter('new-0', '第一章'),
+        ],
+      );
+      final plan = const SourceSwitchMapper().plan(
+        current: current,
+        replacement: replacement,
+        bookmarks: const [],
+      );
+
+      expect(plan.book.position.chapterIndex, 1);
+    },
+  );
+
+  test('a catalog of only unlinked volumes is not a switch target', () {
+    final replacement = _book(
+      id: 'replacement',
+      sourceId: 'https://new.example',
+      sourceLabel: '新源',
+      chapters: [Chapter(id: 'heading', title: '第一卷', volume: true)],
+    );
+
+    expect(
+      () => const SourceSwitchMapper().plan(
+        current: _book(
+          id: 'shelf-book',
+          sourceId: 'https://old.example',
+          sourceLabel: '旧源',
+          chapters: [_chapter('old-0', '第一章')],
+        ),
+        replacement: replacement,
+        bookmarks: const [],
+      ),
+      throwsArgumentError,
+    );
+  });
+
+  test('a mapped volume row moves to the following chapter', () {
+    final current = _book(
+      id: 'shelf-book',
+      sourceId: 'https://old.example',
+      sourceLabel: '旧源',
+      position: const ReadingPosition(chapterIndex: 0),
+      chapters: [
+        _chapter('old-0', '第一章', ['正文']),
+      ],
+    );
+    final replacement = _book(
+      id: 'replacement',
+      sourceId: 'https://new.example',
+      sourceLabel: '新源',
+      chapters: [
+        _chapter('new-0', '第一章', const [], true),
+        _chapter('new-1', '第一章 正文', ['下一段']),
+      ],
+    );
+
+    final plan = const SourceSwitchMapper().plan(
+      current: current,
+      replacement: replacement,
+      bookmarks: const [],
+    );
+
+    expect(plan.book.position.chapterIndex, 1);
   });
 }

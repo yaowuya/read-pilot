@@ -8,6 +8,9 @@ import 'package:http/http.dart' as http;
 
 import '../domain/book.dart';
 import '../domain/book_source.dart';
+import '../domain/explore_kind.dart';
+import '../domain/source_definition.dart';
+import '../domain/source_rule_support.dart';
 import 'source_importer.dart';
 import 'source_runtime/concurrent_rate_limiter.dart';
 import 'source_runtime/content_normalizer.dart';
@@ -16,6 +19,7 @@ import 'source_runtime/request_plan.dart';
 import 'source_runtime/request_planner.dart';
 import 'source_runtime/rule_interpreter.dart';
 import 'source_runtime/script_runtime.dart';
+import 'source_runtime/source_health_retry.dart';
 import 'source_runtime/source_transport.dart';
 
 enum SourceFailureKind { other, timeout, offline, loginRequired }
@@ -82,26 +86,107 @@ class SourceEngine {
     int page = 1,
     Future<void>? abortTrigger,
   }) async {
-    _interpreter.session.clear();
     if (keyword.trim().isEmpty) return [];
+    final interpreter = _interpreter.withFreshSession();
     if (source.searchUrl.isEmpty) {
       throw const SourceException('缺少必填字段 searchUrl。');
     }
     final rules = source.searchRules;
     _requireRules(rules, 'ruleSearch', const ['bookList', 'name', 'bookUrl']);
-    final response = await _fetch(
-      source,
-      source.searchUrl,
-      variables: {'key': keyword.trim(), 'page': page},
-      abortTrigger: abortTrigger,
-    );
-    return _parseBookList(
-      source,
-      response,
-      rules,
-      ruleSetName: 'ruleSearch',
-      fallbackCategory: '网络',
-    );
+    final targets = _searchTargets(source.searchUrl);
+    final variables = {'key': keyword.trim(), 'page': page};
+    if (targets.length == 1) {
+      final response = await _fetch(
+        source,
+        targets.single,
+        variables: variables,
+        abortTrigger: abortTrigger,
+      );
+      return _filterSearchKeyword(
+        source,
+        keyword,
+        await _parseBookList(
+          source,
+          response,
+          rules,
+          interpreter: interpreter,
+          ruleSetName: 'ruleSearch',
+          fallbackCategory: '网络',
+        ),
+      );
+    }
+
+    final books = <String, Book>{};
+    Object? firstError;
+    var succeeded = 0;
+    for (final target in targets) {
+      await _throwIfCancelled(abortTrigger);
+      try {
+        final response = await _fetch(
+          source,
+          target,
+          variables: variables,
+          abortTrigger: abortTrigger,
+        );
+        final parsed = await _parseBookList(
+          source,
+          response,
+          rules,
+          interpreter: interpreter,
+          ruleSetName: 'ruleSearch',
+          fallbackCategory: '网络',
+        );
+        succeeded++;
+        for (final book in parsed) {
+          books.putIfAbsent(book.id, () => book);
+        }
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (books.isEmpty && succeeded == 0 && firstError != null) {
+      Error.throwWithStackTrace(firstError, StackTrace.current);
+    }
+    return _filterSearchKeyword(source, keyword, books.values.toList());
+  }
+
+  /// Legado drops unrelated hits when `checkKeyWord` is set. The field is only a
+  /// switch here: the searched keyword is what the title must contain.
+  List<Book> _filterSearchKeyword(
+    BookSource source,
+    String keyword,
+    List<Book> books,
+  ) {
+    if (source.checkKeyWord.isEmpty) return books;
+    final key = keyword.trim().toLowerCase();
+    if (key.isEmpty) return books;
+    return [
+      for (final book in books)
+        if (book.title.toLowerCase().contains(key)) book,
+    ];
+  }
+
+  /// One search URL per line. A whole-value script stays one target.
+  List<String> _searchTargets(String searchUrl) {
+    if (SourceDefinition.requestScriptOf(searchUrl) != null) {
+      return [searchUrl];
+    }
+    final lines = [
+      for (final line in searchUrl.split(RegExp(r'\r?\n')))
+        if (line.trim().isNotEmpty && !_isSearchComment(line)) line.trim(),
+    ];
+    if (lines.isEmpty) {
+      throw const SourceException('缺少必填字段 searchUrl。');
+    }
+    if (lines.length > 8) {
+      throw const SourceException('搜索地址最多 8 条。');
+    }
+    return lines;
+  }
+
+  bool _isSearchComment(String line) {
+    final trimmed = line.trimLeft();
+    return trimmed.startsWith('//') || trimmed.startsWith('#');
   }
 
   /// Loads one page of an explore category.
@@ -117,7 +202,7 @@ class SourceEngine {
     Map<String, String> exploreInfo = const {},
     Future<void>? abortTrigger,
   }) async {
-    _interpreter.session.clear();
+    final interpreter = _interpreter.withFreshSession();
     final rules = source.exploreRules;
     _requireRules(rules, 'ruleExplore', const ['bookList', 'name', 'bookUrl']);
     final response = await _fetch(
@@ -126,13 +211,45 @@ class SourceEngine {
       variables: {'page': page, ...exploreInfo},
       abortTrigger: abortTrigger,
     );
-    return _parseBookList(
+    return await _parseBookList(
       source,
       response,
       rules,
+      interpreter: interpreter,
       ruleSetName: 'ruleExplore',
       fallbackCategory: entry.title,
     );
+  }
+
+  /// Resolves a pure `@js:` / `<js>` explore URL, then parses the categories.
+  ///
+  /// Host-bridge scripts are not run. Static explore URLs are parsed as they
+  /// stand.
+  Future<ExploreKindSet> resolveExploreKinds(BookSource source) async {
+    final url = source.definition.exploreUrl ?? '';
+    final script = SourceDefinition.requestScriptOf(url);
+    if (script == null || !SourceDefinition.isSandboxedLibrary(script)) {
+      return source.exploreKindSet;
+    }
+    try {
+      final result = await _scriptRuntime.evaluate(
+        script,
+        globals: {'baseUrl': source.id},
+        library: source.sandboxedJsLib,
+      );
+      final text = switch (result) {
+        null => '',
+        String() => result,
+        Map() || List() => jsonEncode(result),
+        _ => result.toString(),
+      };
+      if (text.trim().isEmpty) {
+        return const ExploreKindSet(unsupportedReason: '发现脚本没有返回分类。');
+      }
+      return parseExploreKinds(text, sourceName: source.name);
+    } on SourceScriptException catch (error) {
+      return ExploreKindSet(unsupportedReason: error.message);
+    }
   }
 
   void _requireRules(
@@ -157,42 +274,120 @@ class SourceEngine {
     return value;
   }
 
-  List<Book> _parseBookList(
+  Future<List<Book>> _parseBookList(
     BookSource source,
     _Page response,
     Map<String, String> rules, {
+    required RuleInterpreter interpreter,
     required String ruleSetName,
     required String fallbackCategory,
-  }) {
-    final root = _ruleRoot(response.body, rules.values);
+  }) async {
+    final root = _ruleRoot(response.body, rules.values, interpreter);
     final books = <String, Book>{};
-    for (final element in _interpreter.select(
+    final items = await _selectList(
       root,
       _requiredRule(rules, ruleSetName, 'bookList'),
-    )) {
-      final title = _interpreter.extractFirst(element, rules['name']);
-      final url = _link(
-        response.url,
-        _interpreter.extractBookUrl(element, rules['bookUrl']),
+      source: source,
+      interpreter: interpreter,
+      raw: response.body,
+      ruleSet: ruleSetName,
+      field: 'bookList',
+    );
+    for (final element in items) {
+      final title = _bookName(
+        await _extractRule(
+          element,
+          rules['name'],
+          source: source,
+          interpreter: interpreter,
+          firstOnly: true,
+        ),
       );
-      if (title.isEmpty || url == null) continue;
-      final author = _interpreter.extractFirst(element, rules['author']);
-      final category = _interpreter.extractFirst(element, rules['kind']);
+      final rawUrl = SourceDefinition.isSandboxedPostProcess(rules['bookUrl'])
+          ? await _extractRule(
+              element,
+              rules['bookUrl'],
+              source: source,
+              interpreter: interpreter,
+              firstOnly: true,
+            )
+          : interpreter.extractBookUrl(element, rules['bookUrl']);
+      final url = _link(response.url, rawUrl);
+      if (title.isEmpty || url == null || !_allowsBookUrl(source, url)) {
+        continue;
+      }
+      final author = _bookAuthor(
+        await _extractRule(
+          element,
+          rules['author'],
+          source: source,
+          interpreter: interpreter,
+          firstOnly: true,
+        ),
+      );
+      final category = _kindList(
+        await _extractRule(
+          element,
+          rules['kind'],
+          source: source,
+          interpreter: interpreter,
+        ),
+      );
+      final intro = await _extractRule(
+        element,
+        rules['intro'],
+        source: source,
+        interpreter: interpreter,
+      );
+      final cover = await _extractRule(
+        element,
+        rules['coverUrl'],
+        source: source,
+        interpreter: interpreter,
+        firstOnly: true,
+      );
+      final latestChapter = _latestChapter(
+        await _extractRule(
+          element,
+          rules['lastChapter'],
+          source: source,
+          interpreter: interpreter,
+          firstOnly: true,
+        ),
+      );
+      final wordCount = _wordCount(
+        await _extractRule(
+          element,
+          rules['wordCount'],
+          source: source,
+          interpreter: interpreter,
+          firstOnly: true,
+        ),
+      );
+      final updatedAt = _chapterUpdatedAt(
+        await _extractRule(
+          element,
+          rules['updateTime'],
+          source: source,
+          interpreter: interpreter,
+          firstOnly: true,
+        ),
+      );
       final id = '${source.id}::$url';
       books[id] = Book(
         id: id,
         title: title,
         author: author.isEmpty ? '作者未提供' : author,
-        description: _interpreter.extract(element, rules['intro']),
+        description: intro,
         category: category.isEmpty ? fallbackCategory : category,
         coverStyle: books.length % 6,
         sourceLabel: source.name,
         sourceId: source.id,
         url: url.toString(),
-        coverUrl: _link(
-          response.url,
-          _interpreter.extractFirst(element, rules['coverUrl']),
-        )?.toString(),
+        coverUrl: _link(response.url, cover)?.toString(),
+        latestChapter: latestChapter,
+        wordCount: wordCount,
+        updatedAt: updatedAt,
         provenance: '来自你导入的书源 ${source.name}，请确认内容使用授权。',
         addedAt: DateTime.now(),
       );
@@ -201,9 +396,21 @@ class SourceEngine {
   }
 
   /// Refreshes descriptive fields without loading or replacing the chapter list.
-  Future<Book> refreshBookInfo(BookSource source, Book result) async {
-    _interpreter.session.clear();
-    return (await _loadBookInfo(source, result)).book;
+  ///
+  /// [canReName] follows Legado: a cover refresh passes false so an existing
+  /// title and author stay put even when the source allows renaming.
+  Future<Book> refreshBookInfo(
+    BookSource source,
+    Book result, {
+    bool canReName = true,
+  }) async {
+    final interpreter = _interpreter.withFreshSession();
+    return (await _loadBookInfo(
+      source,
+      result,
+      interpreter: interpreter,
+      canReName: canReName,
+    )).book;
   }
 
   /// Loads a same-origin image through the source transport security policy.
@@ -220,8 +427,13 @@ class SourceEngine {
     try {
       // Covers hit the same host, so they share the source's rate budget.
       await _rateLimiters.acquire(source.id, source.concurrentRate);
+      final headerOverride = await _resolveHeaderScript(source, const {});
       final response = await _transport.execute(
-        _planner.plan(source, requested.toString()),
+        _planner.plan(
+          source,
+          requested.toString(),
+          headerOverride: headerOverride,
+        ),
         policy: SourceNetworkPolicy(allowedOrigins: {declared.origin}),
         abortTrigger: abortTrigger,
         decodeText: false,
@@ -252,10 +464,11 @@ class SourceEngine {
     Book result, {
     Future<void>? abortTrigger,
   }) async {
-    _interpreter.session.clear();
+    final interpreter = _interpreter.withFreshSession();
     final info = await _loadBookInfo(
       source,
       result,
+      interpreter: interpreter,
       abortTrigger: abortTrigger,
     );
     final tocRules = source.tocRules;
@@ -264,21 +477,31 @@ class SourceEngine {
       'chapterName',
       'chapterUrl',
     ]);
-    final tocLink = _interpreter.extractFirst(
+    final tocLink = await _extractRule(
       info.root,
       source.infoRules['tocUrl'],
+      source: source,
+      interpreter: interpreter,
+      firstOnly: true,
     );
     final tocUri = tocLink.isEmpty
         ? info.detail.url
         : _link(info.detail.url, tocLink);
     if (tocUri == null) throw const SourceException('目录地址不是有效的 HTTP(S) 链接。');
+    // 目录规则以 - 开头时倒序，以 + 开头时明确保持原序。这和 Legado 在
+    // 默认不反转书架目录时的最终顺序一致。
+    final tocOrder = _tocOrder(
+      _requiredRule(tocRules, 'ruleToc', 'chapterList'),
+    );
     final chapters = <String, Chapter>{};
-    final visitedTocPages = <String>{};
-    var nextTocUri = tocUri;
+    final visitedTocPages = <Uri>{};
+    var pages = [tocUri].iterator;
+    var readNextLinks = true;
     var stalledPages = 0;
-    for (var page = 0; ; page++) {
+    for (var page = 0; pages.moveNext(); page++) {
       await _throwIfCancelled(abortTrigger);
-      if (!visitedTocPages.add(nextTocUri.toString())) break;
+      final nextTocUri = pages.current;
+      if (!visitedTocPages.add(nextTocUri)) break;
       // 到请求次数上限时保留已解析的目录：长篇书籍的目录可能有上百页，截断这里
       // 会整本书加不进书架，而丢掉尾部章节比“完全无法阅读”要好得多。
       if (page >= _maxTocPages) break;
@@ -289,25 +512,76 @@ class SourceEngine {
               nextTocUri.toString(),
               abortTrigger: abortTrigger,
             );
-      final tocRoot = _ruleRoot(toc.body, tocRules.values);
+      final tocRoot = _ruleRoot(toc.body, tocRules.values, interpreter);
       final knownChapters = chapters.length;
-      for (final element in _interpreter.select(
+      final items = await _selectList(
         tocRoot,
-        _requiredRule(tocRules, 'ruleToc', 'chapterList'),
-      )) {
-        final title = _interpreter.extractFirst(
+        tocOrder.rule,
+        source: source,
+        interpreter: interpreter,
+        raw: toc.body,
+        ruleSet: 'ruleToc',
+        field: 'chapterList',
+      );
+      for (final element in items) {
+        final title = await _extractRule(
           element,
           tocRules['chapterName'],
+          source: source,
+          interpreter: interpreter,
+          firstOnly: true,
         );
-        final url = _link(
-          toc.url,
-          _interpreter.extractFirst(element, tocRules['chapterUrl']),
+        final rawUrl = await _extractRule(
+          element,
+          tocRules['chapterUrl'],
+          source: source,
+          interpreter: interpreter,
+          firstOnly: true,
         );
-        if (title.isEmpty || url == null) continue;
-        chapters[url.toString()] = Chapter(
-          id: url.toString(),
+        final url = _link(toc.url, rawUrl);
+        if (title.isEmpty) continue;
+        final vipFlag = await _extractRule(
+          element,
+          tocRules['isVip'],
+          source: source,
+          interpreter: interpreter,
+          firstOnly: true,
+        );
+        final volumeFlag = await _extractRule(
+          element,
+          tocRules['isVolume'],
+          source: source,
+          interpreter: interpreter,
+          firstOnly: true,
+        );
+        final volume = _isSetFlag(volumeFlag);
+        // 分卷常常没有链接。Legado 仍把它留在目录里，而不是整行丢掉。
+        if (url == null && !volume) continue;
+        final payFlag = await _extractRule(
+          element,
+          tocRules['isPay'],
+          source: source,
+          interpreter: interpreter,
+          firstOnly: true,
+        );
+        final updatedAt = _chapterUpdatedAt(
+          await _extractRule(
+            element,
+            tocRules['updateTime'],
+            source: source,
+            interpreter: interpreter,
+            firstOnly: true,
+          ),
+        );
+        final key = url?.toString() ?? 'volume:${chapters.length}:$title';
+        chapters[key] = Chapter(
+          id: key,
           title: title,
-          url: url.toString(),
+          url: url?.toString(),
+          vip: _isSetFlag(vipFlag),
+          paid: _isSetFlag(payFlag),
+          volume: volume,
+          updatedAt: updatedAt,
         );
         if (chapters.length > _maxChapters) {
           throw const SourceException('目录超过 $_maxChapters 章，已停止导入，未保存截断结果。');
@@ -317,27 +591,101 @@ class SourceEngine {
       // 书源可能给出永不重复的“下一页”地址却一直返回相同内容，此时同样保留
       // 已解析的目录，避免为了一个坏掉的翻页规则让整本书无法阅读。
       if (stalledPages >= _maxStalledTocPages) break;
-      final nextValue = _interpreter.extractFirst(
+      if (!readNextLinks) continue;
+      final nextValue = await _extractRule(
         tocRoot,
         tocRules['nextTocUrl'],
+        source: source,
+        interpreter: interpreter,
+        firstOnly: page > 0,
       );
-      if (nextValue.isEmpty) break;
-      final parsedNext = _link(toc.url, nextValue);
-      if (parsedNext == null) {
-        throw const SourceException('目录下一页地址不是有效的同源 HTTP(S) 链接。');
-      }
-      nextTocUri = parsedNext;
+      final links = _paginationLinks(
+        toc,
+        nextValue,
+        firstPage: page == 0,
+        invalidLinkMessage: '目录下一页地址不是有效的同源 HTTP(S) 链接。',
+      );
+      // Only a single first-page link starts a chain.
+      readNextLinks = links.length == 1;
+      pages = links.iterator;
     }
     if (chapters.isEmpty) {
       throw const SourceException('没有解析到章节。请检查书源目录规则或网站是否需要登录。');
     }
-    return info.book.copyWith(chapters: chapters.values.toList());
+    final ordered = tocOrder.reverse
+        ? chapters.values.toList().reversed.toList()
+        : chapters.values.toList();
+    final formatted = await _formatChapterTitles(source, ordered);
+    return info.book.copyWith(chapters: formatted);
+  }
+
+  static ({String rule, bool reverse}) _tocOrder(String rule) {
+    final trimmed = rule.trimLeft();
+    if (trimmed.startsWith('-')) {
+      return (rule: trimmed.substring(1).trimLeft(), reverse: true);
+    }
+    if (trimmed.startsWith('+')) {
+      return (rule: trimmed.substring(1).trimLeft(), reverse: false);
+    }
+    return (rule: rule, reverse: false);
+  }
+
+  /// Rewrites catalog titles with a pure `formatJs`. A script that names
+  /// `java`, `Packages`, or `fetch` is skipped. A blank result keeps the title.
+  Future<List<Chapter>> _formatChapterTitles(
+    BookSource source,
+    List<Chapter> chapters,
+  ) async {
+    final script = source.tocRules['formatJs']?.trim() ?? '';
+    if (script.isEmpty || !SourceDefinition.isSandboxedLibrary(script)) {
+      return chapters;
+    }
+    final formatted = <Chapter>[];
+    for (var index = 0; index < chapters.length; index++) {
+      final chapter = chapters[index];
+      String? next;
+      try {
+        final result = await _scriptRuntime.evaluate(
+          script,
+          globals: {
+            'index': index + 1,
+            'title': chapter.title,
+            'baseUrl': source.id,
+          },
+          library: source.sandboxedJsLib,
+        );
+        if (result is String) {
+          final trimmed = result.trim();
+          if (trimmed.isNotEmpty && trimmed != chapter.title) {
+            next = trimmed.length <= 200 ? trimmed : trimmed.substring(0, 200);
+          }
+        }
+      } on SourceScriptException {
+        next = null;
+      }
+      formatted.add(
+        next == null
+            ? chapter
+            : Chapter(
+                id: chapter.id,
+                title: next,
+                url: chapter.url,
+                vip: chapter.vip,
+                paid: chapter.paid,
+                volume: chapter.volume,
+                updatedAt: chapter.updatedAt,
+              ),
+      );
+    }
+    return formatted;
   }
 
   Future<({Book book, _Page detail, RuleNode root})> _loadBookInfo(
     BookSource source,
     Book result, {
+    required RuleInterpreter interpreter,
     Future<void>? abortTrigger,
+    bool canReName = true,
   }) async {
     if (result.url == null) throw const SourceException('这本书没有可用的详情地址。');
     final detail = await _fetch(
@@ -346,20 +694,102 @@ class SourceEngine {
       abortTrigger: abortTrigger,
     );
     final rules = source.infoRules;
-    final root = _ruleRoot(detail.body, rules.values);
-    final title = _interpreter.extractFirst(root, rules['name']);
-    final author = _interpreter.extractFirst(root, rules['author']);
-    final intro = _interpreter.extract(root, rules['intro']);
+    var root = _ruleRoot(detail.body, rules.values, interpreter);
+    final initRule = rules['init']?.trim() ?? '';
+    // 详情 init 把后面的书名、作者、目录链接收进同一范围。带脚本或宿主桥的
+    // init 不执行，范围保持整页。
+    if (initRule.isNotEmpty &&
+        SourceDefinition.isSandboxedLibrary(initRule) &&
+        !_infoInitScript.hasMatch(initRule)) {
+      root = interpreter.scope(root, initRule);
+    }
+    final title = _bookName(
+      await _extractRule(
+        root,
+        rules['name'],
+        source: source,
+        interpreter: interpreter,
+        firstOnly: true,
+      ),
+    );
+    final author = _bookAuthor(
+      await _extractRule(
+        root,
+        rules['author'],
+        source: source,
+        interpreter: interpreter,
+        firstOnly: true,
+      ),
+    );
+    final intro = await _extractRule(
+      root,
+      rules['intro'],
+      source: source,
+      interpreter: interpreter,
+    );
+    final kind = _kindList(
+      await _extractRule(
+        root,
+        rules['kind'],
+        source: source,
+        interpreter: interpreter,
+      ),
+    );
     final coverUrl = _link(
       detail.url,
-      _interpreter.extractFirst(root, rules['coverUrl']),
+      await _extractRule(
+        root,
+        rules['coverUrl'],
+        source: source,
+        interpreter: interpreter,
+        firstOnly: true,
+      ),
     )?.toString();
+    final latestChapter = _latestChapter(
+      await _extractRule(
+        root,
+        rules['lastChapter'],
+        source: source,
+        interpreter: interpreter,
+        firstOnly: true,
+      ),
+    );
+    final wordCount = _wordCount(
+      await _extractRule(
+        root,
+        rules['wordCount'],
+        source: source,
+        interpreter: interpreter,
+        firstOnly: true,
+      ),
+    );
+    final updatedAt = _chapterUpdatedAt(
+      await _extractRule(
+        root,
+        rules['updateTime'],
+        source: source,
+        interpreter: interpreter,
+        firstOnly: true,
+      ),
+    );
+    // canReName 是书源上的开关，不是从页面里取的值。没写时保留搜索得到的书名和作者。
+    final allowRename =
+        canReName && (rules['canReName']?.trim().isNotEmpty ?? false);
     return (
       book: result.copyWith(
-        title: title.isEmpty ? null : title,
-        author: author.isEmpty ? null : author,
+        title: _renamedField(title, result.title, allowRename: allowRename),
+        author: _renamedField(
+          author,
+          result.author,
+          allowRename: allowRename,
+          placeholder: result.author == '作者未提供',
+        ),
         description: intro.isEmpty ? null : intro,
+        category: kind.isEmpty ? null : kind,
         coverUrl: coverUrl,
+        latestChapter: latestChapter.isEmpty ? null : latestChapter,
+        wordCount: wordCount.isEmpty ? null : wordCount,
+        updatedAt: updatedAt.isEmpty ? null : updatedAt,
       ),
       detail: detail,
       root: root,
@@ -367,12 +797,26 @@ class SourceEngine {
   }
 
   /// Loads chapter content, cancelling in-flight source transport when asked.
+  /// [nextChapterUrl] marks where pagination must stop, not a URL to fetch.
   Future<Chapter> loadChapter(
     BookSource source,
     Chapter chapter, {
     Future<void>? abortTrigger,
+    String? nextChapterUrl,
   }) async {
     final interpreter = _interpreter.withFreshSession();
+    if (chapter.volume && chapter.url == null) {
+      final note = chapter.updatedAt.trim();
+      return Chapter(
+        id: chapter.id,
+        title: chapter.title,
+        vip: chapter.vip,
+        paid: chapter.paid,
+        volume: true,
+        updatedAt: chapter.updatedAt,
+        paragraphs: [note.isEmpty ? chapter.title : note],
+      );
+    }
     if (chapter.url == null) throw const SourceException('章节没有正文地址。');
     final rules = source.contentRules;
     final contentRule = _requiredRule(rules, 'ruleContent', 'content');
@@ -391,11 +835,16 @@ class SourceEngine {
         RegExp(r'</?[a-zA-Z][^>]*>').hasMatch(contentRule);
     final paragraphs = <String>[];
     final visited = <String>{};
-    var nextUrl = chapter.url!;
+    var pages = [chapter.url!].iterator;
+    var readNextLinks = true;
     var resolvedTitle = '';
+    RuleNode? firstRoot;
+    Uri? firstPageUrl;
+    Uri? nextChapterBoundary;
 
-    for (var page = 0; ; page++) {
+    for (var page = 0; pages.moveNext(); page++) {
       await _throwIfCancelled(abortTrigger);
+      final nextUrl = pages.current;
       if (!visited.add(nextUrl)) break;
       // 达到安全上限时保留已经取到的正文停下，而不是丢掉整章。真实书源里一章
       // 被拆成十几二十页很常见，Legado 本身也只靠 URL 去重来防止死循环。
@@ -405,7 +854,24 @@ class SourceEngine {
         nextUrl,
         abortTrigger: abortTrigger,
       );
-      final root = _ruleRoot(response.body, rules.values);
+      if (page == 0 && nextChapterUrl != null) {
+        nextChapterBoundary = _link(
+          response.url,
+          nextChapterUrl,
+        )?.removeFragment();
+      }
+      // An alias may redirect a chapter or pagination link to the next chapter.
+      if (response.url.removeFragment() == nextChapterBoundary) {
+        if (page > 0) continue;
+        if (response.requestUrl.removeFragment() != nextChapterBoundary) {
+          throw const SourceException('章节链接跳转到了下一章，未保存正文。');
+        }
+      }
+      final root = _ruleRoot(response.body, rules.values, interpreter);
+      if (page == 0) {
+        firstRoot = root;
+        firstPageUrl = response.url;
+      }
       final extracted = await _extractRule(
         root,
         contentRule,
@@ -429,19 +895,55 @@ class SourceEngine {
           firstOnly: true,
         );
       }
+      if (!readNextLinks) continue;
       final nextValue = await _extractRule(
         root,
         nextRule,
         source: source,
         interpreter: interpreter,
-        firstOnly: true,
+        firstOnly: page > 0,
       );
-      if (nextValue.isEmpty) break;
-      final nextUri = _link(response.url, nextValue);
-      if (nextUri == null) {
-        throw const SourceException('正文下一页地址不是有效的同源 HTTP(S) 链接。');
+      final links = _paginationLinks(
+        response,
+        nextValue,
+        firstPage: page == 0,
+        invalidLinkMessage: '正文下一页地址不是有效的同源 HTTP(S) 链接。',
+      );
+      // Count the next-chapter link when choosing the pagination mode.
+      readNextLinks = links.length == 1;
+      // 不拼入下一章：同一正文地址可能带不同的页面锚点，查询参数仍有效。
+      pages = links
+          .where((uri) => uri.removeFragment() != nextChapterBoundary)
+          .map((uri) => uri.toString())
+          .iterator;
+    }
+
+    final subRule = rules['subContent']?.trim() ?? '';
+    final subRoot = firstRoot;
+    final subPage = firstPageUrl;
+    // 副文跟在正文后面。取到 http(s) 地址时只请求同源页面；带 java、Packages
+    // 或 fetch 的规则不执行。
+    if (subRoot != null &&
+        subPage != null &&
+        subRule.isNotEmpty &&
+        SourceDefinition.isSandboxedLibrary(subRule)) {
+      final raw = (await _extractRule(
+        subRoot,
+        subRule,
+        source: source,
+        interpreter: interpreter,
+      )).trim();
+      if (raw.isNotEmpty) {
+        paragraphs.addAll(
+          await _subContentParagraphs(
+            source,
+            subPage,
+            raw,
+            nextChapterBoundary: nextChapterBoundary,
+            abortTrigger: abortTrigger,
+          ),
+        );
       }
-      nextUrl = nextUri.toString();
     }
 
     final title = resolvedTitle.isEmpty ? chapter.title : resolvedTitle;
@@ -470,14 +972,48 @@ class SourceEngine {
       chapterTitle: title,
     );
     if (normalized.isEmpty) {
-      throw const SourceException('没有解析到正文。请检查规则；不支持需要脚本或付费解锁的章节。');
+      throw SourceException(
+        chapter.vip && !chapter.paid
+            ? '这一章标记为付费，当前不会解锁。'
+            : '没有解析到正文。请检查规则；不支持需要脚本或付费解锁的章节。',
+      );
     }
     return Chapter(
       id: chapter.id,
       title: title,
       url: chapter.url,
       paragraphs: normalized,
+      vip: chapter.vip,
+      paid: chapter.paid,
+      volume: chapter.volume,
+      updatedAt: chapter.updatedAt,
     );
+  }
+
+  Future<List<RuleNode>> _selectList(
+    RuleNode root,
+    String rule, {
+    required BookSource source,
+    required RuleInterpreter interpreter,
+    required String raw,
+    required String ruleSet,
+    required String field,
+  }) async {
+    if (!SourceDefinition.isSandboxedPostProcessField(ruleSet, field, rule)) {
+      return interpreter.select(root, rule);
+    }
+    final value = await _extractRule(
+      root,
+      rule,
+      source: source,
+      interpreter: interpreter,
+      rawSource: raw,
+    );
+    try {
+      return interpreter.nodesFromScriptList(value);
+    } on FormatException catch (error) {
+      throw SourceException(error.message);
+    }
   }
 
   Future<String> _extractRule(
@@ -486,6 +1022,7 @@ class SourceEngine {
     required BookSource source,
     required RuleInterpreter interpreter,
     bool firstOnly = false,
+    String rawSource = '',
   }) async {
     try {
       return await interpreter.extractWithScripts(
@@ -493,6 +1030,8 @@ class SourceEngine {
         rule,
         scriptRuntime: _scriptRuntime,
         globals: {'baseUrl': source.id},
+        library: source.sandboxedJsLib,
+        rawSource: rawSource,
         firstOnly: firstOnly,
       );
     } on SourceScriptException catch (error) {
@@ -516,19 +1055,108 @@ class SourceEngine {
     }
   }
 
+  Future<Map<String, String>?> _resolveHeaderScript(
+    BookSource source,
+    Map<String, Object?> variables,
+  ) async {
+    final script = source.headerScript;
+    if (script == null) return null;
+    final result = await _scriptRuntime.evaluate(
+      script,
+      globals: {...variables, 'baseUrl': source.id},
+      library: source.sandboxedJsLib,
+    );
+    final Object? decoded;
+    try {
+      decoded = switch (result) {
+        Map() => result,
+        String() => jsonDecode(result),
+        _ => null,
+      };
+    } on FormatException {
+      throw const SourceScriptException(
+        SourceScriptErrorKind.evaluation,
+        '书源请求头脚本没有返回对象。',
+      );
+    }
+    if (decoded is! Map) {
+      throw const SourceScriptException(
+        SourceScriptErrorKind.evaluation,
+        '书源请求头脚本没有返回对象。',
+      );
+    }
+    try {
+      return SourceDefinition.headerFields(Map<Object?, Object?>.from(decoded));
+    } on FormatException catch (error) {
+      throw SourceScriptException(
+        SourceScriptErrorKind.evaluation,
+        error.message,
+      );
+    }
+  }
+
+  Future<({String template, Map<String, Object?> variables})>
+  _resolveTemplateExpressions(
+    BookSource source,
+    String template,
+    Map<String, Object?> variables,
+  ) async {
+    final matches = RegExp(r'\{\{(.*?)\}\}').allMatches(template).toList();
+    var text = template;
+    final extra = <String, Object?>{};
+    var index = 0;
+    for (final match in matches.reversed) {
+      final expr = match[1]!.trim();
+      if (expr.isEmpty || SourceDefinition.isPlainTemplateName(expr)) continue;
+      if (!SourceDefinition.isSandboxedLibrary(expr)) {
+        throw const SourceScriptException(
+          SourceScriptErrorKind.unsupported,
+          '模板表达式需要宿主接口，沙箱不能执行。',
+        );
+      }
+      final value = await _scriptRuntime.evaluate(
+        expr,
+        globals: {...variables, 'baseUrl': source.id},
+        library: source.sandboxedJsLib,
+      );
+      final rendered = switch (value) {
+        null => '',
+        String() => value,
+        num() || bool() => value.toString(),
+        Map() || List() => jsonEncode(value),
+        _ => value.toString(),
+      };
+      if (rendered.length > 8192) {
+        throw const SourceScriptException(
+          SourceScriptErrorKind.invalidInput,
+          '模板表达式结果过大。',
+        );
+      }
+      final name = '__expr$index';
+      index++;
+      extra[name] = rendered;
+      text = text.replaceRange(match.start, match.end, '{{$name}}');
+    }
+    return (template: text, variables: {...variables, ...extra});
+  }
+
   Future<String> _resolveRequestTemplate(
     BookSource source,
     String template,
     Map<String, Object?> variables,
   ) async {
-    final match = RegExp(
-      r'^\s*<js>([\s\S]*)</js>\s*$',
-      caseSensitive: false,
-    ).firstMatch(template);
-    if (match == null) return template;
+    final script = SourceDefinition.requestScriptOf(template);
+    if (script == null) return template;
+    if (!SourceDefinition.isSandboxedLibrary(script)) {
+      throw const SourceScriptException(
+        SourceScriptErrorKind.unsupported,
+        '书源请求脚本需要宿主接口，沙箱不能执行。',
+      );
+    }
     final result = await _scriptRuntime.evaluate(
-      match[1]!,
+      script,
       globals: {...variables, 'baseUrl': source.id},
+      library: source.sandboxedJsLib,
     );
     if (result is! String || result.trim().isEmpty) {
       throw const SourceScriptException(
@@ -545,6 +1173,7 @@ class SourceEngine {
     Map<String, Object?> variables = const {},
     Future<void>? abortTrigger,
   }) async {
+    final merged = <String, Object?>{...source.sourceVariables, ...variables};
     final declared = Uri.tryParse(source.id);
     if (declared == null ||
         !SourceImporter.isHttpUrl(declared) ||
@@ -558,24 +1187,51 @@ class SourceEngine {
       // 16-source 换源 search is running concurrently. Waiting happens before the
       // template is resolved so a queued request never holds a resolved URL that
       // could go stale while it waits.
-      await _rateLimiters.acquire(source.id, source.concurrentRate);
+      final healthRequests = SourceHealthRequestScope.forRequest(abortTrigger);
+      Future<void> acquire() => _rateLimiters.acquire(
+        source.id,
+        source.concurrentRate,
+        isStopped: healthRequests == null
+            ? null
+            : () => healthRequests.isStopped,
+      );
+      await acquire();
       await _throwIfCancelled(abortTrigger);
       final resolvedTemplate = await _resolveRequestTemplate(
         source,
         template,
-        variables,
+        merged,
       );
-      final plan = _planner.plan(
+      final expanded = await _resolveTemplateExpressions(
         source,
         resolvedTemplate,
-        variables: variables,
+        merged,
       );
-      final response = await _transport.execute(
-        plan,
-        policy: SourceNetworkPolicy(allowedOrigins: {declared.origin}),
-        abortTrigger: abortTrigger,
+      final headerOverride = await _resolveHeaderScript(source, merged);
+      final plan = _planner.plan(
+        source,
+        expanded.template,
+        variables: expanded.variables,
+        headerOverride: headerOverride,
       );
-      return _Page(response.finalUri, response.text);
+      final policy = SourceNetworkPolicy(allowedOrigins: {declared.origin});
+      final response = healthRequests == null
+          ? await _transport.execute(
+              plan,
+              policy: policy,
+              abortTrigger: abortTrigger,
+            )
+          : await healthRequests.execute(
+              _transport,
+              plan,
+              policy: policy,
+              acquire: acquire,
+            );
+      return _Page(
+        response.finalUri,
+        response.text,
+        requestUrl: response.requestUri,
+      );
     } on SourceScriptException catch (error) {
       throw SourceException(error.message);
     } on SourceRuntimeException catch (error) {
@@ -604,8 +1260,12 @@ class SourceEngine {
     }
   }
 
-  RuleNode _ruleRoot(String content, Iterable<String> rules) {
-    if (rules.any(_interpreter.isJsonRule)) {
+  RuleNode _ruleRoot(
+    String content,
+    Iterable<String> rules,
+    RuleInterpreter interpreter,
+  ) {
+    if (rules.any(interpreter.isJsonRule)) {
       try {
         final decoded = jsonDecode(content);
         _checkJsonTree(decoded);
@@ -673,6 +1333,169 @@ class SourceEngine {
     }
   }
 
+  static final _infoInitScript = RegExp(
+    r'@js:|<js>|</js>|@webjs:|<webjs>',
+    caseSensitive: false,
+  );
+
+  static final _bookNameNoise = RegExp(r'\s+作\s*者.*|\s+\S+\s+著');
+  static final _bookAuthorNoise = RegExp(r'^\s*作\s*者[:：\s]+|\s+著');
+
+  /// Drops a trailing author credit from a book title, matching Legado.
+  static String _bookName(String value) =>
+      value.replaceAll(_bookNameNoise, '').trim();
+
+  /// Drops a leading 作者 label or a trailing 著 from an author name.
+  static String _bookAuthor(String value) =>
+      value.replaceAll(_bookAuthorNoise, '').trim();
+
+  /// Joins every category the rule matched. Legado keeps at most 1000 characters.
+  static String _kindList(String value) {
+    final parts = [
+      for (final raw in value.split(RegExp(r'\r?\n')))
+        if (raw.trim().isNotEmpty) raw.trim(),
+    ];
+    if (parts.isEmpty) return '';
+    final joined = parts.join(',');
+    if (joined.length <= 1000) return joined;
+    return joined.substring(0, 1000);
+  }
+
+  /// Keeps a chapter title short enough to show on a result row.
+  static String _latestChapter(String value) {
+    final trimmed = value.trim().replaceAll(RegExp(r'\s+'), ' ');
+    const maxLength = 120;
+    if (trimmed.length <= maxLength) return trimmed;
+    return trimmed.substring(0, maxLength);
+  }
+
+  /// Appends Legado's `subContent`. A same-origin URL is fetched; anything else
+  /// is extra text. Another host is dropped instead of being requested.
+  Future<List<String>> _subContentParagraphs(
+    BookSource source,
+    Uri pageUrl,
+    String raw, {
+    required Uri? nextChapterBoundary,
+    Future<void>? abortTrigger,
+  }) async {
+    final lower = raw.toLowerCase();
+    var text = raw;
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      final uri = _link(pageUrl, raw);
+      if (uri == null || uri.removeFragment() == nextChapterBoundary) {
+        return const [];
+      }
+      final response = await _fetch(
+        source,
+        uri.toString(),
+        abortTrigger: abortTrigger,
+      );
+      if (response.url.removeFragment() == nextChapterBoundary) return const [];
+      text = response.body;
+    }
+    if (RegExp(r'</?[a-zA-Z][^>]*>').hasMatch(text)) {
+      return _paragraphs(_fragment(text));
+    }
+    return text
+        .split(RegExp(r'\n+'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+  }
+
+  /// Keeps a toc update-time label short enough for a catalog row.
+  static String _chapterUpdatedAt(String value) {
+    final trimmed = value.trim().replaceAll(RegExp(r'\s+'), ' ');
+    const maxLength = 40;
+    if (trimmed.length <= maxLength) return trimmed;
+    return trimmed.substring(0, maxLength);
+  }
+
+  /// Returns [extracted] when it may replace [current], otherwise null.
+  static String? _renamedField(
+    String extracted,
+    String current, {
+    required bool allowRename,
+    bool placeholder = false,
+  }) {
+    final next = extracted.trim();
+    if (next.isEmpty) return null;
+    if (placeholder || current.trim().isEmpty) return next;
+    return allowRename ? next : null;
+  }
+
+  /// Legado shows a pure number as 字 / 万字 and keeps any other label as-is.
+  static String _wordCount(String value) {
+    final trimmed = value.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (trimmed.isEmpty) return '';
+    if (RegExp(r'^[0-9]+$').hasMatch(trimmed)) {
+      final words = int.tryParse(trimmed);
+      if (words == null || words <= 0) return '';
+      if (words > 10000) {
+        final text = (words / 10000).toStringAsFixed(1);
+        final compact = text.endsWith('.0')
+            ? text.substring(0, text.length - 2)
+            : text;
+        return '$compact万字';
+      }
+      return '$words字';
+    }
+    const maxLength = 40;
+    if (trimmed.length <= maxLength) return trimmed;
+    return trimmed.substring(0, maxLength);
+  }
+
+  bool _isSetFlag(String value) {
+    final flag = value.trim().toLowerCase();
+    return flag.isNotEmpty && flag != '0' && flag != 'false' && flag != '否';
+  }
+
+  bool _allowsBookUrl(BookSource source, Uri url) {
+    final pattern = source.bookUrlPattern;
+    if (pattern.isEmpty || !SourceRuleSupport.isSafeRegex(pattern, '')) {
+      return true;
+    }
+    try {
+      return RegExp(pattern).hasMatch(url.toString());
+    } on FormatException {
+      return true;
+    }
+  }
+
+  Set<Uri> _paginationLinks(
+    _Page page,
+    String value, {
+    required bool firstPage,
+    required String invalidLinkMessage,
+  }) {
+    Iterable<String> values = LineSplitter.split(value);
+    final trimmed = value.trimLeft();
+    if (trimmed.startsWith('[')) {
+      try {
+        // JSONPath and sandboxed scripts can return an array of URLs.
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List && decoded.every((item) => item is String)) {
+          values = decoded.cast<String>();
+        }
+      } on FormatException {
+        // The first relative URL can also start with '['.
+      }
+    }
+    final links = <Uri>{};
+    for (final raw in values) {
+      if (raw.trim().isEmpty) continue;
+      final link = _link(page.url, raw);
+      if (link == null) throw SourceException(invalidLinkMessage);
+      links.add(link);
+      if (!firstPage) break;
+    }
+    if (firstPage) {
+      links.remove(page.requestUrl);
+      links.remove(page.url);
+    }
+    return links;
+  }
+
   Uri? _link(Uri base, String value) {
     if (value.trim().isEmpty) return null;
     try {
@@ -728,7 +1551,8 @@ class SourceEngine {
 }
 
 class _Page {
-  const _Page(this.url, this.body);
+  const _Page(this.url, this.body, {required this.requestUrl});
   final Uri url;
+  final Uri requestUrl;
   final String body;
 }

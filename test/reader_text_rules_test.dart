@@ -83,6 +83,86 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('changing a global rule refreshes an already mounted reader', (
+    tester,
+  ) async {
+    final book = controller.book('public-fusheng')!;
+    final raw = book.chapters.first.paragraphs.first;
+    await openReader(tester, bookId: book.id);
+    expect(visibleParagraphs(tester), contains('余生'));
+    final anchor = controller.book(book.id)!.position.toJson();
+
+    await tester.runAsync(
+      () => controller.saveGlobalTextRule(
+        needle: '余生',
+        replacement: '此生',
+        scope: book.title,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(visibleParagraphs(tester), contains('此生'));
+    expect(controller.book(book.id)!.chapters.first.paragraphs.first, raw);
+    expect(controller.book(book.id)!.position.toJson(), anchor);
+  });
+
+  for (final flow in ReaderFlow.values) {
+    testWidgets('${flow.name} reader refreshes display-only chapter titles', (
+      tester,
+    ) async {
+      final book = controller.book('public-fusheng')!;
+      final chapter = book.chapters.first;
+      final rawTitle = chapter.title;
+      final cleanTitle = rawTitle.replaceAll('一', '壹');
+      expect(cleanTitle, isNot(rawTitle));
+      await tester.runAsync(
+        () =>
+            controller.updateSettings(controller.settings.copyWith(flow: flow)),
+      );
+      await openReader(tester, bookId: book.id);
+      final anchor = controller.book(book.id)!.position.toJson();
+      final rawBody = visibleParagraphs(tester);
+      expect(rawBody, contains('一'));
+
+      final body = find.byKey(Key('reader-${flow.name}-view'));
+      final footer = find.byKey(const Key('reader-footer-chapter'));
+      void expectTitle(String title) {
+        expect(
+          find.descendant(of: body, matching: find.text(title)),
+          findsOneWidget,
+        );
+        expect(tester.widget<Text>(footer).data, title);
+      }
+
+      expectTitle(rawTitle);
+      await tester.runAsync(
+        () => controller.saveGlobalTextRule(
+          needle: '一',
+          replacement: '壹',
+          scope: book.title,
+          scopeTitle: true,
+          scopeContent: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expectTitle(cleanTitle);
+      expect(visibleParagraphs(tester), rawBody);
+
+      for (final cleanText in [false, true]) {
+        await tester.runAsync(
+          () => controller.updateSettings(
+            controller.settings.copyWith(cleanText: cleanText),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expectTitle(cleanText ? cleanTitle : rawTitle);
+      }
+      final current = controller.book(book.id)!;
+      expect(current.chapters.first.toJson(), chapter.toJson());
+      expect(current.position.toJson(), anchor);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('scrolling reader and notes retain raw paragraph anchors', (
     tester,
   ) async {

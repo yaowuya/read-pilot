@@ -48,15 +48,15 @@ class ConcurrentRateLimiter {
   /// Calls are serialised through a tail future so concurrent callers cannot
   /// both observe a free slot; that mirrors legado running the check inside a
   /// `synchronized` block.
-  Future<void> acquire() {
-    final next = _tail.then((_) => _waitForSlot());
+  Future<void> acquire({bool Function()? isStopped}) {
+    final next = _tail.then((_) => _waitForSlot(isStopped));
     // Errors never propagate here, but keep the chain alive regardless.
     _tail = next.catchError((Object _) {});
     return next;
   }
 
-  Future<void> _waitForSlot() async {
-    while (true) {
+  Future<void> _waitForSlot(bool Function()? isStopped) async {
+    while (isStopped?.call() != true) {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (now >= _windowStart + interval) {
         _windowStart = now;
@@ -87,7 +87,11 @@ class ConcurrentRateLimiters {
   /// The declaration is re-read on every call so editing a source's
   /// `concurrentRate` takes effect without restarting the app; when it changes,
   /// the previous window is dropped rather than carried over.
-  Future<void> acquire(String sourceKey, String? sourceConcurrentRate) async {
+  Future<void> acquire(
+    String sourceKey,
+    String? sourceConcurrentRate, {
+    bool Function()? isStopped,
+  }) async {
     final raw = (sourceConcurrentRate ?? '').trim();
     if (_declared[sourceKey] != raw) {
       _declared[sourceKey] = raw;
@@ -98,7 +102,7 @@ class ConcurrentRateLimiters {
         _limiters[sourceKey] = limiter;
       }
     }
-    await _limiters[sourceKey]?.acquire();
+    await _limiters[sourceKey]?.acquire(isStopped: isStopped);
   }
 
   /// Drops every remembered window, e.g. when the source list is reloaded.

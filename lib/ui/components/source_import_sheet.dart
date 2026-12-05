@@ -11,21 +11,32 @@ import '../../services/source_importer.dart';
 import '../theme.dart';
 import 'common.dart';
 
-/// Starts with a URL and previews the chosen sources before importing them.
+/// Previews the chosen sources before importing them.
 class SourceImportSheet extends StatefulWidget {
-  const SourceImportSheet({super.key, required this.controller});
+  const SourceImportSheet({
+    super.key,
+    required this.controller,
+    this.initialPreview,
+  });
 
-  /// Opens the same import flow from discovery or source management.
-  static Future<void> show(BuildContext context, AppController controller) =>
-      showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        constraints: const BoxConstraints(maxWidth: 680),
-        builder: (_) => SourceImportSheet(controller: controller),
-      );
+  /// Opens the import flow, optionally starting at a prepared preview.
+  static Future<void> show(
+    BuildContext context,
+    AppController controller, {
+    SourceImportPreview? initialPreview,
+  }) => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    constraints: const BoxConstraints(maxWidth: 680),
+    builder: (_) => SourceImportSheet(
+      controller: controller,
+      initialPreview: initialPreview,
+    ),
+  );
 
   final AppController controller;
+  final SourceImportPreview? initialPreview;
 
   @override
   State<SourceImportSheet> createState() => _SourceImportSheetState();
@@ -54,6 +65,12 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
   bool _busy = false;
   bool _committing = false;
   Completer<void>? _abort;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialPreview case final preview?) _setPreview(preview);
+  }
 
   @override
   void dispose() {
@@ -136,14 +153,8 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
           '已取消导入书源。',
         );
       }
-      final installed = {
-        for (final source in widget.controller.sources) source.id,
-      };
-      final incoming = {for (final source in preview.sources) source.id};
       setState(() {
-        _preview = preview;
-        _duplicates = incoming.intersection(installed);
-        _selectedSourceIds = incoming.difference(installed);
+        _setPreview(preview);
         _busy = false;
         _abort = null;
       });
@@ -157,6 +168,16 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
         });
       }
     }
+  }
+
+  void _setPreview(SourceImportPreview preview) {
+    final installed = {
+      for (final source in widget.controller.sources) source.id,
+    };
+    final incoming = {for (final source in preview.sources) source.id};
+    _preview = preview;
+    _duplicates = incoming.intersection(installed);
+    _selectedSourceIds = incoming.difference(installed);
   }
 
   Future<void> _commit() async {
@@ -175,7 +196,8 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
       if (!mounted) return;
       showMessage(
         context,
-        '已导入 ${result.total} 个书源（新增 ${result.added}，更新 ${result.updated}）。'
+        '已导入 ${result.total} 个书源（新增 ${result.added}，更新 ${result.updated}）'
+        '${result.unchanged > 0 ? '，${result.unchanged} 个较旧的版本已保留本地。' : '。'}'
         '${preview.skippedCount == 0 ? '' : '另有 ${preview.skippedCount} 个无法解析的书源已跳过。'}',
       );
       Navigator.pop(context, result);
@@ -195,8 +217,12 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
     if (!(_abort?.isCompleted ?? true)) _abort!.complete();
   }
 
-  void _backToInput() {
+  void _backFromPreview() {
     if (_busy) return;
+    if (widget.initialPreview != null) {
+      Navigator.pop(context);
+      return;
+    }
     setState(() {
       _preview = null;
       _selectedSourceIds = {};
@@ -372,8 +398,8 @@ class _SourceImportSheetState extends State<SourceImportSheet> {
                 children: [
                   IconButton(
                     key: const Key('source-preview-back'),
-                    tooltip: '返回编辑',
-                    onPressed: _busy ? null : _backToInput,
+                    tooltip: widget.initialPreview == null ? '返回编辑' : '返回订阅定义',
+                    onPressed: _busy ? null : _backFromPreview,
                     icon: const Icon(Icons.arrow_back),
                   ),
                   const SizedBox(width: 8),

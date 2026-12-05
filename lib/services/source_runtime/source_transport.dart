@@ -6,9 +6,11 @@ import 'package:charset/charset.dart';
 import 'package:http/http.dart' as http;
 
 import 'network_address_policy.dart';
+import 'source_charset.dart';
 import 'request_plan.dart';
 import 'response_envelope.dart';
 import 'safe_http_client.dart';
+import 'source_debug_trace.dart';
 
 const _crossOriginSafeHeaders = {'accept', 'accept-language', 'user-agent'};
 const _entityHeaders = {'content-length', 'content-type', 'transfer-encoding'};
@@ -38,11 +40,17 @@ enum SourceTransportErrorKind {
 }
 
 class SourceTransportException implements Exception {
-  const SourceTransportException(this.kind, this.message, {this.statusCode});
+  const SourceTransportException(
+    this.kind,
+    this.message, {
+    this.statusCode,
+    this.hasRetryAfter = false,
+  });
 
   final SourceTransportErrorKind kind;
   final String message;
   final int? statusCode;
+  final bool hasRetryAfter;
 
   @override
   String toString() => message;
@@ -73,22 +81,23 @@ class SourceTransport {
     final abort = Completer<void>();
     var cancelled = false;
     var timedOut = false;
-    abortTrigger?.then(
-      (_) {
-        cancelled = true;
-        if (!abort.isCompleted) abort.complete();
-      },
-      onError: (_) {
-        cancelled = true;
-        if (!abort.isCompleted) abort.complete();
-      },
-    );
+    void cancel() {
+      if (abort.isCompleted) return;
+      cancelled = true;
+      abort.complete();
+    }
+
+    abortTrigger?.then((_) => cancel(), onError: (_) => cancel());
     final timer = Timer(timeout, () {
+      if (abort.isCompleted) return;
       timedOut = true;
-      if (!abort.isCompleted) abort.complete();
+      abort.complete();
     });
 
     final requestUri = plan.uri;
+    Future<T> interrupted<T>() => abort.future.then<T>(
+      (_) => throw http.RequestAbortedException(requestUri),
+    );
     var uri = requestUri;
     var method = plan.method.toUpperCase();
     var body = plan.body;
@@ -97,9 +106,12 @@ class SourceTransport {
         entry.key.toLowerCase(): entry.value,
     };
     final redirects = <Uri>[];
+    final trace = SourceDebugTrace.current;
+    SourceDebugRequest? debugRequest;
 
     try {
       for (var redirectCount = 0; ; redirectCount++) {
+        if (abort.isCompleted) throw http.RequestAbortedException(uri);
         _checkUri(uri, policy);
         final request = http.AbortableRequest(
           method,
@@ -110,29 +122,31 @@ class SourceTransport {
         if (body != null && method != 'GET' && method != 'HEAD') {
           request.bodyBytes = body;
         }
+        debugRequest = trace?.startRequest(
+          method: request.method,
+          uri: request.url,
+          bodyBytes: request.contentLength,
+          contentType: request.headers['content-type'],
+        );
         final response = await Future.any<http.StreamedResponse>([
-          _client.send(request),
-          abort.future.then<http.StreamedResponse>((_) {
-            if (timedOut) {
-              throw const SourceTransportException(
-                SourceTransportErrorKind.timeout,
-                '书源请求超时。',
-              );
-            }
-            if (cancelled) {
-              throw const SourceTransportException(
-                SourceTransportErrorKind.cancelled,
-                '书源请求已取消。',
-              );
-            }
-            throw const SourceTransportException(
-              SourceTransportErrorKind.network,
-              '书源请求已中止。',
-            );
+          _client.send(request).then((response) {
+            if (!abort.isCompleted) return response;
+            _discardBody(response);
+            throw http.RequestAbortedException(request.url);
           }),
+          interrupted<http.StreamedResponse>(),
         ]);
+        if (abort.isCompleted) {
+          _discardBody(response);
+          throw http.RequestAbortedException(request.url);
+        }
+        debugRequest?.receive(
+          statusCode: response.statusCode,
+          contentType: response.headers['content-type'],
+          contentLength: response.contentLength,
+        );
         if ([301, 302, 303, 307, 308].contains(response.statusCode)) {
-          await response.stream.listen((_) {}).cancel();
+          _discardBody(response);
           final location = response.headers['location'];
           if (location == null || redirectCount >= maxRedirects) {
             throw const SourceTransportException(
@@ -171,33 +185,30 @@ class SourceTransport {
           }
           uri = next;
           redirects.add(next);
+          debugRequest?.finish();
           continue;
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
           // The status is final; cancel the unread body and let finally abort
           // the request. Do not wait on cleanup from an unresponsive server.
-          response.stream.listen((_) {}).cancel().ignore();
+          _discardBody(response);
           throw SourceTransportException(
             SourceTransportErrorKind.httpStatus,
             '书源返回 HTTP ${response.statusCode}。',
             statusCode: response.statusCode,
+            hasRetryAfter: response.headers.containsKey('retry-after'),
           );
         }
-        final builder = BytesBuilder(copy: false);
-        await for (final chunk in response.stream) {
-          if (builder.length + chunk.length > maxResponseBytes) {
-            throw SourceTransportException(
-              SourceTransportErrorKind.tooLarge,
-              '书源响应超过 $maxResponseBytes 字节。',
-            );
-          }
-          builder.add(chunk);
-        }
-        final bytes = builder.takeBytes();
+        final bytes = await _readBody(response.stream, interrupted<Never>());
+        // The stream's done event can win the race while delivery of a
+        // cancellation already recorded by the caller is still queued.
+        if (abort.isCompleted) throw http.RequestAbortedException(request.url);
+        debugRequest?.bodyRead(bytes.length);
         // Image responses share transport policy and budgets but are not text.
         final text = decodeText
             ? _decodeText(bytes, response.headers['content-type'])
             : '';
+        debugRequest?.previewText(text);
         return ResponseEnvelope(
           requestUri: requestUri,
           finalUri: uri,
@@ -254,8 +265,39 @@ class SourceTransport {
         '无法连接书源。',
       );
     } finally {
+      debugRequest?.finish();
       timer.cancel();
       if (!abort.isCompleted) abort.complete();
+    }
+  }
+
+  static void _discardBody(http.StreamedResponse response) =>
+      response.stream.listen((_) {}).cancel().ignore();
+
+  Future<Uint8List> _readBody(
+    Stream<List<int>> stream,
+    Future<Never> interrupted,
+  ) async {
+    final body = StreamIterator(stream);
+    Future<Uint8List> collect() async {
+      final bytes = BytesBuilder(copy: false);
+      while (await body.moveNext()) {
+        final chunk = body.current;
+        if (bytes.length + chunk.length > maxResponseBytes) {
+          throw SourceTransportException(
+            SourceTransportErrorKind.tooLarge,
+            '书源响应超过 $maxResponseBytes 字节。',
+          );
+        }
+        bytes.add(chunk);
+      }
+      return bytes.takeBytes();
+    }
+
+    try {
+      return await Future.any<Uint8List>([collect(), interrupted]);
+    } finally {
+      body.cancel().ignore();
     }
   }
 
@@ -265,26 +307,26 @@ class SourceTransport {
       caseSensitive: false,
     ).firstMatch(contentType ?? '')?[1]?.toLowerCase();
     final headerCharset = declared?.replaceAll('_', '-');
-    if (headerCharset != null &&
-        headerCharset != 'utf-8' &&
-        headerCharset != 'utf8' &&
-        headerCharset != 'us-ascii') {
-      if ({'gbk', 'gb2312', 'cp936', 'windows-936'}.contains(headerCharset)) {
-        return gbk.decode(bytes, allowMalformed: false);
+    if (headerCharset != null && headerCharset.isNotEmpty) {
+      final encoding = encodingForSourceCharset(headerCharset);
+      if (encoding == null) {
+        throw SourceTransportException(
+          SourceTransportErrorKind.invalidEncoding,
+          '暂不支持书源响应编码 $declared。',
+        );
       }
-      throw SourceTransportException(
-        SourceTransportErrorKind.invalidEncoding,
-        '暂不支持书源响应编码 $declared。',
-      );
+      if (encoding != utf8) return encoding.decode(bytes);
     }
 
     // 响应头没声明编码时不能直接假定 UTF-8：中文站常用 GBK，而且不少站点
     // 只在页面 meta 里写编码。顺序是「响应头 → 页面 meta → UTF-8 → GBK」，
-    // 只有明确判定不是 UTF-8 才换 GBK，避免把正常页面解成乱码。
+    // 只有明确判定不是 UTF-8 才换对应编码，避免把正常页面解成乱码。
     final sniffed = _sniffMetaCharset(bytes);
-    if (sniffed != null &&
-        {'gbk', 'gb2312', 'cp936', 'windows-936'}.contains(sniffed)) {
-      return gbk.decode(bytes, allowMalformed: false);
+    final sniffedEncoding = sniffed == null
+        ? null
+        : encodingForSourceCharset(sniffed);
+    if (sniffedEncoding != null && sniffedEncoding != utf8) {
+      return sniffedEncoding.decode(bytes);
     }
     try {
       return utf8.decode(bytes);

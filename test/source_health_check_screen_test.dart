@@ -126,6 +126,28 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('source management opens the schedule and diagnostic history', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(home: SourcesScreen(controller: controller)),
+    );
+    await tester.tap(find.byKey(const Key('source-health-management')));
+    await tester.pumpAndSettle();
+    expect(find.text('定时校验'), findsOneWidget);
+    expect(find.text('诊断历史'), findsOneWidget);
+    expect(find.text('还没有校验记录。'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('source-health-retry')));
+    await tester.pumpAndSettle();
+    expect(controller.savedSettings?.retryTransientRequests, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('the sheet says the verdict is written back to the source', (
     tester,
   ) async {
@@ -174,6 +196,19 @@ void main() {
 
     expect(controller.savedSettings?.timeout, const Duration(seconds: 60));
     expect(find.textContaining('超时上限 60 秒'), findsOneWidget);
+  });
+
+  testWidgets('a search keyword is saved before the check starts', (
+    tester,
+  ) async {
+    await _pumpSheet(tester, controller);
+    await tester.tap(find.byKey(const Key('source-health-settings-toggle')));
+    await tester.pump();
+    await tester.enterText(find.byKey(const Key('source-check-keyword')), '三体');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+
+    expect(controller.savedSettings?.searchKeyword, '三体');
   });
 
   testWidgets('a finished check renders tags and the elapsed time', (

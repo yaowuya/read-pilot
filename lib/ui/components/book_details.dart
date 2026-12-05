@@ -341,6 +341,54 @@ class _BookDetailsState extends State<BookDetails> {
                 ),
               ),
             ),
+            if (book.updatedAt.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '更新：${book.updatedAt}',
+                key: const Key('book-updated-at'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.appTone(
+                    const Color(0xFF777F8C),
+                    context.appColors.muted,
+                  ),
+                ),
+              ),
+            ],
+            if (book.wordCount.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '字数：${book.wordCount}',
+                key: const Key('book-word-count'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.appTone(
+                    const Color(0xFF777F8C),
+                    context.appColors.muted,
+                  ),
+                ),
+              ),
+            ],
+            if (book.displayedLatestChapter.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '最新：${book.displayedLatestChapter}',
+                key: const Key('book-latest-chapter'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.appTone(
+                    const Color(0xFF777F8C),
+                    context.appColors.muted,
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 13),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

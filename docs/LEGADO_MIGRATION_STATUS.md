@@ -20,7 +20,7 @@
 
 ## 当前迁移阶段（2026-11-02）
 
-本轮继续完善安全书源管理：URL/文本/文件仍先经过大小、来源、重定向和格式检查；检查成功后仅在内存显示来源预览，用户可明确选择子集，再以既有 `selectedSourceIds` 事务一次提交。安全书源管理、受限规则解析与原子换源继续作为本项目的可验证迁移范围；后续增量仍不得引入 Cookie/WebView、远程订阅、代理绕过、DRM 绕过或未受限来源代码执行。
+书源 URL、文本和文件经过校验后在内存中生成预览，用户明确选择子集后通过 `selectedSourceIds` 事务提交。订阅地址沿用这一手动预览流程。安全边界排除 Cookie/WebView、自动拉取与安装远程规则、代理绕过、DRM 绕过和未受限的来源代码执行。
 
 ### 当前书源验证记录
 
@@ -86,18 +86,78 @@
 
 仍在真机验证范围之外：换源的停用与删除确认、内容模式翻页、`text` / `toggle` / `select` 类分类的实际交互、真实外部书源的整轮校验结论。
 
+## 2026-12-05 增量：换源、书源管理与规则处理
+
+以下是开发工作区的行为，不代表已发布版本或真实书源逐项验收。
+
+| 领域 | 已接入 | 与 Legado 仍有差异 |
+| --- | --- | --- |
+| 换源 | 支持整本换源、只替换本章、保留原书并另存新源。按作者配置筛选候选；章节映射避开无链接分卷。「同分组／仅在线」在发请求前选源，刷新沿用当前范围。 | 受限搜索不覆盖全量候选缓存，输入关键词筛选仍只过滤已返回的结果。 |
+| 书源管理 | 支持排序、上移下移、置顶置底、所选书源校验和自定义校验词。手动顺序的未筛选列表可拖动手柄，松手后只更新顺序。调试可独立选发现分类，并接着读目录和正文；停止或关闭后丢弃迟到结果。 | 按域名分组、筛选、多选或其他排序方式下不显示拖拽手柄。调试限当前引擎可执行的规则；媒体源仍不参与文字搜索、换源或校验。 |
+| 搜索、发现、详情 | 支持多条搜索地址、链接筛选 `bookUrlPattern`、详情范围 `init` 的声明式子集及 `canReName`。书籍可显示多项分类、字数、最新章和来源提供的更新时间文字。 | 详情或搜索的 `updateTime` 是 read-pilot 对保留字段的扩展，不等同于上游书架用于排序的时间戳。 |
+| 目录、正文 | 目录支持 `+`／`-` 顺序、分卷、付费与已购标记及章节更新时间。`nextTocUrl` 和 `nextContentUrl` 支持首屏多链接，按规则顺序去重读取；单链接仍逐页跟进。正文过滤指向下一章的链接以及重定向后的下一章内容。 | 多链接按现有同源检查、限速与分页上限顺序执行，不扩大网络权限。已购标记只显示来源提供的状态，不执行付款或解锁。 |
+| 脚本 | 纯 `jsLib`、部分请求和规则后处理、目录标题 `formatJs` 使用现有 Android 沙箱。 | WebView、宿主调用、登录、Cookie 状态和放宽 TLS 仍在兼容范围之外。 |
+
+本轮相关 Flutter 回归 547 项通过、2 项跳过，静态分析和 Web 构建通过。使用合成书源在 Web 预览确认拖拽手柄可见，并从调试面板切换发现分类；未向真实书源发请求，也未做 Android 真机验收。上轮全量回归的 8 处失败均可在改动前的分支提交上复现：目录字体断言、缓存窗口、阅读规则刷新和启动测试（其中一处超时）。
+
+## 2026-12-05 增量：首次匹配与全局替换规则
+
+- **首次匹配**支持字段 `选择器##表达式##替换###` 和整章 `replaceRegex` 的尾部 `###`。规则只保留首个匹配片段并在其中执行替换，无匹配返回空。沿用正则校验以及输入、输出和匹配次数上限。
+- **章名与正文替换**在「我的 → 设置 → 全局替换规则」管理，最多 10 条本机替换规则，可独立选择章名和正文，并调整分组、启停和顺序。全局正文规则先于本书规则，两类显示替换都受正文净化开关控制。分页、滚动阅读和目录显示替换后的章名，结果为空时保留替换前的章名。章节身份、缓存、书签和进度仍使用原始数据。
+- **适用范围**可选原有完整匹配或 Legado 兼容匹配。兼容模式按上游 `LIKE` 查询判断范围文本是否包含书名或书源地址，`%` 和 `_` 在参与比较的书名或书源地址中按通配符处理。已有规则沿用完整匹配。留空适用全部书籍，排除范围优先。
+- **本地导入**可选择 UTF-8 JSON 文件或粘贴 JSON，先查看规则、启停状态、适用范围和跳过数，再勾选确认。默认预览明确声明 `isRegex: false` 的字面规则。开启「包含正则规则」后，可逐条选择兼容的正则规则。按 `order` 或 `sortOrder` 排序，同序号按文件原顺序。每次最多解析 128 KiB、100 项，确认后按可用名额原子追加并分配新 ID。全局规则保存在本机，v1 备份暂未包含这项设置。
+- **验证**覆盖本地导入、范围匹配、分页与滚动章名刷新和目录筛选。47 项专项测试通过，已在分支基线失败的旧规则重载用例另计。书源与阅读相关回归共 634 项通过，另有 5 项基线失败，涉及 3 个目录字体断言、缓存窗口和旧规则重载。静态分析和 Web 构建通过。375 像素宽的 Web 预览验证了合成文件的选择、正则跳过、勾选和取消，确认保存由 Flutter 测试覆盖。本轮未对 Android 真机或真实书源新增验收结果。
+
+## 2026-12-05 增量：书源校验计划与诊断
+
+参考版本把用户启动的批量校验交给 Android 前台服务，在当前任务中展示进度和停止入口。调试器按会话展示解析前的响应。read-pilot 把批量校验交给应用控制器，并补充本机计划、瞬时故障重试和跨源历史。 [上游校验服务](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/service/BookSourceCheckService.kt) · [上游调试会话](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/model/Debug.kt)
+
+- **批量与定时校验**。手动批次保留筛选或选中的来源范围，离开书源管理页后仍可在应用内运行，可查看进度并停止。「校验计划与记录」默认关闭定时校验，可选择每 6 小时或每天运行。应用运行期间每轮最多轮换 16 条启用的文字书源，最多并行 4 条，保留各源限速。应用重开或恢复后，已到期的计划只补一轮。定时校验依赖应用进程运行。
+- **瞬时故障重试**。开启「网络波动时重试」后，每次校验对短暂失败的 GET 或 HEAD 最多重试一次，等待时仍受原限速、校验总时限和停止信号约束。POST、HTTP 429 和带 `Retry-After` 的响应由后续校验处理。Web 对 HTTP 503 同样等待后续校验，因为跨域响应可能隐藏 `Retry-After`。
+- **跨源诊断历史**。本机保留最近 100 条结论，显示来源、检查时间和方式、状态、首个失败阶段、耗时与重试次数。书源状态与对应记录在一次事务里提交。校验期间编辑、停用或删除来源时，旧检查随之取消，避免写回过时结果。
+- **请求和响应调试**。书源调试的每次操作最多展示 16 次 HTTP 请求，含重定向中的请求。展示方法、去掉查询和片段的地址、状态、媒体类型、长度和耗时。成功解码的响应可展开最多 2,048 个 UTF-16 代码单元的解析前文本。响应预览保留在调试会话内，持久化历史只保存校验结论。
+
+**验证**。76 项专项测试通过，覆盖恢复计划、跨控制器停用、并发导入后的结论显示、历史上限、重试和中止。书源解析、管理和换源相关回归共 511 项通过、2 项跳过。静态分析与 Web 构建通过。375 像素宽的 Web 预览打开了校验计划与记录，并用合成响应验证 HTTP 状态、媒体类型与解析前文本。此次没有新增 Android 真机或真实书源验收。
+
+## 2026-12-05 增量：本地替换规则、变量作用域与订阅定义
+
+- **本地正则替换**。全局替换的本地 JSON 预览可以开启「包含正则规则」，再逐条勾选。这一选项默认关闭。兼容规则可使用字符类、编号捕获组和一次基础重复，最大有界重复为 32 次。无界重复需在锚定行首的模式中使用，或位于模式末尾。支持 `$0` 到 `$9` 的有效捕获引用。复杂分支、组重复、断言组和无效表达式会计入跳过数量。单条规则的执行沿用匹配次数与输出限制，正则只处理最多 4,096 个 UTF-16 代码单元的输入。 [上游正文替换](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/help/book/ContentProcessor.kt#L287)
+
+- **来源变量**。Legado 的声明式 `@put` 和 `@get` 按当前章节、书籍、规则对象或书源查找。应用级脚本缓存是独立宿主接口。read-pilot 的搜索、发现、单独刷新详情、详情连目录和正文各入口创建独立的有界会话。一次解析中的字段和分页共用会话，并发的另一个解析拿到自己的会话。单独作为字段规则的 `@get:{key}` 返回存储的文本。 [上游变量查找](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/model/analyzeRule/AnalyzeRule.kt#L801)
+
+- **订阅定义**。从「书源管理 → 筛选与管理 → 订阅定义」预览本地 `sourceSub.json` 文件或粘贴的内容。确认后保留上游定义的七个字段，同一 ID 更新已有定义，按 `customOrder` 显示。订阅地址和 `autoUpdate` 是本机元数据。每次输入最多 1 MiB、JSON 深度 64，本机最多 200 条定义。Web 在 ID 或更新时间超出可精确保留的整数范围时会提示。 [上游备份恢复](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/help/storage/Restore.kt#L224) · [上游定义排序](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/data/dao/RuleSubDao.kt#L10)
+
+书源和阅读规则相关回归 590 项通过、2 项跳过。旧规则重载用例在分支基线上已失败，本轮选测时另行排除。静态分析和 Web 构建通过。375 像素宽的 Web 预览验证了正则规则的手动勾选与跳过统计，也验证了本地 `sourceSub.json` 的字段预览，样例订阅地址产生 0 条网络请求。保存、按 ID 更新和并发变量隔离由 Flutter 测试覆盖。本轮没有新增 Android 真机或真实书源验收。
+
+## 2026-12-05 增量：手动获取订阅内容
+
+- 在「订阅定义」对已保存的条目点「手动获取」。应用用既有 URL 导入校验下载订阅 JSON，检查地址、重定向、响应类型、时限和体积。取消获取或关闭面板会中止请求。 [上游订阅入口](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/rss/subscription/RuleSubScreen.kt#L73)
+- 类型 `0` 使用书源预览，类型 `1` 使用 RSS 源预览，类型 `2` 使用全局替换规则预览。类型 `3` 按首个 JSON 对象的 `bookSourceUrl`、`sourceUrl` 或 `pattern` 识别这三种类型。自动识别沿用上游字段优先级。各预览都需选择并确认后持久化。 [上游格式识别](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/association/BaseAssociationViewModel.kt#L17)
+- RSS 源保存地址、名称、分组、说明和顺序。相同地址更新本机条目，同域不同路径或查询的订阅分别保存。用户可从「订阅 → 已保存的订阅」选取地址，再点「读取」加载标准 RSS 或 Atom。完整 Legado RSS 自定义抓取规则、其他自动识别格式和后台订阅更新仍在兼容范围之外。`autoUpdate` 与 `update` 保留原始值。
+
+**验证**。书源与规则相关 Flutter 回归 649 项通过、2 项跳过，覆盖三种类型与自动识别、显式触发、预览不写库、按勾选项提交，以及读取 HTTP 响应体期间的取消与超时。静态分析和 Web 构建通过。375 像素宽的 Web 预览使用合成响应验证：保存订阅定义时 0 次请求，点「手动获取」后 1 次 GET，直接打开替换规则预览，可以开启并勾选正则规则再取消。RSS 预览验证了确认保存、从订阅列表选地址不联网、点「读取」后显示标准 RSS 条目。没有请求真实订阅地址，也没有增加 Android 真机验证。
+
+全量回归发现全局替换规则读取延迟了启动后的书源读取。此处已恢复原有顺序，启动时序专项用例已通过。排除已在 `cb0502c` 基线上复现的 10 分钟启动闸门超时后，复跑为 1,088 项通过、2 项跳过、7 项失败；剩余的目录字体、缓存窗口、旧规则刷新和启动品牌标记失败均已在该基线复现。
+
+## 2026-12-05 增量：订阅定义管理与 RSS 声明式规则
+
+- **订阅定义管理**。「书源管理 → 订阅定义」可直接新增、编辑名称／地址／类型，按名称或地址筛选，多选后确认删除。手动保存检查重复地址，编辑保留原 ID、排序和更新记录。重置顺序不移动条目，只按当前顺序重新编号。操作只变更本机定义，不联网、不删除之前导入的内容；手动获取和 `sourceSub.json` 恢复保持原流程。 [上游管理流程](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/rss/subscription/RuleSubViewModel.kt#L66)
+- **RSS 静态分类与规则**。导入保留静态 `sortUrl`、列表 `ruleArticles`、标题／日期／摘要／链接规则、`ruleNextPage` 和 `ruleContent`。选择分类不联网；点「读取」按声明式规则提取文章，列表前缀 `-` 倒序。选择器使用现有 CSS、旧式规则、XPath 或 JSONPath 子集。没有列表规则时仍解析标准 RSS／Atom。曾经只保存元数据的 RSS 源需要重新导入原 JSON 才能恢复规则。 [上游列表解析](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/model/rss/RssParserByRule.kt#L39)
+- **分页和正文**。「下一页」使用规则提取的链接，或以 `PAGE` 配合 `{{page}}` 数字模板逐页读取；去重并检查循环，每个列表会话最多 10 页或 100 条去重文章；空末页结束翻页。用户点「读取正文」后才访问文章链接，显示提取出的纯文本。维持同源 HTTP(S) GET、响应上限和取消。不执行脚本，不进入 WebView，也不使用来源凭据或后台更新。Web 不请求和应用同源的订阅地址，以避免携带浏览器凭据；浏览器不提供可验证的重定向时，不自动跟随。 [上游正文入口](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/model/rss/Rss.kt#L99)
+
+**本批验收**。格式检查和静态分析通过，书源相关回归 686 项通过、2 项跳过。排除已在基线复现的启动闸门超时后，全量复跑 1,125 项通过、2 项跳过、7 项基线失败。Web 构建通过。Android 重新构建 `0.1.5+5` 通用 APK，核对了 APK v2 签名、包名、版本、文件完整性和三种 CPU 架构。本机仍使用 Android Debug 证书，没有新增真机安装或真实源验收。本次在此范围收尾。
+
 ## 已识别的后续安全迁移能力（非上游完整功能清单）
 
 以下能力仍不受当前实现支持。其中能在安全边界内定义清晰语义的部分会作为后续增量单独设计、测试和验证；Cookie/WebView、未审查远程规则、DRM 绕过、代理绕过与广泛存储权限继续排除。未列出的 Legado 功能也不能据此视为已迁移。
 
-- 完整书源健康监控：当前已实现一次性、用户触发的四阶段检查，结论会写回书源的 `respondTime`、分组标签与 `// Error:` 备注，并支持按书源 `concurrentRate` 限速；仍没有定时监控、后台重试、原始请求/响应调试记录、Cookie/登录会话或跨源诊断历史。不能把它当成上游完整 [CheckSourceBottomSheet](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/book/source/manage/CheckSourceBottomSheet.kt) 的逐项等价实现。
 - 本地目录扫描与无界导入：当前已从单文件扩展为用户明确选择的 1–5 个 TXT/EPUB 原子批次；仍不提供文件夹选择、递归扫描、后台任务、归档选项或广泛存储权限。不能把有限批量导入等同于上游 [ImportBookScreen](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/book/import/local/ImportBookScreen.kt) 的完整设备导入功能。
 - 完整备份、远程书库与跨设备同步：当前可对既有安全本地子集做密码加密导出，但仍不导出网络书、书源规则、凭据或远程缓存，也不提供云同步、WebDAV、远程书库或加密密钥托管。不能把本地安全子集当成上游 [BackupConfigScreen](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/config/backupConfig/BackupConfigScreen.kt)、[WebDAV 进度同步](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/data/repository/WebDavReadingProgressRepository.kt) 或 [RemoteBookScreen](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/book/import/remote/RemoteBookScreen.kt) 的全量替代；端点密钥、远程保留、冲突与删除策略必须独立设计。
 - 跨设备与完整阅读历史：当前已提供有界本地章节里程碑，以及临时的事件/书籍筛选；仍不保留逐页浏览轨迹、不提供日期范围、统计、热力图或日历，不将活动同步或写入备份，也不持久化筛选条件。这些取舍避免持续追踪、网络同步和迁移文件膨胀，不能视为上游 [ReadRecordOverviewScreen](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/book/readRecord/ReadRecordOverviewScreen.kt) 的完整统计能力等价。
 - 完整自动阅读与阅读偏好：当前仅提供当前会话的分页 5/10/20 秒自动翻页；没有滚动自动阅读、倒计时/阅读时长统计、跨设备速度同步、后台服务或悬浮窗。不能把它当作上游 [AutoReadSheet](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/book/read/sheet/AutoReadSheet.kt) 或完整主题/偏好系统的等价实现。
 - 额外本地格式：PDF、MOBI/KF 系列和 UMD 等上游格式入口（[LocalBook](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/model/localBook/LocalBook.kt)、[PdfFile](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/model/localBook/PdfFile.kt)、[MobiFile](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/model/localBook/MobiFile.kt)）仍未迁移；解析隔离、畸形归档限制、DRM 策略、渲染语义与无障碍将作为独立安全增量设计。
-- 书源登录、Cookie/WebView、在线订阅和来源脚本：上游的 [SourceLoginSheets](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/login/SourceLoginSheets.kt)、[CookieManager](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/help/http/CookieManager.kt)、[RuleSubScreen](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/rss/subscription/RuleSubScreen.kt) 和携带网络/Cookie 上下文的脚本运行时不迁移；这些能力会引入第三方代码、跨域浏览器状态、凭据和未审查的远程规则。
-- 完整书源规则方言与高级正文替换：上游 [rule guide](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/docs/dev/rule.md) / [AnalyzeRule](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/model/analyzeRule/AnalyzeRule.kt) 的组合、变量和全局替换管理仍未迁移；公开说明未定义 `&&`、`%%`、put/get 等语义，当前解释器保持安全拒绝，待有可验证的有界语义和兼容样本后再设计。按书最多 10 条字面量显示替换，不重写缓存。
+- 书源登录、Cookie/WebView 和来源脚本宿主接口：仍排除登录态、跨域浏览器状态和携带网络或凭据上下文的脚本运行时。 [上游登录入口](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/login/SourceLoginSheets.kt) · [上游 Cookie 管理](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/help/http/CookieManager.kt)
+- 完整书源规则方言：[兼容矩阵](SOURCE_COMPATIBILITY.md)列出当前可运行的规则与平台边界。上游应用级脚本缓存属于宿主接口。read-pilot 的规则变量按一次解析独立保存。
 - 完整选区标注与标注管理：当前支持当前书的三色段落标注、本机管理、有效项回跳、失效筛选和确认删除，以及滚动模式的单段唯一文字选区标注；跨段选择、跨书总览、标注导入导出、备份、同步或来源端标注仍未迁移。不能将其视为上游 [MarkingSelectionMenu](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/book/read/MarkingSelectionMenu.kt) 的等价实现。
 - 漫画、音频书、视频与完整朗读：当前只有 Android 当前章节的有界系统本机朗读；上游的 [MangaReaderScreen](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/book/manga/MangaReaderScreen.kt)、[AudioPlayScreen](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/book/audio/AudioPlayScreen.kt) 的媒体格式、播放队列、下载与无障碍能力仍未迁移。云端 TTS、悬浮窗权限、声音凭据和文本上传继续排除。
 - 动态配色与复杂自定义主题：当前已有纸张、明亮、夜间、青苔、晨雾五种固定本机配色，以及三种本地排版预设；上游的 [ThemeConfigScreen](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/config/themeConfig/ThemeConfigScreen.kt) / [ThemeManageScreen](https://github.com/HapeLee/legado-with-MD3/blob/b21025d3769ec9c4028514914f3c555a1ba284b8/app/src/main/java/io/legado/app/ui/config/themeManage/ThemeManageScreen.kt) 中的动态 Monet、任意自定义色值、外部主题包和复杂主题管理仍未迁移，不承诺逐像素或系统动态配色等价。

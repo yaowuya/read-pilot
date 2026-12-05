@@ -2,9 +2,12 @@ import 'dart:collection';
 import 'dart:convert';
 
 import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html_parser;
 import 'package:json_path/json_path.dart';
 
+import '../../domain/source_definition.dart';
 import '../../domain/source_rule_support.dart';
+import 'content_replacement.dart';
 import 'rule_session.dart';
 import 'rule_tokenizer.dart';
 import 'script_runtime.dart';
@@ -23,18 +26,6 @@ final class _JsonRuleValue {
   const _JsonRuleValue(this.value);
 
   final Object? value;
-}
-
-final class _RegexReplacement {
-  const _RegexReplacement({
-    required this.rule,
-    required this.pattern,
-    required this.replacement,
-  });
-
-  final String rule;
-  final String pattern;
-  final String replacement;
 }
 
 final class _XPathQuery {
@@ -107,8 +98,36 @@ class RuleInterpreter {
   bool isJsonRule(String? rule) => rule != null && _isJsonRule(rule);
 
   List<RuleNode> select(RuleNode input, String rule) {
-    final prepared = _applyPutsAndGets(input, rule);
+    final prepared = _interpolateGets(_applyPuts(input, rule));
     return _selectCombined(input, prepared, allowThrow: true);
+  }
+
+  /// Limits later rules to the nodes [rule] selects.
+  ///
+  /// One match is used as-is. Several HTML matches are cloned under a fresh
+  /// parent so descendant selectors still see only that set. No match yields an
+  /// empty node, which keeps the rest of the page from leaking through.
+  RuleNode scope(RuleNode input, String rule) {
+    final matches = select(input, rule);
+    if (matches.length == 1) return matches.single;
+    if (matches.isEmpty) {
+      return input._value is _JsonRuleValue
+          ? RuleNode.json(null)
+          : RuleNode.html(dom.Element.tag('div'));
+    }
+    final parent = dom.Element.tag('div');
+    final jsonValues = <Object?>[];
+    for (final match in matches) {
+      final value = match._value;
+      if (value is dom.Element) {
+        parent.append(value.clone(true));
+      } else if (value is _JsonRuleValue) {
+        jsonValues.add(value.value);
+      }
+    }
+    if (parent.children.isNotEmpty) return RuleNode.html(parent);
+    if (jsonValues.isNotEmpty) return RuleNode.json(jsonValues);
+    return matches.first;
   }
 
   List<RuleNode> _selectCombined(
@@ -211,7 +230,10 @@ class RuleInterpreter {
 
   String _extract(RuleNode input, String? rule, {bool firstOnly = false}) {
     if (rule == null || rule.isEmpty) return '';
-    final prepared = _applyPutsAndGets(input, rule);
+    final remainingRule = _applyPuts(input, rule);
+    final storedText = _readStandaloneGet(remainingRule);
+    if (storedText != null) return storedText;
+    final prepared = _interpolateGets(remainingRule);
     final (operator, branches) = _splitCombine(prepared);
     if (branches.length == 1) {
       return _extractSingle(input, branches.single, firstOnly: firstOnly);
@@ -238,10 +260,15 @@ class RuleInterpreter {
     String? rule, {
     required SandboxedScriptRuntime scriptRuntime,
     Map<String, Object?> globals = const {},
+    String library = '',
+    String rawSource = '',
     bool firstOnly = false,
   }) async {
     if (rule == null || rule.isEmpty) return '';
-    final prepared = _applyPutsAndGets(input, rule);
+    final remainingRule = _applyPuts(input, rule);
+    final storedText = _readStandaloneGet(remainingRule);
+    if (storedText != null) return storedText;
+    final prepared = _interpolateGets(remainingRule);
     final marker = _tokenizer.indexOfTopLevel(prepared.toLowerCase(), '@js:');
     if (marker < 0) {
       return firstOnly
@@ -253,14 +280,23 @@ class RuleInterpreter {
     if (script.isEmpty) {
       throw const FormatException('JavaScript 后处理规则不能为空。');
     }
-    final extracted = baseRule.isEmpty
-        ? ''
+    if (!SourceDefinition.isSandboxedLibrary(script) ||
+        (library.trim().isNotEmpty &&
+            !SourceDefinition.isSandboxedLibrary(library))) {
+      throw const SourceScriptException(
+        SourceScriptErrorKind.unsupported,
+        '书源规则脚本依赖不支持的宿主接口，或超过沙箱限制。',
+      );
+    }
+    final extracted = baseRule.trim().isEmpty
+        ? rawSource
         : firstOnly
         ? extractFirst(input, baseRule)
         : extract(input, baseRule);
     final result = await scriptRuntime.evaluate(
       script,
       globals: {...globals, 'result': extracted},
+      library: library,
     );
     final value = switch (result) {
       null => '',
@@ -273,6 +309,52 @@ class RuleInterpreter {
     }
     return value;
   }
+
+  /// Turns a sandboxed list-script result into row nodes.
+  ///
+  /// A JSON array or object becomes JSON rows. Markup becomes the fragment's
+  /// element children. Anything else is one JSON string per non-empty line.
+  List<RuleNode> nodesFromScriptList(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return const [];
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) return _jsonRows(decoded);
+        if (decoded is Map) return List.unmodifiable([RuleNode.json(decoded)]);
+      } on FormatException {
+        // Not JSON; fall through to markup or lines.
+      }
+    }
+    if (trimmed.startsWith('<')) {
+      final children = html_parser.parse(trimmed).body?.children ?? const [];
+      if (children.length > _maxScriptListItems) {
+        throw const FormatException('脚本列表超过 10000 项。');
+      }
+      if (children.isNotEmpty) {
+        return List.unmodifiable([
+          for (final child in children) RuleNode.html(child),
+        ]);
+      }
+    }
+    final lines = [
+      for (final line in trimmed.split('\n'))
+        if (line.trim().isNotEmpty) line.trim(),
+    ];
+    if (lines.length > _maxScriptListItems) {
+      throw const FormatException('脚本列表超过 10000 项。');
+    }
+    return List.unmodifiable([for (final line in lines) RuleNode.json(line)]);
+  }
+
+  List<RuleNode> _jsonRows(List<Object?> rows) {
+    if (rows.length > _maxScriptListItems) {
+      throw const FormatException('脚本列表超过 10000 项。');
+    }
+    return List.unmodifiable([for (final row in rows) RuleNode.json(row)]);
+  }
+
+  static const _maxScriptListItems = 10000;
 
   List<RuleNode> _selectSingle(
     RuleNode input,
@@ -297,11 +379,8 @@ class RuleInterpreter {
     String rawBranch, {
     bool firstOnly = false,
   }) {
-    final branch = rawBranch.contains('##')
-        ? rawBranch.trimLeft()
-        : rawBranch.trim();
-    final replacement = _regexReplacement(branch);
-    final baseRule = replacement?.rule ?? branch;
+    final parts = SourceRuleSupport.parseFieldRegexRule(rawBranch);
+    final baseRule = parts.baseRule;
     if (baseRule.trim().isEmpty) return '';
     String value;
     try {
@@ -313,20 +392,26 @@ class RuleInterpreter {
     } on FormatException {
       return '';
     }
-    if (replacement != null &&
-        replacement.pattern.isNotEmpty &&
-        value.isNotEmpty) {
+    final pattern = parts.pattern;
+    if (pattern != null && pattern.isNotEmpty && value.isNotEmpty) {
       try {
-        value = _applyRegex(value, replacement);
+        value = ContentReplacement.applyRegex(
+          value,
+          pattern,
+          parts.replacement,
+          firstMatchOnly: parts.firstMatchOnly,
+          outputLimit: maxOutputCharacters,
+          rejectEmptyMatches: true,
+        );
       } on FormatException {
-        // Keep the uncleaned extraction rather than failing the chapter.
+        // Invalid cleanup and budget failures leave the extracted value intact.
       }
     }
     return value;
   }
 
-  /// Expands `@put:{...}` / `@get:{key}` against [session] for this rule only.
-  String _applyPutsAndGets(RuleNode input, String rule) {
+  /// Stores `@put:{...}` assignments and removes them from the rule.
+  String _applyPuts(RuleNode input, String rule) {
     var current = rule;
     for (final match in _putPattern.allMatches(rule).toList().reversed) {
       current = current.replaceRange(match.start, match.end, '');
@@ -355,10 +440,20 @@ class RuleInterpreter {
         );
       }
     }
-    return current.replaceAllMapped(_getPattern, (match) {
-      final key = match[1]?.trim() ?? '';
-      return session.get(key);
-    });
+    return current;
+  }
+
+  String _interpolateGets(String rule) =>
+      rule.replaceAllMapped(_getPattern, (match) {
+        return session.get(match[1]!.trim());
+      });
+
+  String? _readStandaloneGet(String rule) {
+    final trimmed = rule.trim();
+    final match = _getPattern.matchAsPrefix(trimmed);
+    if (match == null || match.end != trimmed.length) return null;
+    final value = session.get(match[1]!.trim());
+    return value.length <= maxOutputCharacters ? value : '';
   }
 
   static bool _looksLikeRule(String value) {
@@ -710,68 +805,6 @@ class RuleInterpreter {
       if (output.isNotEmpty) output.writeln();
       output.write(value);
     }
-    return output.toString();
-  }
-
-  /// Splits `selector##pattern##replacement`. Empty trailing `##` and invalid
-  /// cleanup keep the selector and skip replacement so one bad `##…` cannot
-  /// blank the whole chapter load.
-  _RegexReplacement? _regexReplacement(String rule) {
-    final first = rule.indexOf('##');
-    if (first < 0) return null;
-    final second = rule.indexOf('##', first + 2);
-    final pattern = second < 0
-        ? rule.substring(first + 2)
-        : rule.substring(first + 2, second);
-    final replacement = second < 0 ? '' : rule.substring(second + 2);
-    final base = first > 0 ? rule.substring(0, first) : '';
-    // Leading `##` belongs to whole-chapter replaceRegex, not field extractors.
-    // Empty pattern (selector##) is a no-op cleanup and keeps the selector.
-    if (first == 0 ||
-        pattern.isEmpty ||
-        !SourceRuleSupport.isSafeRegex(pattern, replacement)) {
-      return _RegexReplacement(rule: base, pattern: '', replacement: '');
-    }
-    return _RegexReplacement(
-      rule: base,
-      pattern: pattern,
-      replacement: replacement,
-    );
-  }
-
-  String _applyRegex(String input, _RegexReplacement replacement) {
-    if (input.length > 256 * 1024) {
-      throw const FormatException('正则替换输入超过 256 KiB 安全限制。');
-    }
-    final expression = RegExp(replacement.pattern);
-    if (expression.hasMatch('')) {
-      throw const FormatException('正则表达式不能匹配空字符串。');
-    }
-    final output = StringBuffer();
-    var cursor = 0;
-    var matchCount = 0;
-
-    void write(String value) {
-      if (output.length + value.length > maxOutputCharacters) {
-        throw const FormatException('正则替换结果过大。');
-      }
-      output.write(value);
-    }
-
-    for (final match in expression.allMatches(input)) {
-      if (match.start == match.end || ++matchCount > 10000) {
-        throw const FormatException('正则匹配次数超过安全限制。');
-      }
-      write(input.substring(cursor, match.start));
-      write(
-        replacement.replacement.replaceAllMapped(RegExp(r'\$(\d+)'), (group) {
-          final index = int.parse(group[1]!);
-          return index <= match.groupCount ? match.group(index) ?? '' : '';
-        }),
-      );
-      cursor = match.end;
-    }
-    write(input.substring(cursor));
     return output.toString();
   }
 

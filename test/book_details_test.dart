@@ -80,6 +80,7 @@ class _DetailsController extends AppController {
   @override
   Future<SourceCandidateSearchResult> findSourceCandidatesFor(
     Book current, {
+    Set<String>? sourceIds,
     Future<void>? abortTrigger,
     void Function(
       SourceCandidateSearchResult partial,

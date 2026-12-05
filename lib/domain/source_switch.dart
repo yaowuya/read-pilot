@@ -26,11 +26,15 @@ final class SourceSwitchMapper {
     required Book replacement,
     required Iterable<Bookmark> bookmarks,
   }) {
-    if (replacement.chapters.isEmpty) {
+    final chapters = replacement.chapters;
+    bool hasContentRow(Chapter chapter) =>
+        !chapter.volume || chapter.url?.isNotEmpty == true;
+    final firstReadable = chapters.indexWhere(hasContentRow);
+    if (firstReadable < 0) {
       throw ArgumentError.value(
         replacement,
         'replacement',
-        'must contain chapters',
+        'must contain a readable chapter',
       );
     }
     final fullIndexes = <String, int?>{};
@@ -49,12 +53,25 @@ final class SourceSwitchMapper {
       );
     }
 
+    int afterVolume(int index) {
+      if (!chapters[index].volume) return index;
+      for (var next = index + 1; next < chapters.length; next++) {
+        if (!chapters[next].volume) return next;
+      }
+      if (hasContentRow(chapters[index])) return index;
+      // A trailing heading is not text we can cache on the destination book.
+      for (var previous = index - 1; previous >= 0; previous--) {
+        if (hasContentRow(chapters[previous])) return previous;
+      }
+      return firstReadable;
+    }
+
     int mapChapter(int oldIndex) {
-      if (current.chapters.isEmpty) return 0;
+      if (current.chapters.isEmpty) return firstReadable;
       final safeOld = oldIndex.clamp(0, current.chapters.length - 1);
       final title = current.chapters[safeOld].title;
       final exact = fullIndexes[_fullChapterKey(title)];
-      if (exact != null) return exact;
+      if (exact != null) return afterVolume(exact);
       // Different sources often insert a short preface, so the same chapter
       // sits a few slots away. A distant suffix must not override that.
       final nearby = _nearbyChapter(
@@ -63,7 +80,7 @@ final class SourceSwitchMapper {
         title: title,
         chapters: replacement.chapters,
       );
-      return nearby ?? safeOld.clamp(0, replacement.chapters.length - 1);
+      return afterVolume(nearby ?? safeOld.clamp(0, chapters.length - 1));
     }
 
     int mapParagraph(

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 
 import '../../application/app_controller.dart';
 import '../../domain/book_source.dart';
+import '../../domain/source_definition.dart';
+import '../../domain/source_rule_support.dart';
 import '../theme.dart';
 import 'common.dart';
 
@@ -27,6 +29,8 @@ const _ruleGroups = <_RuleGroup>[
     'intro': '简介',
     'kind': '分类',
     'lastChapter': '最新章节',
+    'wordCount': '字数',
+    'updateTime': '更新时间',
     'bookUrl': '详情页链接',
     'coverUrl': '封面链接',
   }),
@@ -37,27 +41,39 @@ const _ruleGroups = <_RuleGroup>[
     'intro': '简介',
     'kind': '分类',
     'lastChapter': '最新章节',
+    'wordCount': '字数',
+    'updateTime': '更新时间',
     'bookUrl': '详情页链接',
     'coverUrl': '封面链接',
   }),
   _RuleGroup('ruleBookInfo', '详情', '详情页里书籍信息的取法。', {
+    'init': '详情范围',
     'name': '书名',
     'author': '作者',
     'intro': '简介',
     'kind': '分类',
     'lastChapter': '最新章节',
+    'wordCount': '字数',
+    'updateTime': '更新时间',
     'coverUrl': '封面链接',
     'tocUrl': '目录页链接',
+    'canReName': '允许改名',
   }),
   _RuleGroup('ruleToc', '目录', '目录页里章节的取法。', {
     'chapterList': '章节列表',
     'chapterName': '章节名称',
     'chapterUrl': '章节链接',
     'nextTocUrl': '下一页目录',
+    'isVip': '付费标记',
+    'isPay': '已购标记',
+    'isVolume': '分卷标记',
+    'updateTime': '更新时间',
+    'formatJs': '标题格式化',
   }),
   _RuleGroup('ruleContent', '正文', '正文页里章节内容的取法。', {
     'title': '章节标题',
     'content': '正文内容',
+    'subContent': '副文',
     'nextContentUrl': '下一页正文',
     'replaceRegex': '正文替换',
   }),
@@ -93,6 +109,11 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
   final _url = TextEditingController();
   final _group = TextEditingController();
   final _comment = TextEditingController();
+  final _weight = TextEditingController();
+  final _rate = TextEditingController();
+  final _variable = TextEditingController();
+  final _header = TextEditingController();
+  final _bookUrlPattern = TextEditingController();
   final _searchUrl = TextEditingController();
   final _exploreUrl = TextEditingController();
   final _raw = TextEditingController();
@@ -101,6 +122,7 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
   int _section = 0;
   bool _enabled = true;
   bool _enabledExplore = true;
+  int _type = 0;
   bool _saving = false;
 
   @override
@@ -116,6 +138,11 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
       _url,
       _group,
       _comment,
+      _weight,
+      _rate,
+      _variable,
+      _header,
+      _bookUrlPattern,
       _searchUrl,
       _exploreUrl,
     ]) {
@@ -138,9 +165,26 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
     _url.text = source.id;
     _group.text = source.group;
     _comment.text = source.comment;
+    final storedWeight = source.toJson()['weight'];
+    _weight.text = storedWeight == null ? '' : '${source.weight}';
+    _rate.text = source.concurrentRate;
+    final storedVariable = source.toJson()['variable'];
+    _variable.text = switch (storedVariable) {
+      String() => storedVariable,
+      Map() => const JsonEncoder.withIndent('  ').convert(storedVariable),
+      _ => '',
+    };
+    final storedHeader = source.toJson()['header'];
+    _header.text = switch (storedHeader) {
+      String() => storedHeader,
+      Map() => const JsonEncoder.withIndent('  ').convert(storedHeader),
+      _ => '',
+    };
+    _bookUrlPattern.text = source.bookUrlPattern;
     _searchUrl.text = source.searchUrl;
     _exploreUrl.text = source.definition.exploreUrl ?? '';
     _enabled = source.enabled;
+    _type = source.type;
     _enabledExplore = source.enabledExplore;
     for (final group in _ruleGroups) {
       final values = _ruleFields.putIfAbsent(
@@ -175,9 +219,76 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
     json['bookSourceName'] = _name.text.trim();
     json['bookSourceUrl'] = _url.text.trim();
     json['enabled'] = _enabled;
+    json['bookSourceType'] = _type;
     json['enabledExplore'] = _enabledExplore;
     putOrRemove('bookSourceGroup', _group.text);
     putOrRemove('bookSourceComment', _comment.text);
+    final weightText = _weight.text.trim();
+    if (weightText.isEmpty) {
+      json.remove('weight');
+    } else {
+      final weight = int.tryParse(weightText);
+      if (weight == null) {
+        throw const FormatException('权重必须是整数。');
+      }
+      json['weight'] = weight;
+    }
+    final rate = _rate.text.trim();
+    if (rate.isEmpty) {
+      json.remove('concurrentRate');
+    } else if (!RegExp(r'^\d+(/\d+)?$').hasMatch(rate)) {
+      throw const FormatException('并发率写成 3/1000，或一个毫秒数。');
+    } else {
+      json['concurrentRate'] = rate;
+    }
+    final variableText = _variable.text.trim();
+    if (variableText.isEmpty) {
+      json.remove('variable');
+    } else {
+      final Object rawValue;
+      if (variableText.startsWith('{')) {
+        try {
+          rawValue = jsonDecode(variableText);
+        } on FormatException {
+          throw const FormatException('变量需要是 name=value，或一个 JSON 对象。');
+        }
+        if (rawValue is! Map) {
+          throw const FormatException('变量需要是 name=value，或一个 JSON 对象。');
+        }
+        json['variable'] = rawValue;
+      } else {
+        rawValue = variableText;
+        json['variable'] = variableText;
+      }
+      if (SourceDefinition.parseSourceVariables(rawValue).isEmpty) {
+        throw const FormatException('变量需要是 name=value，或一个 JSON 对象。');
+      }
+    }
+    final headerText = _header.text.trim();
+    if (headerText.isEmpty) {
+      json.remove('header');
+    } else if (headerText.startsWith('{')) {
+      final Object? decoded;
+      try {
+        decoded = jsonDecode(headerText);
+      } on FormatException {
+        throw const FormatException('请求头需要是 JSON 对象。');
+      }
+      if (decoded is! Map) {
+        throw const FormatException('请求头需要是 JSON 对象。');
+      }
+      json['header'] = decoded;
+    } else {
+      json['header'] = headerText;
+    }
+    final bookUrlPattern = _bookUrlPattern.text.trim();
+    if (bookUrlPattern.isEmpty) {
+      json.remove('bookUrlPattern');
+    } else if (!SourceRuleSupport.isSafeRegex(bookUrlPattern, '')) {
+      throw const FormatException('书籍链接正则不受支持。请换一条更简单的。');
+    } else {
+      json['bookUrlPattern'] = bookUrlPattern;
+    }
     putOrRemove('searchUrl', _searchUrl.text);
     putOrRemove('exploreUrl', _exploreUrl.text);
     for (final group in _ruleGroups) {
@@ -236,12 +347,17 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
       setState(() => _section = index);
       return;
     }
+    if (index == _jsonSection) {
+      try {
+        _raw.text = const JsonEncoder.withIndent('  ').convert(_mergedJson());
+      } catch (error) {
+        showOperationError(context, errorMessage(error));
+        return;
+      }
+    }
     setState(() {
       _section = index;
     });
-    if (index == _jsonSection) {
-      _raw.text = const JsonEncoder.withIndent('  ').convert(_mergedJson());
-    }
   }
 
   Future<void> _save() async {
@@ -387,8 +503,11 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
           _LabeledField(
             fieldKey: Key('rule-${group.key}-${entry.key}'),
             label: entry.value,
-            hint: '规则字段 ${entry.key}',
+            hint: entry.key == 'replaceRegex'
+                ? '每行一条，例如 广告##'
+                : '规则字段 ${entry.key}',
             controller: _ruleFields[group.key]![entry.key]!,
+            maxLines: entry.key == 'replaceRegex' ? 4 : 1,
           ),
         const SizedBox(height: 4),
         Text(
@@ -431,6 +550,55 @@ class _SourceEditSheetState extends State<SourceEditSheet> {
         hint: '只给自己看的一句话',
         controller: _comment,
         maxLines: 2,
+      ),
+      _LabeledField(
+        fieldKey: const Key('source-edit-weight'),
+        label: '权重',
+        hint: '整数，越小越靠前；留空按 0',
+        controller: _weight,
+        keyboardType: TextInputType.number,
+      ),
+      _LabeledField(
+        fieldKey: const Key('source-edit-rate'),
+        label: '并发率',
+        hint: '例如 3/1000，表示每 1000 毫秒最多 3 次',
+        controller: _rate,
+      ),
+      _LabeledField(
+        fieldKey: const Key('source-edit-variable'),
+        label: '变量',
+        hint: '每行 name=value，或一个 JSON 对象。请求里用 {{name}}',
+        controller: _variable,
+        maxLines: 3,
+      ),
+      _LabeledField(
+        fieldKey: const Key('source-edit-header'),
+        label: '请求头',
+        hint: 'JSON 对象，例如 {"user-agent":"Reader"}',
+        controller: _header,
+        maxLines: 3,
+      ),
+      _LabeledField(
+        fieldKey: const Key('source-edit-book-url-pattern'),
+        label: '书籍链接',
+        hint: r'可选正则，例如 /book/\d+',
+        controller: _bookUrlPattern,
+      ),
+      DropdownButtonFormField<int>(
+        key: const Key('source-edit-type'),
+        initialValue: _type,
+        decoration: const InputDecoration(labelText: '类型'),
+        items: [
+          for (var index = 0; index < BookSource.typeLabels.length; index++)
+            DropdownMenuItem(
+              value: index,
+              child: Text(BookSource.typeLabels[index]),
+            ),
+        ],
+        onChanged: (value) {
+          if (value == null) return;
+          setState(() => _type = value);
+        },
       ),
       _SwitchRow(
         switchKey: const Key('source-edit-enabled'),

@@ -208,31 +208,35 @@ class SourceRuleSupport {
 
   /// Parses whole-chapter cleanup forms used by `ruleContent.replaceRegex`.
   ///
-  /// Supported:
-  /// - `pattern##replacement` / `pattern##` (delete)
-  /// - `##pattern` / `##pattern##replacement` (Legado delete / replace)
-  ///
-  /// A bare trailing `##` with no pattern (as on content selectors) returns
-  /// null so callers can skip cleanup without failing the chapter.
-  static ({String pattern, String replacement})? parseContentReplacement(
-    String rule,
-  ) {
-    final separator = rule.indexOf('##');
-    if (separator < 0) return null;
-    if (separator == 0) {
-      final rest = rule.substring(2);
-      if (rest.isEmpty) return null;
-      final second = rest.indexOf('##');
-      if (second < 0) {
-        return rest.trim().isEmpty ? null : (pattern: rest, replacement: '');
-      }
-      final pattern = rest.substring(0, second);
-      if (pattern.trim().isEmpty) return null;
-      return (pattern: pattern, replacement: rest.substring(second + 2));
-    }
-    final pattern = rule.substring(0, separator);
+  /// Supported forms are `pattern##replacement`, `pattern##`, `##pattern`,
+  /// and `##pattern##replacement`. A replacement can end in `###` to use
+  /// first-match mode. A missing pattern returns null.
+  static ({String pattern, String replacement, bool firstMatchOnly})?
+  parseContentReplacement(String rule) {
+    final first = rule.indexOf('##');
+    if (first < 0) return null;
+    final patternStart = first == 0 ? 2 : 0;
+    final separator = first == 0 ? rule.indexOf('##', patternStart) : first;
+    final pattern = rule.substring(
+      patternStart,
+      separator < 0 ? rule.length : separator,
+    );
     if (pattern.trim().isEmpty) return null;
-    return (pattern: pattern, replacement: rule.substring(separator + 2));
+    final (replacement, firstMatchOnly) = _replacementParts(
+      separator < 0 ? '' : rule.substring(separator + 2),
+    );
+    return (
+      pattern: pattern,
+      replacement: replacement,
+      firstMatchOnly: firstMatchOnly,
+    );
+  }
+
+  static (String, bool) _replacementParts(String replacement) {
+    const suffix = '###';
+    final trimmed = replacement.trimRight();
+    if (!trimmed.endsWith(suffix)) return (replacement, false);
+    return (trimmed.substring(0, trimmed.length - suffix.length), true);
   }
 
   /// Accepts one whole-chapter cleanup rule under the regex limits.
@@ -244,7 +248,7 @@ class SourceRuleSupport {
   static bool isSafeRegexRule(String rule) {
     var foundRegex = false;
     for (final rawBranch in _splitTopLevelFallbacks(rule)) {
-      final parts = _regexParts(rawBranch);
+      final parts = parseFieldRegexRule(rawBranch);
       final pattern = parts.pattern;
       if (pattern == null) continue;
       foundRegex = true;
@@ -269,7 +273,7 @@ class SourceRuleSupport {
       }
       return foundXPath;
     }
-    var path = _regexParts(rule).baseRule
+    var path = parseFieldRegexRule(rule).baseRule
         .replaceFirst(RegExp(r'^@xpath:', caseSensitive: false), '')
         .trim();
     if (path.isEmpty || path.length > 4096) return false;
@@ -315,28 +319,39 @@ class SourceRuleSupport {
     ).hasMatch(path);
   }
 
-  static ({String baseRule, String? pattern, String replacement}) _regexParts(
-    String rawBranch,
-  ) {
-    final branch = rawBranch.contains('##')
-        ? rawBranch.trimLeft()
-        : rawBranch.trim();
+  /// Splits one field selector and its optional regex cleanup.
+  /// `###` can mark first-match mode after an explicit replacement separator.
+  static ({
+    String baseRule,
+    String? pattern,
+    String replacement,
+    bool firstMatchOnly,
+  })
+  parseFieldRegexRule(String rawBranch) {
+    final branch = rawBranch.trimLeft();
     final first = branch.indexOf('##');
     if (first < 0) {
-      return (baseRule: branch, pattern: null, replacement: '');
+      return (
+        baseRule: branch.trimRight(),
+        pattern: null,
+        replacement: '',
+        firstMatchOnly: false,
+      );
     }
     final second = branch.indexOf('##', first + 2);
+    final (replacement, firstMatchOnly) = _replacementParts(
+      second < 0 ? '' : branch.substring(second + 2),
+    );
     return (
       baseRule: branch.substring(0, first),
-      pattern: second < 0
-          ? branch.substring(first + 2)
-          : branch.substring(first + 2, second),
-      replacement: second < 0 ? '' : branch.substring(second + 2),
+      pattern: branch.substring(first + 2, second < 0 ? branch.length : second),
+      replacement: replacement,
+      firstMatchOnly: firstMatchOnly,
     );
   }
 
   static bool _looksLikeXPath(String rule) {
-    final value = _regexParts(rule).baseRule.trimLeft().toLowerCase();
+    final value = parseFieldRegexRule(rule).baseRule.trimLeft().toLowerCase();
     return value.startsWith('@xpath:') ||
         value.startsWith('/') ||
         value.startsWith('.//');

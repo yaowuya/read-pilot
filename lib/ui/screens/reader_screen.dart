@@ -173,9 +173,10 @@ class _ReaderScreenState extends State<ReaderScreen>
       raw.paragraphs,
       controller.effectiveTextRules(widget.bookId),
     );
-    return identical(paragraphs, raw.paragraphs)
+    final title = controller.chapterTitleFormatter(book)(raw.title);
+    return title == raw.title && identical(paragraphs, raw.paragraphs)
         ? raw
-        : raw.withParagraphs(paragraphs);
+        : raw.withParagraphs(paragraphs, displayTitle: title);
   }
 
   ({int paragraphIndex, String raw, String display})? _currentMarkTarget() {
@@ -1843,17 +1844,18 @@ class _ReaderScreenState extends State<ReaderScreen>
                     ? chapters[pageChapterIndex]
                     : currentRaw;
                 final ReaderPage page;
+                final _ChapterPages pageLayout;
                 if (previous || next) {
                   if (!pageRaw.isCached) {
                     return Center(
                       child: Text(previous ? '正在打开上一章…' : '正在打开下一章…'),
                     );
                   }
-                  final target = _pageWindow[pageRaw]!;
-                  final preview = target.edge(previous: previous);
+                  pageLayout = _pageWindow[pageRaw]!;
+                  final preview = pageLayout.edge(previous: previous);
                   if (preview == null) {
                     return _ColdPageEdge(
-                      chapter: target.display,
+                      chapter: pageLayout.display,
                       previous: previous,
                       inset: horizontalPadding,
                       titleStyle: titleStyle,
@@ -1863,6 +1865,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                   }
                   page = preview;
                 } else {
+                  pageLayout = layout;
                   page = layout.pages[contentIndex];
                 }
                 return SelectablePageSurface(
@@ -1892,7 +1895,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                           children: [
                             if (page.showsChapterHeader) ...[
                               Text(
-                                pageRaw.title,
+                                pageLayout.display.title,
                                 style: titleStyle,
                                 textScaler: TextScaler.noScaling,
                               ),
@@ -2019,7 +2022,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                   body: LayoutBuilder(
                     builder: (context, constraints) {
                       final rulesChanged =
-                          _displayRulesRevision >= 0 &&
+                          _displayChapter != null &&
                           _displayRulesRevision !=
                               controller.textRulesRevision(widget.bookId);
                       final changed =

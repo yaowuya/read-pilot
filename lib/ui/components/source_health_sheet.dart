@@ -35,6 +35,9 @@ class _SourceHealthSheetState extends State<SourceHealthSheet> {
   bool _running = false;
   bool _editing = false;
   late SourceCheckSettings _settings = widget.controller.sourceCheckSettings;
+  late final TextEditingController _keyword = TextEditingController(
+    text: _settings.searchKeyword,
+  );
 
   void _cancel() {
     final abort = _abort;
@@ -44,6 +47,7 @@ class _SourceHealthSheetState extends State<SourceHealthSheet> {
   @override
   void dispose() {
     _cancel();
+    _keyword.dispose();
     super.dispose();
   }
 
@@ -52,6 +56,7 @@ class _SourceHealthSheetState extends State<SourceHealthSheet> {
       _cancel();
       return;
     }
+    await _commitKeyword();
     final abort = Completer<void>();
     setState(() {
       _abort = abort;
@@ -74,6 +79,13 @@ class _SourceHealthSheetState extends State<SourceHealthSheet> {
         });
       }
     }
+  }
+
+  Future<void> _commitKeyword() async {
+    final next = SourceCheckSettings.normalizeSearchKeyword(_keyword.text);
+    if (_keyword.text != next) _keyword.text = next;
+    if (next == _settings.searchKeyword) return;
+    await _persist(_settings.copyWith(searchKeyword: next));
   }
 
   Future<void> _persist(SourceCheckSettings settings) async {
@@ -107,6 +119,17 @@ class _SourceHealthSheetState extends State<SourceHealthSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        TextField(
+          key: const Key('source-check-keyword'),
+          controller: _keyword,
+          textInputAction: TextInputAction.done,
+          decoration: const InputDecoration(
+            labelText: '搜索关键词',
+            helperText: '搜索检查用这个词。留空则恢复为「健康检查」。',
+          ),
+          onSubmitted: (_) => _commitKeyword(),
+        ),
+        const SizedBox(height: 8),
         _SettingsSwitch(
           settingsKey: 'source-check-search',
           title: '搜索检查',

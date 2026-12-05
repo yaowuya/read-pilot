@@ -35,7 +35,7 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   int _selected = 0;
   final _visitedTabs = <int>{0};
   bool _importing = false;
@@ -45,11 +45,25 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // 首帧只画书架。书源等数据从这一帧之后再读。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_preloadLibraryRest());
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.controller.resumeSourceChecks();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   /// 失败先留在书架上。下一次进入搜索、发现或阅读会重试并提示。
@@ -584,7 +598,7 @@ class _TabBar extends StatelessWidget {
                       children: [
                         Icon(
                           _AppShellState._icons[index],
-                          size: 28,
+                          size: 24,
                           color: selected == index
                               ? context.appTone(
                                   const Color(0xFF202833),

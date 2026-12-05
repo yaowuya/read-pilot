@@ -19,6 +19,7 @@ class _Source extends SourceEngine {
     BookSource source,
     Chapter chapter, {
     Future<void>? abortTrigger,
+    String? nextChapterUrl,
   }) async {
     reads.add(chapter.id);
     return chapter.withParagraphs(['未净化的段落']);

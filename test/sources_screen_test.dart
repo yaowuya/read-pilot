@@ -381,6 +381,32 @@ void main() {
   group('书源管理', _manageGroup);
 
   testWidgets(
+    'empty source management can open local subscription definitions',
+    (tester) async {
+      tester.view.physicalSize = const Size(375, 812);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(home: SourcesScreen(controller: controller)),
+      );
+
+      await tester.tap(find.byKey(const Key('source-tools-toggle')));
+      await tester.pumpAndSettle();
+      final entry = find.byKey(const Key('source-subscription-definitions'));
+      await tester.ensureVisible(entry);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('source-subscription-sheet')),
+        findsOneWidget,
+      );
+      expect(controller.sources, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'picked JSON keeps its file name and does not overwrite the paste draft',
     (tester) async {
       const name = 'local.json';
@@ -643,6 +669,193 @@ void _manageGroup() {
           .customOrder,
       moved.customOrder,
     );
+  });
+
+  testWidgets('置底 moves the chosen source below the others', (tester) async {
+    final manage = await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://a.example', name: '甲书源'),
+        _manageJson(url: 'https://b.example', name: '乙书源'),
+        _manageJson(url: 'https://c.example', name: '丙书源'),
+      ],
+    );
+
+    await tester.tap(find.byKey(const Key('source-menu-https://a.example')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('置底'));
+    await tester.pumpAndSettle();
+
+    expect(_top(tester, '甲书源'), greaterThan(_top(tester, '乙书源')));
+    expect(_top(tester, '甲书源'), greaterThan(_top(tester, '丙书源')));
+    final moved = manage.sources.firstWhere(
+      (source) => source.id == 'https://a.example',
+    );
+    expect(moved.customOrder, greaterThan(0));
+  });
+
+  testWidgets('clearing an empty non-text filter restores text sources', (
+    tester,
+  ) async {
+    await _pumpManage(
+      tester,
+      sources: [_manageJson(url: 'https://text.example', name: '文字源')],
+    );
+
+    await tester.tap(find.byKey(const Key('source-status-media')));
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的书源'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('source-clear-filter')));
+    await tester.pumpAndSettle();
+
+    expect(_name('文字源'), findsOneWidget);
+  });
+
+  testWidgets('the non-text filter hides text sources', (tester) async {
+    await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://text.example', name: '文字源'),
+        {
+          ..._manageJson(url: 'https://image.example', name: '图片源'),
+          'bookSourceType': 2,
+        },
+      ],
+    );
+
+    await tester.tap(find.byKey(const Key('source-status-media')));
+    await tester.pumpAndSettle();
+
+    expect(_name('图片源'), findsOneWidget);
+    expect(_name('文字源'), findsNothing);
+  });
+
+  testWidgets('debug explains that a non-text source is not used for reading', (
+    tester,
+  ) async {
+    await _pumpManage(
+      tester,
+      sources: [
+        {
+          ..._manageJson(url: 'https://image.example', name: '图片源'),
+          'bookSourceType': 2,
+        },
+      ],
+    );
+
+    await tester.tap(
+      find.byKey(const Key('source-debug-https://image.example')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('这是漫画书源'), findsOneWidget);
+    expect(find.textContaining('不执行 JavaScript'), findsNothing);
+  });
+
+  testWidgets('a book URL pattern is mentioned on the source row', (
+    tester,
+  ) async {
+    await _pumpManage(
+      tester,
+      sources: [
+        {
+          ..._manageJson(url: 'https://text.example', name: '文字源'),
+          'bookUrlPattern': r'/book/\d+',
+        },
+      ],
+    );
+
+    expect(find.textContaining('限定书籍链接'), findsOneWidget);
+  });
+
+  testWidgets('a non-text source shows its type on the row', (tester) async {
+    await _pumpManage(
+      tester,
+      sources: [
+        {
+          ..._manageJson(url: 'https://image.example', name: '图片源'),
+          'bookSourceType': 2,
+        },
+      ],
+    );
+
+    expect(find.textContaining('漫画'), findsOneWidget);
+  });
+
+  testWidgets('停用非文字 leaves text sources enabled', (tester) async {
+    final manage = await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://text.example', name: '文字源'),
+        {
+          ..._manageJson(url: 'https://image.example', name: '图片源'),
+          'bookSourceType': 2,
+        },
+      ],
+    );
+
+    await tester.tap(find.byKey(const Key('sources-disable-non-text')));
+    await tester.pumpAndSettle();
+
+    final sources = {for (final source in manage.sources) source.name: source};
+    expect(sources['文字源']!.enabled, isTrue);
+    expect(sources['图片源']!.enabled, isFalse);
+  });
+
+  testWidgets('停用失效 turns off only sources with a health tag', (tester) async {
+    final manage = await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://bad.example', name: '失效源', group: '搜索失效'),
+        _manageJson(url: 'https://ok.example', name: '正常源', group: '玄幻'),
+      ],
+    );
+
+    await tester.tap(find.byKey(const Key('sources-disable-invalid')));
+    await tester.pumpAndSettle();
+
+    final sources = {for (final source in manage.sources) source.name: source};
+    expect(sources['失效源']!.enabled, isFalse);
+    expect(sources['正常源']!.enabled, isTrue);
+  });
+
+  testWidgets('校验选中 limits the label to the multi-selection', (tester) async {
+    await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://a.example', name: '甲书源'),
+        _manageJson(url: 'https://b.example', name: '乙书源'),
+      ],
+    );
+
+    expect(find.text('校验'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('source-select-mode')));
+    await tester.pumpAndSettle();
+    await tester.tap(_name('乙书源'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('校验选中'), findsOneWidget);
+    expect(find.text('已选 1 个书源'), findsOneWidget);
+  });
+
+  testWidgets('上移 moves a source one step in manual order', (tester) async {
+    await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://a.example', name: '甲书源'),
+        _manageJson(url: 'https://b.example', name: '乙书源'),
+        _manageJson(url: 'https://c.example', name: '丙书源'),
+      ],
+    );
+
+    await tester.tap(find.byKey(const Key('source-menu-https://c.example')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('上移'));
+    await tester.pumpAndSettle();
+
+    expect(_top(tester, '甲书源'), lessThan(_top(tester, '丙书源')));
+    expect(_top(tester, '丙书源'), lessThan(_top(tester, '乙书源')));
   });
 
   testWidgets('the discover switch in the row menu flips enabledExplore', (
@@ -938,5 +1151,271 @@ void _manageGroup() {
     expect(find.text('书源健康检查'), findsOneWidget);
     expect(find.text('开始检查'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('source list can show only disabled or invalid sources', (
+    tester,
+  ) async {
+    await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://a.example', name: '甲书源'),
+        _manageJson(url: 'https://b.example', name: '乙书源', enabled: false),
+        _manageJson(url: 'https://c.example', name: '丙书源', group: '搜索失效'),
+      ],
+    );
+
+    expect(_name('甲书源'), findsOneWidget);
+    expect(_name('乙书源'), findsOneWidget);
+    expect(_name('丙书源'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('source-status-disabled')));
+    await tester.pumpAndSettle();
+    expect(_name('乙书源'), findsOneWidget);
+    expect(_name('甲书源'), findsNothing);
+    expect(_name('丙书源'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('source-status-invalid')));
+    await tester.pumpAndSettle();
+    expect(_name('丙书源'), findsOneWidget);
+    expect(_name('乙书源'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('source-status-all')));
+    await tester.pumpAndSettle();
+    expect(_name('甲书源'), findsOneWidget);
+    expect(_name('乙书源'), findsOneWidget);
+    expect(_name('丙书源'), findsOneWidget);
+  });
+
+  testWidgets('dragging a source commits the new manual order', (tester) async {
+    final manage = await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://a.example', name: '甲书源'),
+        _manageJson(url: 'https://b.example', name: '乙书源'),
+        _manageJson(url: 'https://c.example', name: '丙书源', comment: '保留备注'),
+      ],
+    );
+    final handle = find.byKey(const Key('source-reorder-https://a.example'));
+    expect(handle, findsOneWidget);
+    final lastRow = find.byKey(const Key('source-reorder-https://c.example'));
+    final distance = tester.getCenter(lastRow).dy - tester.getCenter(handle).dy;
+    final drag = await tester.startGesture(tester.getCenter(handle));
+    await drag.moveBy(const Offset(0, 30));
+    await tester.pump();
+    await drag.moveBy(Offset(0, distance + 100));
+    await tester.pump();
+    await drag.up();
+    await tester.pumpAndSettle();
+
+    final stored = (await tester.runAsync(manage.repository.sources))!;
+    expect(stored.map((source) => source.name), ['乙书源', '甲书源', '丙书源']);
+    await tester.pumpAndSettle();
+    expect(_top(tester, '乙书源'), lessThan(_top(tester, '甲书源')));
+
+    expect(stored.last.comment, '保留备注');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('source list can sort by name instead of manual order', (
+    tester,
+  ) async {
+    await _pumpManage(
+      tester,
+      sources: [
+        {
+          ..._manageJson(url: 'https://b.example', name: '乙源'),
+          'customOrder': 0,
+        },
+        {
+          ..._manageJson(url: 'https://a.example', name: '丁源'),
+          'customOrder': 1,
+        },
+      ],
+    );
+
+    expect(_top(tester, '乙源'), lessThan(_top(tester, '丁源')));
+    expect(find.byType(ReorderableDragStartListener), findsNWidgets(2));
+    await tester.tap(find.byKey(const Key('source-sort')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('名称'));
+    await tester.pumpAndSettle();
+
+    expect(_top(tester, '丁源'), lessThan(_top(tester, '乙源')));
+    expect(find.byType(ReorderableDragStartListener), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('source search matches a private comment', (tester) async {
+    await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://a.example', name: '甲书源', comment: '内部备注'),
+        _manageJson(url: 'https://b.example', name: '乙书源'),
+      ],
+    );
+
+    await tester.tap(find.byKey(const Key('source-search-toggle')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('source-search')), '内部备注');
+    await tester.pumpAndSettle();
+
+    expect(_name('甲书源'), findsOneWidget);
+    expect(_name('乙书源'), findsNothing);
+  });
+
+  testWidgets('selected sources can leave a group', (tester) async {
+    final manage = await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://a.example', name: '甲书源', group: '玄幻,科幻'),
+      ],
+    );
+
+    await tester.tap(find.byKey(const Key('source-select-mode')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('source-select-all')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('source-batch-ungroup')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('source-batch-ungroup-field')),
+      '科幻',
+    );
+    await tester.tap(find.byKey(const Key('source-batch-ungroup-save')));
+    await tester.pumpAndSettle();
+
+    expect(manage.sources.single.groups, ['玄幻']);
+  });
+
+  testWidgets('selected sources can be added to a group', (tester) async {
+    final manage = await _pumpManage(
+      tester,
+      sources: [
+        _manageJson(url: 'https://a.example', name: '甲书源', group: '玄幻'),
+        _manageJson(url: 'https://b.example', name: '乙书源'),
+      ],
+    );
+
+    await tester.tap(find.byKey(const Key('source-select-mode')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('source-select-all')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('source-batch-group')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('source-batch-group-field')),
+      '科幻',
+    );
+    await tester.tap(find.byKey(const Key('source-batch-group-save')));
+    await tester.pumpAndSettle();
+
+    expect(
+      manage.sources
+          .firstWhere((source) => source.id == 'https://a.example')
+          .groups,
+      ['玄幻', '科幻'],
+    );
+    expect(
+      manage.sources
+          .firstWhere((source) => source.id == 'https://b.example')
+          .groups,
+      ['科幻'],
+    );
+  });
+
+  testWidgets('clearing invalid marks drops the failure tag and error note', (
+    tester,
+  ) async {
+    final manage = await _pumpManage(
+      tester,
+      sources: [
+        {
+          ..._manageJson(
+            url: 'https://a.example',
+            name: '甲书源',
+            group: '玄幻,搜索失效',
+          ),
+          'bookSourceComment': '// Error: 超时\n\n自己的备注',
+        },
+      ],
+    );
+
+    await tester.tap(find.byKey(const Key('source-select-mode')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('source-select-all')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('source-batch-clear-invalid')));
+    await tester.pumpAndSettle();
+
+    final source = manage.sources.single;
+    expect(source.groups, ['玄幻']);
+    expect(source.comment, '自己的备注');
+  });
+
+  testWidgets('source list can group rows by domain', (tester) async {
+    await _pumpManage(
+      tester,
+      sources: [
+        {
+          ..._manageJson(url: 'https://b.example/1', name: '乙书源'),
+          'customOrder': 0,
+        },
+        {
+          ..._manageJson(url: 'https://a.example/1', name: '甲书源'),
+          'customOrder': 1,
+        },
+        {
+          ..._manageJson(url: 'https://a.example/2', name: '丙书源'),
+          'customOrder': 2,
+        },
+      ],
+    );
+    expect(_top(tester, '乙书源'), lessThan(_top(tester, '甲书源')));
+    expect(_top(tester, '甲书源'), lessThan(_top(tester, '丙书源')));
+
+    await tester.ensureVisible(find.byKey(const Key('source-group-domain')));
+    await tester.tap(find.byKey(const Key('source-group-domain')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('source-domain-a.example')), findsOneWidget);
+    expect(find.byKey(const Key('source-domain-b.example')), findsOneWidget);
+    expect(_top(tester, '甲书源'), lessThan(_top(tester, '丙书源')));
+    expect(_top(tester, '丙书源'), lessThan(_top(tester, '乙书源')));
+  });
+
+  testWidgets('source list sort is still selected after a restart', (
+    tester,
+  ) async {
+    final manage = await _pumpManage(
+      tester,
+      sources: [
+        {
+          ..._manageJson(url: 'https://b.example', name: '乙源'),
+          'customOrder': 0,
+        },
+        {
+          ..._manageJson(url: 'https://a.example', name: '丁源'),
+          'customOrder': 1,
+        },
+      ],
+    );
+    await tester.tap(find.byKey(const Key('source-sort')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('名称'));
+    await tester.pumpAndSettle();
+
+    final again = AppController(manage.repository, SourceEngine());
+    addTearDown(again.dispose);
+    await tester.runAsync(again.initialize);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: SourcesScreen(controller: again)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('名称'), findsOneWidget);
+    expect(_top(tester, '丁源'), lessThan(_top(tester, '乙源')));
   });
 }

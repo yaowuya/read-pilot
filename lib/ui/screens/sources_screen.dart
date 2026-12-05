@@ -6,12 +6,16 @@ import 'package:flutter/services.dart';
 import '../../application/app_controller.dart';
 import '../../domain/book_source.dart';
 import '../../domain/source_health.dart';
+import '../../domain/source_list_sort.dart';
 import '../components/common.dart';
 import '../components/design.dart';
 import '../components/source_debug_sheet.dart';
 import '../components/source_edit_sheet.dart';
+import '../components/source_health_management_sheet.dart';
 import '../components/source_health_sheet.dart';
+import '../components/rss_feed_sheet.dart';
 import '../components/source_import_sheet.dart';
+import '../components/source_subscription_sheet.dart';
 import '../design_icons.dart';
 import '../theme.dart';
 
@@ -26,16 +30,28 @@ class SourcesScreen extends StatefulWidget {
   State<SourcesScreen> createState() => _SourcesScreenState();
 }
 
+enum _SourceStatusFilter {
+  all('全部'),
+  enabled('启用'),
+  disabled('停用'),
+  invalid('失效'),
+  media('非文字');
+
+  const _SourceStatusFilter(this.label);
+  final String label;
+}
+
 class _SourcesScreenState extends State<SourcesScreen> {
   final _search = TextEditingController();
   final _pending = <String>{};
   final _selected = <String>{};
   String? _group;
+  _SourceStatusFilter _status = _SourceStatusFilter.all;
   String? _expandedId;
   bool _toolsOpen = false;
   bool _selecting = false;
   bool _searching = false;
-  bool _validating = false;
+  bool _reordering = false;
 
   @override
   void initState() {
@@ -79,24 +95,81 @@ class _SourcesScreenState extends State<SourcesScreen> {
     for (var index = 0; index < sources.length; index++) {
       final source = sources[index];
       if (group != null && !source.groups.contains(group)) continue;
+      if (_status == _SourceStatusFilter.enabled && !source.enabled) continue;
+      if (_status == _SourceStatusFilter.disabled && source.enabled) continue;
+      if (_status == _SourceStatusFilter.invalid &&
+          source.invalidGroups.isEmpty) {
+        continue;
+      }
+      if (_status == _SourceStatusFilter.media && source.readsText) continue;
       if (query.isNotEmpty &&
           !source.name.toLowerCase().contains(query) &&
           !source.id.toLowerCase().contains(query) &&
+          !source.comment.toLowerCase().contains(query) &&
           !source.groups.any((name) => name.toLowerCase().contains(query))) {
         continue;
       }
       matched.add((index, source));
     }
-    // legado 的手动排序：customOrder 越小越靠前。存储层没有 customOrder 的书源会
-    // 落在排序结果之外，这里按 customOrder 稳定排序一次，同值时保持控制器次序。
+    // 同键时保持控制器里的原次序，避免每次刷新把并列书源对调。
     matched.sort((a, b) {
-      final byOrder = a.$2.customOrder.compareTo(b.$2.customOrder);
-      return byOrder != 0 ? byOrder : a.$1.compareTo(b.$1);
+      final bySort = compareBookSources(
+        widget.controller.sourceListSort,
+        a.$2,
+        b.$2,
+      );
+      return bySort != 0 ? bySort : a.$1.compareTo(b.$1);
     });
     return [for (final entry in matched) entry.$2];
   }
 
-  bool get _filtering => _search.text.trim().isNotEmpty || _group != null;
+  List<Widget> _sourceRows(List<BookSource> visible, {required bool compact}) {
+    if (!widget.controller.sourceListGroupByDomain) {
+      return [
+        for (final source in visible) _buildRow(source, compact: compact),
+      ];
+    }
+    final grouped = <String, List<BookSource>>{};
+    for (final source in visible) {
+      final host = Uri.tryParse(source.id)?.host;
+      final label = host == null || host.isEmpty ? source.id : host;
+      grouped.putIfAbsent(label, () => []).add(source);
+    }
+    final hosts = grouped.keys.toList()..sort();
+    return [
+      for (final host in hosts) ...[
+        Padding(
+          padding: const EdgeInsets.only(top: 12, bottom: 4),
+          child: Text(
+            host,
+            key: Key('source-domain-$host'),
+            style: TextStyle(fontSize: 12, color: context.appColors.muted),
+          ),
+        ),
+        for (final source in grouped[host]!)
+          _buildRow(source, compact: compact),
+      ],
+    ];
+  }
+
+  bool get _filtering =>
+      _search.text.trim().isNotEmpty ||
+      _group != null ||
+      _status != _SourceStatusFilter.all;
+
+  bool get _checkingSelection => _selecting && _selected.isNotEmpty;
+
+  /// Enabled sources the 校验 button will probe.
+  ///
+  /// A multi-selection limits the run to those rows, matching Legado's
+  /// `check(sourceIds)`. With no selection, every visible enabled source is
+  /// included.
+  List<BookSource> get _checkTargets => [
+    for (final source in _visible)
+      if (source.enabled &&
+          (!_checkingSelection || _selected.contains(source.id)))
+        source,
+  ];
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -105,12 +178,18 @@ class _SourcesScreenState extends State<SourcesScreen> {
       final horizontal = compact ? AppSpacing.page : AppSpacing.pageWide;
       final sources = widget.controller.sources;
       final visible = _visible;
+      final canReorder =
+          visible.length > 1 &&
+          !_filtering &&
+          !_selecting &&
+          widget.controller.sourceListSort == SourceListSort.manual &&
+          !widget.controller.sourceListGroupByDomain;
       return Scaffold(
         appBar: AppTopBar(
           onBack: () => Navigator.of(context).maybePop(),
           title: '书源管理',
           actions: [
-            if (compact && sources.isNotEmpty)
+            if (compact)
               CircleIconButton(
                 key: const Key('source-tools-toggle'),
                 icon: DesignIcons.sliders,
@@ -123,6 +202,12 @@ class _SourcesScreenState extends State<SourcesScreen> {
                 onPressed: () => setState(() => _toolsOpen = !_toolsOpen),
               ),
             CircleIconButton(
+              key: const Key('source-health-management'),
+              tooltip: '校验计划与记录',
+              icon: DesignIcons.timer,
+              onPressed: _healthManagement,
+            ),
+            CircleIconButton(
               key: const Key('import-source'),
               tooltip: '添加书源',
               icon: DesignIcons.plus,
@@ -130,77 +215,117 @@ class _SourcesScreenState extends State<SourcesScreen> {
             ),
           ],
         ),
-        body: ListView(
-          padding: EdgeInsets.fromLTRB(horizontal, 15, horizontal, 32),
-          children: [
-            _buildSummary(sources, canValidate: visible.any((s) => s.enabled)),
-            SizedBox(height: compact && !_toolsOpen ? 22 : 10),
-            if (!compact || _toolsOpen) _buildToolbar(sources: sources),
-            if (_selecting) ...[
-              const SizedBox(height: 12),
-              _buildSelectionBar(),
-            ],
-            if (!compact || _toolsOpen)
-              SectionLabel(
-                '导入的书源',
-                trailing: Text(
-                  _filtering
-                      ? '${visible.length} / ${sources.length} 个'
-                      : '${sources.length} 个',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: context.appColors.muted,
+        body: CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(horizontal, 15, horizontal, 32),
+              sliver: SliverMainAxisGroup(
+                slivers: [
+                  SliverList.list(
+                    children: [
+                      _buildSummary(
+                        sources,
+                        canValidate: _checkTargets.isNotEmpty,
+                      ),
+                      SizedBox(height: compact && !_toolsOpen ? 22 : 10),
+                      if (!compact || _toolsOpen)
+                        _buildToolbar(sources: sources),
+                      if (_selecting) ...[
+                        const SizedBox(height: 12),
+                        _buildSelectionBar(),
+                      ],
+                      if (!compact || _toolsOpen)
+                        SectionLabel(
+                          '导入的书源',
+                          trailing: Text(
+                            _filtering
+                                ? '${visible.length} / ${sources.length} 个'
+                                : '${sources.length} 个',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: context.appColors.muted,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-              ),
-            if (sources.isEmpty)
-              EmptyState(
-                title: '阅读，也可以有自己的来源',
-                description:
-                    '导入 Legado 风格的声明式书源。Android 仅在受限沙箱中执行规则脚本，Web 不执行脚本。',
-                action: OutlinedButton.icon(
-                  onPressed: _import,
-                  icon: const Icon(DesignIcons.fileJson, size: 19),
-                  label: const Text('导入 JSON 书源'),
-                ),
-              )
-            else if (visible.isEmpty)
-              _buildEmptyFilter()
-            else
-              for (final source in visible) _buildRow(source, compact: compact),
-            const SizedBox(height: 22),
-            _buildNoticeBar(),
-            const SizedBox(height: 16),
-            _buildAddButton(),
-            SectionLabel('需要帮助'),
-            RowCard(
-              children: [
-                ListRow(
-                  key: const Key('sources-help-what'),
-                  icon: DesignIcons.circleHelp,
-                  title: '什么是书源？',
-                  onTap: _showHelp,
-                ),
-                ListRow(
-                  key: const Key('sources-help-import'),
-                  icon: DesignIcons.fileJson,
-                  title: '从 JSON 文件导入',
-                  onTap: _import,
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            _buildCatalogNote(),
-            const SizedBox(height: 10),
-            Text(
-              '校验会向书源地址发起真实请求；失败只影响该来源，不会动到已有书架。',
-              style: TextStyle(
-                fontSize: 10,
-                height: 1.8,
-                color: context.appTone(
-                  const Color(0xFFA7ADB7),
-                  AppPalette.dark.muted,
-                ),
+                  if (canReorder)
+                    SliverReorderableList(
+                      // The dragged row moves into the overlay, outside the Scaffold.
+                      proxyDecorator: (child, _, _) => Material(
+                        color: context.appColors.surface,
+                        elevation: 3,
+                        child: child,
+                      ),
+                      itemCount: visible.length,
+                      itemBuilder: (_, index) => _buildRow(
+                        visible[index],
+                        compact: compact,
+                        reorderIndex: index,
+                      ),
+                      onReorderItem: (from, to) =>
+                          _saveDragOrder(visible, from, to),
+                    )
+                  else
+                    SliverList.list(
+                      children: [
+                        if (sources.isEmpty)
+                          EmptyState(
+                            title: '阅读，也可以有自己的来源',
+                            description:
+                                '导入 Legado 风格的声明式书源。Android 仅在受限沙箱中执行规则脚本，Web 不执行脚本。',
+                            action: OutlinedButton.icon(
+                              onPressed: _import,
+                              icon: const Icon(DesignIcons.fileJson, size: 19),
+                              label: const Text('导入 JSON 书源'),
+                            ),
+                          )
+                        else if (visible.isEmpty)
+                          _buildEmptyFilter()
+                        else
+                          ..._sourceRows(visible, compact: compact),
+                      ],
+                    ),
+                  SliverList.list(
+                    children: [
+                      const SizedBox(height: 22),
+                      _buildNoticeBar(),
+                      const SizedBox(height: 16),
+                      _buildAddButton(),
+                      SectionLabel('需要帮助'),
+                      RowCard(
+                        children: [
+                          ListRow(
+                            key: const Key('sources-help-what'),
+                            icon: DesignIcons.circleHelp,
+                            title: '什么是书源？',
+                            onTap: _showHelp,
+                          ),
+                          ListRow(
+                            key: const Key('sources-help-import'),
+                            icon: DesignIcons.fileJson,
+                            title: '从 JSON 文件导入',
+                            onTap: _import,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 20),
+                      _buildCatalogNote(),
+                      const SizedBox(height: 10),
+                      Text(
+                        '校验会向书源地址发起真实请求；失败只影响该来源，不会动到已有书架。',
+                        style: TextStyle(
+                          fontSize: 10,
+                          height: 1.8,
+                          color: context.appTone(
+                            const Color(0xFFA7ADB7),
+                            AppPalette.dark.muted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ],
@@ -213,6 +338,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
 
   Widget _buildSummary(List<BookSource> sources, {required bool canValidate}) {
     final enabled = sources.where((source) => source.enabled).length;
+    final batch = widget.controller.sourceHealthBatch;
     return Container(
       key: const Key('sources-summary'),
       padding: const EdgeInsets.fromLTRB(19, 14, 12, 14),
@@ -257,9 +383,53 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   ],
                 ),
               ),
+              if (sources.any(
+                (source) => source.enabled && source.invalidGroups.isNotEmpty,
+              ))
+                TextButton(
+                  key: const Key('sources-disable-invalid'),
+                  onPressed: _disableInvalid,
+                  style: TextButton.styleFrom(
+                    foregroundColor: context.appColors.blue,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    minimumSize: const Size(44, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: const TextStyle(
+                      fontFamily: 'NotoSansSC',
+                      fontSize: 13,
+                    ),
+                  ),
+                  child: const Text('停用失效'),
+                ),
+              if (sources.any((source) => source.enabled && !source.readsText))
+                TextButton(
+                  key: const Key('sources-disable-non-text'),
+                  onPressed: _disableNonText,
+                  style: TextButton.styleFrom(
+                    foregroundColor: context.appColors.blue,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    minimumSize: const Size(44, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: const TextStyle(
+                      fontFamily: 'NotoSansSC',
+                      fontSize: 13,
+                    ),
+                  ),
+                  child: const Text('停用非文字'),
+                ),
               TextButton(
                 key: const Key('sources-validate'),
-                onPressed: _validating || !canValidate ? null : _validateAll,
+                onPressed: batch != null
+                    ? widget.controller.cancelSourceHealthBatch
+                    : canValidate
+                    ? _validateAll
+                    : null,
                 style: TextButton.styleFrom(
                   foregroundColor: context.appColors.blue,
                   disabledForegroundColor: context.appColors.muted,
@@ -274,13 +444,21 @@ class _SourcesScreenState extends State<SourcesScreen> {
                     fontSize: 13,
                   ),
                 ),
-                child: Text(_validating ? '校验中…' : '校验'),
+                child: Text(
+                  batch != null
+                      ? '停止校验'
+                      : _checkingSelection
+                      ? '校验选中'
+                      : '校验',
+                ),
               ),
             ],
           ),
           const SizedBox(height: 9),
           Text(
-            sources.isEmpty
+            batch != null
+                ? '${batch.trigger.label}校验 ${batch.completed}/${batch.total}'
+                : sources.isEmpty
                 ? '添加自己的书源后，就可以在线搜索。'
                 : enabled == 0
                 ? '已停用所有书源，书架与本地搜索不受影响。'
@@ -327,6 +505,26 @@ class _SourcesScreenState extends State<SourcesScreen> {
           ),
           const SizedBox(height: 10),
         ],
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final filter in _SourceStatusFilter.values)
+              ChoiceChip(
+                key: Key('source-status-${filter.name}'),
+                label: Text(filter.label),
+                selected: _status == filter,
+                onSelected: (_) => setState(() => _status = filter),
+              ),
+            FilterChip(
+              key: const Key('source-group-domain'),
+              label: const Text('按域名'),
+              selected: widget.controller.sourceListGroupByDomain,
+              onSelected: widget.controller.setSourceListGroupByDomain,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
         if (groups.isNotEmpty) ...[
           // 与 legado 一致：分组筛选是工具栏上的一个按钮，不是把每个分组摊在
           // 页面上。真实书源集合动辄七八十个分组，平铺会占掉十行屏幕，把书源
@@ -349,6 +547,34 @@ class _SourcesScreenState extends State<SourcesScreen> {
             runSpacing: 4,
             alignment: WrapAlignment.end,
             children: [
+              PopupMenuButton<SourceListSort>(
+                key: const Key('source-sort'),
+                tooltip: '排序',
+                initialValue: widget.controller.sourceListSort,
+                onSelected: widget.controller.setSourceListSort,
+                itemBuilder: (context) => [
+                  for (final sort in SourceListSort.values)
+                    PopupMenuItem(
+                      key: Key('source-sort-${sort.name}'),
+                      value: sort,
+                      child: Text(sort.label),
+                    ),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(DesignIcons.arrowUpDown, size: 18),
+                      const SizedBox(width: 8),
+                      Text(widget.controller.sourceListSort.label),
+                    ],
+                  ),
+                ),
+              ),
               TextButton.icon(
                 key: const Key('source-search-toggle'),
                 onPressed: () => setState(() {
@@ -385,6 +611,18 @@ class _SourcesScreenState extends State<SourcesScreen> {
                 onPressed: _import,
                 icon: const Icon(DesignIcons.fileJson, size: 18),
                 label: const Text('导入'),
+              ),
+              TextButton.icon(
+                key: const Key('source-rss'),
+                onPressed: _openRss,
+                icon: const Icon(DesignIcons.globe, size: 18),
+                label: const Text('订阅'),
+              ),
+              TextButton.icon(
+                key: const Key('source-subscription-definitions'),
+                onPressed: _openSubscriptionDefinitions,
+                icon: const Icon(DesignIcons.fileText, size: 18),
+                label: const Text('订阅定义'),
               ),
             ],
           ),
@@ -446,6 +684,21 @@ class _SourcesScreenState extends State<SourcesScreen> {
               key: const Key('source-batch-disable'),
               onPressed: _selected.isEmpty ? null : () => _setEnabled(false),
               child: const Text('停用'),
+            ),
+            TextButton(
+              key: const Key('source-batch-clear-invalid'),
+              onPressed: _selected.isEmpty ? null : _clearInvalid,
+              child: const Text('清除失效'),
+            ),
+            TextButton(
+              key: const Key('source-batch-group'),
+              onPressed: _selected.isEmpty ? null : _addGroup,
+              child: const Text('加入分组'),
+            ),
+            TextButton(
+              key: const Key('source-batch-ungroup'),
+              onPressed: _selected.isEmpty ? null : _removeGroup,
+              child: const Text('移出分组'),
             ),
             TextButton(
               key: const Key('source-batch-delete'),
@@ -582,12 +835,17 @@ class _SourcesScreenState extends State<SourcesScreen> {
 
   // ------------------------------------------------------------------ 行
 
-  Widget _buildRow(BookSource source, {required bool compact}) {
+  Widget _buildRow(
+    BookSource source, {
+    required bool compact,
+    int? reorderIndex,
+  }) {
     final expanded = !compact || _expandedId == source.id;
     final selected = _selected.contains(source.id);
     // 行内次级信息与名称左对齐：选择图标 + 图标块 + 间距。
     final indent = (_selecting ? 28.0 : 0.0) + 51;
     return GestureDetector(
+      key: ValueKey(source.id),
       behavior: HitTestBehavior.opaque,
       onLongPress: () => setState(() {
         _selecting = true;
@@ -720,6 +978,22 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   ),
                 ),
                 const SizedBox(width: 12),
+                if (reorderIndex != null)
+                  ReorderableDragStartListener(
+                    key: Key('source-reorder-${source.id}'),
+                    index: reorderIndex,
+                    enabled: !_reordering,
+                    child: Tooltip(
+                      message: '拖拽排序',
+                      child: SizedBox.square(
+                        dimension: 44,
+                        child: Icon(
+                          Icons.drag_indicator,
+                          color: context.appColors.muted,
+                        ),
+                      ),
+                    ),
+                  ),
                 Semantics(
                   key: Key('source-switch-${source.id}'),
                   toggled: source.enabled,
@@ -831,6 +1105,15 @@ class _SourcesScreenState extends State<SourcesScreen> {
                               value: 'top',
                               child: Text('置顶'),
                             ),
+                            const PopupMenuItem(
+                              value: 'bottom',
+                              child: Text('置底'),
+                            ),
+                            const PopupMenuItem(value: 'up', child: Text('上移')),
+                            const PopupMenuItem(
+                              value: 'down',
+                              child: Text('下移'),
+                            ),
                             if (source.hasExplore)
                               PopupMenuItem(
                                 value: 'explore',
@@ -883,33 +1166,46 @@ class _SourcesScreenState extends State<SourcesScreen> {
 
   // ---------------------------------------------------------- 校验与说明
 
+  Future<void> _disableNonText() async {
+    try {
+      final count = await widget.controller.disableNonTextSources();
+      if (!mounted) return;
+      showMessage(context, count == 0 ? '没有需要停用的非文字书源。' : '已停用 $count 个非文字书源。');
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
+  Future<void> _disableInvalid() async {
+    try {
+      final count = await widget.controller.disableInvalidSources();
+      if (!mounted) return;
+      showMessage(context, count == 0 ? '没有需要停用的失效书源。' : '已停用 $count 个失效书源。');
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
   Future<void> _validateAll() async {
-    final targets = [
-      for (final source in _visible)
-        if (source.enabled) source,
-    ];
-    if (targets.isEmpty) {
+    final ids = _checkTargets.map((source) => source.id).toList();
+    if (ids.isEmpty) {
       showOperationError(context, '没有可校验的书源。');
       return;
     }
-    setState(() => _validating = true);
-    var failed = 0;
-    for (final source in targets) {
+    try {
+      final result = await widget.controller.runSourceHealthBatch(ids);
       if (!mounted) return;
-      try {
-        final report = await widget.controller.checkSourceHealth(source.id);
-        if (report.hasFailures) failed++;
-      } catch (_) {
-        failed++;
+      final state = result.cancelled ? '已停止校验' : '校验完成';
+      final skipped = result.skipped == 0 ? '' : '，${result.skipped} 个跳过';
+      final message =
+          '$state，${result.passed} 个可用，${result.failed} 个需要处理$skipped。';
+      if (result.failed == 0 || result.cancelled) {
+        showMessage(context, message);
+      } else {
+        showOperationError(context, message);
       }
-    }
-    if (!mounted) return;
-    setState(() => _validating = false);
-    final usable = targets.length - failed;
-    if (failed == 0) {
-      showMessage(context, '校验完成，$usable 个书源都可用。');
-    } else {
-      showOperationError(context, '校验完成：$usable 个可用，$failed 个需要处理。');
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
     }
   }
 
@@ -933,6 +1229,8 @@ class _SourcesScreenState extends State<SourcesScreen> {
 
   String _statusLine(BookSource source) {
     final buffer = StringBuffer(source.enabled ? '已启用' : '已停用');
+    if (!source.readsText) buffer.write(' · ${source.typeLabel}');
+    if (source.bookUrlPattern.isNotEmpty) buffer.write(' · 限定书籍链接');
     if (!source.enabled) {
       buffer.write(' · 不参与搜索与换源');
     } else if (!source.hasExplore) {
@@ -956,6 +1254,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
   void _clearFilter() => setState(() {
     _search.clear();
     _group = null;
+    _status = _SourceStatusFilter.all;
   });
 
   /// 分组筛选放在面板里，和 legado 的 `showGroupFilterSheet` 一致。
@@ -1077,6 +1376,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
     }
   }
 
+  Future<void> _openRss() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (_) => RssFeedSheet(repository: widget.controller.repository),
+  );
+
   Future<void> _export() async {
     final selected = _selected.isEmpty ? null : _selected;
     final String text;
@@ -1113,6 +1419,12 @@ class _SourcesScreenState extends State<SourcesScreen> {
     switch (value) {
       case 'top':
         _moveToTop(source);
+      case 'bottom':
+        _moveToBottom(source);
+      case 'up':
+        _moveBy(source, -1);
+      case 'down':
+        _moveBy(source, 1);
       case 'explore':
         _toggleExplore(source);
       case 'view':
@@ -1124,9 +1436,127 @@ class _SourcesScreenState extends State<SourcesScreen> {
     }
   }
 
+  Future<void> _removeGroup() async {
+    final name = await _askGroupName(
+      title: '移出分组',
+      action: '移出',
+      fieldKey: 'source-batch-ungroup-field',
+      saveKey: 'source-batch-ungroup-save',
+    );
+    if (!mounted || name == null) return;
+    try {
+      await widget.controller.removeSourceGroup(_selected, name);
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
+  Future<String?> _askGroupName({
+    required String title,
+    required String action,
+    required String fieldKey,
+    required String saveKey,
+  }) async {
+    final field = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          key: Key(fieldKey),
+          controller: field,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '分组名称'),
+          onSubmitted: (value) => Navigator.pop(dialogContext, value.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: Key(saveKey),
+            onPressed: () => Navigator.pop(dialogContext, field.text.trim()),
+            child: Text(action),
+          ),
+        ],
+      ),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => field.dispose());
+    if (name == null || name.isEmpty) return null;
+    return name;
+  }
+
+  Future<void> _addGroup() async {
+    final name = await _askGroupName(
+      title: '加入分组',
+      action: '加入',
+      fieldKey: 'source-batch-group-field',
+      saveKey: 'source-batch-group-save',
+    );
+    if (!mounted || name == null) return;
+    try {
+      await widget.controller.addSourceGroup(_selected, name);
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
+  Future<void> _clearInvalid() async {
+    try {
+      final count = await widget.controller.clearInvalidSourceMarks(_selected);
+      if (!mounted) return;
+      showMessage(context, count == 0 ? '没有可清除的失效标记。' : '已清除 $count 个书源的失效标记。');
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
   Future<void> _moveToTop(BookSource source) async {
     try {
       await widget.controller.moveSourceToTop(source.id);
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
+  Future<void> _moveToBottom(BookSource source) async {
+    try {
+      await widget.controller.moveSourceToBottom(source.id);
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    }
+  }
+
+  Future<void> _saveDragOrder(List<BookSource> rows, int from, int to) async {
+    if (_reordering ||
+        from == to ||
+        from < 0 ||
+        to < 0 ||
+        from >= rows.length ||
+        to >= rows.length) {
+      return;
+    }
+    setState(() => _reordering = true);
+    try {
+      await widget.controller.moveSourceRelative(
+        rows[from].id,
+        rows[to].id,
+        after: from < to,
+      );
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _reordering = false);
+    }
+  }
+
+  Future<void> _moveBy(BookSource source, int steps) async {
+    try {
+      if (widget.controller.sourceListSort != SourceListSort.manual) {
+        await widget.controller.setSourceListSort(SourceListSort.manual);
+      }
+      await widget.controller.moveSource(source.id, steps: steps);
     } catch (error) {
       if (mounted) showOperationError(context, errorMessage(error));
     }
@@ -1197,6 +1627,25 @@ class _SourcesScreenState extends State<SourcesScreen> {
     constraints: const BoxConstraints(maxWidth: 560),
     builder: (_) =>
         SourceDebugSheet(controller: widget.controller, source: source),
+  );
+
+  void _openSubscriptionDefinitions() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    constraints: const BoxConstraints(maxWidth: 560),
+    builder: (_) => SourceSubscriptionSheet(
+      key: const Key('source-subscription-sheet'),
+      controller: widget.controller,
+    ),
+  );
+
+  void _healthManagement() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    constraints: const BoxConstraints(maxWidth: 560),
+    builder: (_) => SourceHealthManagementSheet(controller: widget.controller),
   );
 
   void _health(BookSource source) => showModalBottomSheet<void>(
