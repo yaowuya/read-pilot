@@ -79,9 +79,7 @@ class _AppShellState extends State<AppShell> {
     DesignIcons.tabProfile,
   ];
 
-  Future<void> _select(int index) async {
-    if (index != 0 && !await _whenLibraryRestReady()) return;
-    if (!mounted) return;
+  void _select(int index) {
     setState(() {
       _visitedTabs.add(index);
       _selected = index;
@@ -569,7 +567,7 @@ class _TabBar extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
         child: SizedBox(
-          height: 48,
+          height: 56,
           child: Row(
             children: [
               for (
@@ -586,7 +584,7 @@ class _TabBar extends StatelessWidget {
                       children: [
                         Icon(
                           _AppShellState._icons[index],
-                          size: 23,
+                          size: 28,
                           color: selected == index
                               ? context.appTone(
                                   const Color(0xFF202833),
