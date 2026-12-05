@@ -33,6 +33,17 @@ void main() {
     expect(plan.body, isNull);
   });
 
+  test('expands variables inside static source headers', () {
+    final plan = planner.plan(
+      _source(header: {'X-Token': 'pre-{{key}}'}),
+      '/search?q={{key}}',
+      variables: const {'key': '书'},
+    );
+
+    expect(plan.headers['x-token'], 'pre-书');
+    expect(plan.uri.queryParameters['q'], '书');
+  });
+
   test('compiles a POST object body as form data by default', () {
     final plan = planner.plan(
       _source(),
@@ -78,6 +89,31 @@ void main() {
     expect(
       post.headers['content-type'],
       'application/x-www-form-urlencoded; charset=gbk',
+    );
+  });
+
+  test('encodes a Shift-JIS request and still rejects unknown charsets', () {
+    final plan = planner.plan(
+      _source(),
+      '/search?q={{key}},{"charset":"shift_jis"}',
+      variables: const {'key': 'あ'},
+    );
+
+    expect(plan.uri.toString(), 'https://books.example/search?q=%82%A0');
+
+    expect(
+      () => planner.plan(
+        _source(),
+        '/search?q={{key}},{"charset":"gb18030"}',
+        variables: const {'key': '测试'},
+      ),
+      throwsA(
+        isA<SourceRuntimeException>().having(
+          (error) => error.kind,
+          'kind',
+          SourceRuntimeErrorKind.unsupportedCapability,
+        ),
+      ),
     );
   });
 

@@ -92,6 +92,27 @@ void main() {
     expect(SourceRuleSupport.isSafeRegex(r'.*a.*|.*b.*', ''), isTrue);
   });
 
+  test('first-match suffix does not count toward the replacement limit', () {
+    final replacement = 'x' * 4096;
+    expect(
+      SourceRuleSupport.isSafeRegexRule('text##a##$replacement###'),
+      isTrue,
+    );
+    expect(
+      SourceRuleSupport.isSafeContentReplacement('##a##$replacement###'),
+      isTrue,
+    );
+    expect(
+      SourceRuleSupport.isSafeRegexRule('text##a##${replacement}x###'),
+      isFalse,
+    );
+    expect(SourceRuleSupport.isSafeRegexRule('text##(a+)+##x###'), isFalse);
+    expect(
+      SourceRuleSupport.isSafeContentReplacement('##(a+)+##x###'),
+      isFalse,
+    );
+  });
+
   test('accepts a whole-chapter replacement built on a safe pattern', () {
     expect(SourceRuleSupport.isSafeContentReplacement(r'<br\s*/?>##'), isTrue);
     expect(SourceRuleSupport.isSafeContentReplacement(r'.*.*.*=##'), isFalse);

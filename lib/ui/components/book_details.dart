@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../application/app_controller.dart';
@@ -26,6 +28,7 @@ class BookDetails extends StatefulWidget {
     required this.onRead,
     this.onOpenNotes,
     this.onReadAt,
+    this.searchCandidates = const [],
   });
 
   final Book book;
@@ -33,8 +36,11 @@ class BookDetails extends StatefulWidget {
   final ValueChanged<Book> onRead;
   final void Function(Book, ReadingPosition)? onReadAt;
 
-  /// 设计稿把「我的笔记」作为详情页的一行入口；没有回调时这一行只显示条数。
-  final VoidCallback? onOpenNotes;
+  /// Alternatives already returned by the search that opened this page.
+  final List<Book> searchCandidates;
+
+  /// Receives the displayed book, including after a source change.
+  final ValueChanged<Book>? onOpenNotes;
 
   @override
   State<BookDetails> createState() => _BookDetailsState();
@@ -43,8 +49,21 @@ class BookDetails extends StatefulWidget {
 class _BookDetailsState extends State<BookDetails> {
   final _pageKey = GlobalKey();
   String? _busyAction;
+  Completer<void>? _bookActionAbort;
+  bool _findingSource = false;
   bool _introExpanded = false;
   Book? _replacement;
+
+  void _cancelBookAction() {
+    final abort = _bookActionAbort;
+    if (abort != null && !abort.isCompleted) abort.complete();
+  }
+
+  @override
+  void dispose() {
+    _cancelBookAction();
+    super.dispose();
+  }
 
   /// 未加入书架的书换源后只存在于内存里，父级仍持有旧对象，因此这里自己记住
   /// 换源结果，否则抽屉关掉后又显示回旧书源。
@@ -172,49 +191,93 @@ class _BookDetailsState extends State<BookDetails> {
     }
   }
 
-  Future<void> _read(Book book, {ReadingPosition? position}) async {
+  Future<void> _read(Book book, {ReadingPosition? position}) =>
+      _openOrAdd(book, read: true, position: position);
+
+  Future<void> _openOrAdd(
+    Book book, {
+    required bool read,
+    ReadingPosition? position,
+  }) async {
     if (_busyAction != null) return;
-    setState(() {
-      _busyAction = 'read';
-    });
+    final abort = _bookActionAbort = Completer<void>();
+    setState(() => _busyAction = read ? 'read' : 'shelf');
+    bool active() =>
+        mounted &&
+        !abort.isCompleted &&
+        ModalRoute.of(context)?.isCurrent != false;
     try {
-      final added = await widget.controller.addBook(book);
-      if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
-      final readAt = widget.onReadAt;
-      if (position != null && readAt == null) {
-        await widget.controller.savePosition(
-          added.id,
-          position,
-          finished: false,
-        );
-        if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
-      }
-      Navigator.pop(context);
-      if (position != null && readAt != null) {
-        readAt(added, position);
+      final result = await widget.controller.addBookFromDetails(
+        book,
+        read: read,
+        position: position,
+        searchCandidates: widget.searchCandidates,
+        abortTrigger: abort.future,
+        onFindingSource: () {
+          if (active()) setState(() => _findingSource = true);
+        },
+        onSavingSource: () {
+          // Once a verified replacement is being saved, Stop no longer guards
+          // the write; the controller rolls the write back if it is cancelled.
+          if (active()) setState(() => _findingSource = false);
+        },
+      );
+      if (!active() || result == null) return;
+      final (book: added, position: anchor) = result;
+      if (read) {
+        await _enterReader(added, anchor);
       } else {
-        widget.onRead(widget.controller.book(added.id) ?? added);
+        setState(() => _replacement = added);
+        final page = _pageKey.currentContext;
+        if (page != null && page.mounted) {
+          showMessage(page, '《${added.title}》已加入书架。');
+        }
       }
+    } on NoReadableSourceException catch (error) {
+      if (active()) _offerManualSwitch(book, error.message);
     } catch (error) {
-      _showError(error);
+      if (active()) _showError(error, title: read ? '操作失败' : '加入书架失败');
     } finally {
-      if (mounted) setState(() => _busyAction = null);
+      _bookActionAbort = null;
+      if (mounted) {
+        setState(() {
+          _busyAction = null;
+          _findingSource = false;
+        });
+      }
     }
   }
 
-  Future<void> _addToShelf(Book book) async {
-    if (_busyAction != null) return;
-    setState(() {
-      _busyAction = 'shelf';
-    });
-    try {
-      await widget.controller.addBook(book);
-      if (mounted) showMessage(context, '《${book.title}》已加入书架。');
-    } catch (error) {
-      _showError(error, title: '加入书架失败');
-    } finally {
-      if (mounted) setState(() => _busyAction = null);
+  Future<void> _enterReader(Book added, ReadingPosition? position) async {
+    final readAt = widget.onReadAt;
+    if (position != null && readAt == null) {
+      await widget.controller.savePosition(added.id, position, finished: false);
     }
+    if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+    Navigator.pop(context);
+    if (position != null && readAt != null) {
+      readAt(added, position);
+    } else {
+      widget.onRead(widget.controller.book(added.id) ?? added);
+    }
+  }
+
+  void _offerManualSwitch(Book book, String message) {
+    final page = _pageKey.currentContext;
+    if (page == null) return;
+    ScaffoldMessenger.of(page).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        action: SnackBarAction(
+          label: '手动换源',
+          onPressed: () {
+            if (mounted && ModalRoute.of(context)?.isCurrent != false) {
+              unawaited(_changeSource(book));
+            }
+          },
+        ),
+      ),
+    );
   }
 
   /// 设计稿把换源、刷新封面、缓存与正文替换收进「更多」，书封旁不再堆按钮。
@@ -236,6 +299,7 @@ class _BookDetailsState extends State<BookDetails> {
     return PopupMenuButton<_DetailAction>(
       key: const Key('book-more'),
       tooltip: '更多操作',
+      enabled: _busyAction == null,
       onSelected: (action) => switch (action) {
         _DetailAction.switchSource => _changeSource(book),
         _DetailAction.refreshCover => _refreshCover(book),
@@ -341,6 +405,54 @@ class _BookDetailsState extends State<BookDetails> {
                 ),
               ),
             ),
+            if (book.updatedAt.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '更新：${book.updatedAt}',
+                key: const Key('book-updated-at'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.appTone(
+                    const Color(0xFF777F8C),
+                    context.appColors.muted,
+                  ),
+                ),
+              ),
+            ],
+            if (book.wordCount.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '字数：${book.wordCount}',
+                key: const Key('book-word-count'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.appTone(
+                    const Color(0xFF777F8C),
+                    context.appColors.muted,
+                  ),
+                ),
+              ),
+            ],
+            if (book.displayedLatestChapter.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '最新：${book.displayedLatestChapter}',
+                key: const Key('book-latest-chapter'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.appTone(
+                    const Color(0xFF777F8C),
+                    context.appColors.muted,
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 13),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -504,7 +616,9 @@ class _BookDetailsState extends State<BookDetails> {
           icon: DesignIcons.notebookPen,
           title: '我的笔记',
           subtitle: '$notes 条想法与划线',
-          onTap: widget.onOpenNotes,
+          onTap: _busyAction != null || widget.onOpenNotes == null
+              ? null
+              : () => widget.onOpenNotes!(book),
         ),
       ],
     );
@@ -640,6 +754,29 @@ class _BookDetailsState extends State<BookDetails> {
     ),
   );
 
+  Widget _sourceRecoveryProgress() => Padding(
+    padding: const EdgeInsets.fromLTRB(24, 8, 12, 0),
+    child: Row(
+      children: [
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('正在查找可用书源…'),
+              SizedBox(height: 4),
+              LinearProgressIndicator(minHeight: 2),
+            ],
+          ),
+        ),
+        TextButton(
+          key: const Key('book-cancel-source-search'),
+          onPressed: _cancelBookAction,
+          child: const Text('停止'),
+        ),
+      ],
+    ),
+  );
+
   Widget _bottomBar(BuildContext context, Book book, Book? shelfBook) =>
       Container(
         padding: EdgeInsets.fromLTRB(
@@ -660,7 +797,7 @@ class _BookDetailsState extends State<BookDetails> {
               child: OutlinedButton.icon(
                 key: const Key('book-add-shelf'),
                 onPressed: _busyAction == null && shelfBook == null
-                    ? () => _addToShelf(book)
+                    ? () => _openOrAdd(book, read: false)
                     : null,
                 icon: Icon(
                   shelfBook == null ? DesignIcons.plus : DesignIcons.check,
@@ -698,15 +835,15 @@ class _BookDetailsState extends State<BookDetails> {
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                   ),
                   onPressed: _busyAction == null ? () => _read(book) : null,
-                  icon: _busyAction == 'read'
+                  icon: _busyAction == 'read' && !_findingSource
                       ? const SizedBox.square(
                           dimension: 16,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(DesignIcons.bookOpen, size: 18),
                   label: Text(
-                    _busyAction == 'read'
-                        ? '正在加载目录…'
+                    _busyAction == 'read' && !_findingSource
+                        ? '正在打开…'
                         : book.hasStarted && !book.finished
                         ? '继续阅读'
                         : '开始阅读',
@@ -757,15 +894,26 @@ class _BookDetailsState extends State<BookDetails> {
           ),
           bottomNavigationBar: SafeArea(
             top: false,
-            child: _bottomBar(context, book, shelfBook),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_findingSource) _sourceRecoveryProgress(),
+                _bottomBar(context, book, shelfBook),
+              ],
+            ),
           ),
         ),
       );
       // Avoid capturing a snapshot of the system theme in sheets and menus.
       // Only an explicit night reader preference needs a local theme.
-      return widget.controller.settings.theme == ReaderTheme.dark
-          ? Theme(data: bookPageTheme(context, night: true), child: page)
-          : page;
+      return PopScope<void>(
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) _cancelBookAction();
+        },
+        child: widget.controller.settings.theme == ReaderTheme.dark
+            ? Theme(data: bookPageTheme(context, night: true), child: page)
+            : page,
+      );
     },
   );
 }

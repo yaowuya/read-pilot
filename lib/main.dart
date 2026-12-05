@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:sembast/sembast_memory.dart';
 
 import 'app.dart';
 import 'application/app_controller.dart';
@@ -28,15 +31,44 @@ void main() {
 }
 
 Future<AppController> _createController() async {
-  final database = await openAppDatabase();
+  final preview = await readShelfPreview();
+  final opening = openAppDatabase();
+  if (preview == null || preview.isEmpty) {
+    return _openFreshLibrary(opening);
+  }
+  final memory = await databaseFactoryMemory.openDatabase('shelf-preview');
+  final controller = AppController(AppRepository(memory), SourceEngine());
+  controller.adoptShelfPreview(preview);
+  unawaited(_openStoredLibrary(controller, opening));
+  return controller;
+}
+
+Future<AppController> _openFreshLibrary(Future<Database> opening) async {
+  final database = await opening;
   final controller = AppController(AppRepository(database), SourceEngine());
   try {
-    await controller.initialize(deferLibraryChoice: true);
+    // 书架数据返回后就进入应用。书源等其余数据由书架首帧之后再装。
+    await controller.initializeShelf(deferLibraryChoice: true);
+    await rememberShelfPreview(controller.books);
     return controller;
   } catch (_) {
     controller.dispose();
     await database.close();
     rethrow;
+  }
+}
+
+Future<void> _openStoredLibrary(
+  AppController controller,
+  Future<Database> opening,
+) async {
+  try {
+    final database = await opening;
+    controller.repository.database = database;
+    await controller.finishShelfPreview();
+    await rememberShelfPreview(controller.books);
+  } catch (error, stack) {
+    controller.failShelfPreview(error, stack);
   }
 }
 
@@ -50,6 +82,18 @@ void launchReadPilot({
 }) {
   final nativeLaunchWindow =
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  // Android 的系统启动窗已经在显示。先画出不含内置中文字体的空白帧，
+  // 让书库打开和首帧重叠；等数据就绪再换上书架。
+  if (nativeLaunchWindow && hostShowsLoading != true) {
+    runApp(
+      _Startup(
+        initialRoute: initialRoute,
+        openLibrary: openLibrary,
+        plain: true,
+      ),
+    );
+    return;
+  }
   if (!(hostShowsLoading ?? (kIsWeb || nativeLaunchWindow))) {
     runApp(_Startup(initialRoute: initialRoute, openLibrary: openLibrary));
     return;
@@ -67,9 +111,16 @@ void launchReadPilot({
 }
 
 class _Startup extends StatefulWidget {
-  const _Startup({required this.initialRoute, required this.openLibrary});
+  const _Startup({
+    required this.initialRoute,
+    required this.openLibrary,
+    this.plain = false,
+  });
   final String initialRoute;
   final Future<AppController> Function() openLibrary;
+
+  /// Android 启动窗已经有品牌画面，这里不再画第二套启动文案，也不引用内置字体。
+  final bool plain;
 
   @override
   State<_Startup> createState() => _StartupState();
@@ -111,6 +162,12 @@ class _StartupState extends State<_Startup> {
     final controller = _controller;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     if (controller == null) {
+      if (widget.plain) {
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: appSystemBars(brightness),
+          child: ColoredBox(color: background),
+        );
+      }
       return AnnotatedRegion<SystemUiOverlayStyle>(
         value: appSystemBars(brightness),
         child: ColoredBox(
@@ -128,7 +185,6 @@ class _StartupState extends State<_Startup> {
                       '正在打开书架…',
                       style: TextStyle(
                         inherit: false,
-                        fontFamily: 'NotoSansSC',
                         fontSize: 14,
                         color: dark
                             ? const Color(0xFFB0B3B8)
@@ -151,8 +207,8 @@ class _StartupState extends State<_Startup> {
     return ColoredBox(
       color: background,
       child: TweenAnimationBuilder<double>(
-        tween: Tween(begin: reduceMotion ? 1.0 : .45, end: 1),
-        duration: reduceMotion
+        tween: Tween(begin: widget.plain || reduceMotion ? 1.0 : .45, end: 1),
+        duration: widget.plain || reduceMotion
             ? Duration.zero
             : const Duration(milliseconds: 180),
         curve: Curves.easeOut,

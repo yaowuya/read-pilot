@@ -32,6 +32,24 @@ void main() {
     },
   );
 
+  test(
+    'sandbox prepends a pure library without restoring host globals',
+    () async {
+      final runtime = SandboxedScriptRuntime();
+      addTearDown(runtime.close);
+      if (!await runtime.isAvailable()) return;
+
+      final value = await runtime.evaluate(
+        'helper(result)',
+        library:
+            'function helper(value) { return value.trim() + (typeof fetch); }',
+        globals: const {'result': ' 正文 '},
+      );
+
+      expect(value, '正文undefined');
+    },
+  );
+
   test('sandbox interrupts an infinite loop within its deadline', () async {
     final runtime = SandboxedScriptRuntime(
       timeout: const Duration(milliseconds: 50),

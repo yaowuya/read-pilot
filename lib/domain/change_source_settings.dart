@@ -8,6 +8,12 @@ class ChangeSourceSettings {
   const ChangeSourceSettings({
     this.checkAuthor = false,
     this.sortByWordCount = true,
+    this.migrateReadingProgress = true,
+    this.migrateCover = true,
+    this.migrateCategory = true,
+    this.migrateRemark = true,
+    this.migrateAuthor = true,
+    this.deleteCachedChapters = false,
   });
 
   /// 只保留作者一致（包含关系）的候选，避免把同名不同作者的书写进书架。
@@ -21,20 +27,65 @@ class ChangeSourceSettings {
   /// 比较候选映射章节的实测字数；未知在后，同字数按书源置顶顺序。
   final bool sortByWordCount;
 
-  ChangeSourceSettings copyWith({bool? checkAuthor, bool? sortByWordCount}) =>
-      ChangeSourceSettings(
-        checkAuthor: checkAuthor ?? this.checkAuthor,
-        sortByWordCount: sortByWordCount ?? this.sortByWordCount,
-      );
+  /// 换到新源后仍停在对应章节。关闭则从新目录第一章开始。
+  final bool migrateReadingProgress;
+
+  /// 保留换源前的封面，而不是改用新源封面。
+  final bool migrateCover;
+
+  /// 保留换源前的分类。
+  final bool migrateCategory;
+
+  /// 保留换源前的简介。
+  final bool migrateRemark;
+
+  /// 保留换源前的作者。Legado 默认开启，避免新源把作者写成别名。
+  final bool migrateAuthor;
+
+  /// 换源后清掉已缓存正文。目录和进度仍保留。
+  final bool deleteCachedChapters;
+
+  ChangeSourceSettings copyWith({
+    bool? checkAuthor,
+    bool? sortByWordCount,
+    bool? migrateReadingProgress,
+    bool? migrateCover,
+    bool? migrateCategory,
+    bool? migrateRemark,
+    bool? migrateAuthor,
+    bool? deleteCachedChapters,
+  }) => ChangeSourceSettings(
+    checkAuthor: checkAuthor ?? this.checkAuthor,
+    sortByWordCount: sortByWordCount ?? this.sortByWordCount,
+    migrateReadingProgress:
+        migrateReadingProgress ?? this.migrateReadingProgress,
+    migrateCover: migrateCover ?? this.migrateCover,
+    migrateCategory: migrateCategory ?? this.migrateCategory,
+    migrateRemark: migrateRemark ?? this.migrateRemark,
+    migrateAuthor: migrateAuthor ?? this.migrateAuthor,
+    deleteCachedChapters: deleteCachedChapters ?? this.deleteCachedChapters,
+  );
 
   factory ChangeSourceSettings.fromJson(Map<String, dynamic> json) =>
       ChangeSourceSettings(
         checkAuthor: json['checkAuthor'] == true,
         sortByWordCount: json['sortByWordCount'] != false,
+        migrateReadingProgress: json['migrateReadingProgress'] != false,
+        migrateCover: json['migrateCover'] != false,
+        migrateCategory: json['migrateCategory'] != false,
+        migrateRemark: json['migrateRemark'] != false,
+        migrateAuthor: json['migrateAuthor'] != false,
+        deleteCachedChapters: json['deleteCachedChapters'] == true,
       );
 
   Map<String, dynamic> toJson() => {
     'checkAuthor': checkAuthor,
     'sortByWordCount': sortByWordCount,
+    'migrateReadingProgress': migrateReadingProgress,
+    'migrateCover': migrateCover,
+    'migrateCategory': migrateCategory,
+    'migrateRemark': migrateRemark,
+    'migrateAuthor': migrateAuthor,
+    'deleteCachedChapters': deleteCachedChapters,
   };
 }

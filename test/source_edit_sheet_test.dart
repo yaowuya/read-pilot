@@ -168,6 +168,132 @@ void main() {
     expect(rules['name'], '@CSS:a@text');
   });
 
+  testWidgets('saving stores vip and volume chapter rules', (tester) async {
+    await openSheet(tester);
+
+    await tester.tap(find.byKey(const Key('source-edit-section-4')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('rule-ruleToc-isVip')),
+      '@CSS:.vip@text',
+    );
+    await tester.enterText(
+      find.byKey(const Key('rule-ruleToc-isVolume')),
+      '@CSS:.volume@text',
+    );
+    await save(tester);
+
+    expect(stored().tocRules['isVip'], '@CSS:.vip@text');
+    expect(stored().tocRules['isVolume'], '@CSS:.volume@text');
+  });
+
+  testWidgets('saving stores one replace rule per line', (tester) async {
+    await openSheet(tester);
+
+    await tester.tap(find.byKey(const Key('source-edit-section-5')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('rule-ruleContent-replaceRegex')),
+      '甲##\n乙##',
+    );
+    await save(tester);
+
+    expect(stored().contentRules['replaceRegex'], '甲##\n乙##');
+  });
+
+  testWidgets('saving stores weight and concurrent rate', (tester) async {
+    await openSheet(tester);
+
+    await tester.enterText(find.byKey(const Key('source-edit-weight')), '4');
+    await tester.enterText(find.byKey(const Key('source-edit-rate')), '3/1000');
+    await save(tester);
+
+    expect(stored().weight, 4);
+    expect(stored().concurrentRate, '3/1000');
+    expect(stored().toJson()['loginUrl'], 'https://books.example/login');
+  });
+
+  testWidgets('saving stores a source variable', (tester) async {
+    await openSheet(tester);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('source-edit-variable')),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.enterText(
+      find.byKey(const Key('source-edit-variable')),
+      'host=https://cdn.example',
+    );
+    await save(tester);
+
+    expect(stored().sourceVariables['host'], 'https://cdn.example');
+    expect(stored().toJson()['loginUrl'], 'https://books.example/login');
+  });
+
+  testWidgets('saving stores a static request header', (tester) async {
+    await openSheet(tester);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('source-edit-header')),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.enterText(
+      find.byKey(const Key('source-edit-header')),
+      '{"user-agent":"Reader"}',
+    );
+    await save(tester);
+
+    expect(stored().headers['user-agent'], 'Reader');
+    expect(stored().toJson()['loginUrl'], 'https://books.example/login');
+  });
+
+  testWidgets('saving stores a book URL pattern', (tester) async {
+    await openSheet(tester);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('source-edit-book-url-pattern')),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.enterText(
+      find.byKey(const Key('source-edit-book-url-pattern')),
+      r'/book/\d+',
+    );
+    await save(tester);
+
+    expect(stored().bookUrlPattern, r'/book/\d+');
+  });
+
+  testWidgets('saving stores the source type', (tester) async {
+    await openSheet(tester);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('source-edit-type')),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.byKey(const Key('source-edit-type')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('有声').last);
+    await tester.pumpAndSettle();
+    await save(tester);
+
+    expect(stored().type, 1);
+  });
+
+  testWidgets('a non-integer weight stays unsaved', (tester) async {
+    await openSheet(tester);
+
+    await tester.enterText(find.byKey(const Key('source-edit-weight')), 'abc');
+    await save(tester);
+
+    expect(find.text('权重必须是整数。'), findsOneWidget);
+    expect(stored().toJson().containsKey('weight'), isFalse);
+    expect(find.byKey(const Key('source-edit-save')), findsOneWidget);
+  });
+
   testWidgets('a rejected URL keeps the sheet open with the Chinese message', (
     tester,
   ) async {

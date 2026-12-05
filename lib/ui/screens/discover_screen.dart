@@ -6,6 +6,7 @@ import '../../application/app_controller.dart';
 import '../../domain/book.dart';
 import '../../domain/book_source.dart';
 import '../../domain/explore_kind.dart';
+import '../../domain/source_definition.dart';
 import '../components/book_cover.dart';
 import '../components/common.dart';
 import '../components/design.dart';
@@ -96,6 +97,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   /// 每条书源的发现分类；脚本生成的分类会有 [ExploreKindSet.unsupportedReason]。
   final _kindsBySource = <String, ExploreKindSet>{};
+  int _kindToken = 0;
   final _infoBySource = <String, Map<String, String>>{};
 
   /// 根层的搜索框，提交后把关键词带进搜索页。
@@ -164,6 +166,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   List<BookSource> get _listedSources => [
     for (final source in widget.controller.sources)
       if (source.enabled &&
+          source.readsText &&
           source.enabledExplore &&
           (source.hasExplore || source.searchUrl.isNotEmpty))
         source,
@@ -173,6 +176,21 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     _kindsBySource.clear();
     for (final source in widget.controller.exploreSources) {
       _kindsBySource[source.id] = source.exploreKindSet;
+    }
+    final token = ++_kindToken;
+    unawaited(_resolveScriptKinds(token));
+  }
+
+  Future<void> _resolveScriptKinds(int token) async {
+    for (final source in widget.controller.exploreSources) {
+      final url = source.definition.exploreUrl ?? '';
+      final script = SourceDefinition.requestScriptOf(url);
+      if (script == null || !SourceDefinition.isSandboxedLibrary(script)) {
+        continue;
+      }
+      final resolved = await widget.controller.resolveExploreKinds(source);
+      if (!mounted || token != _kindToken) return;
+      setState(() => _kindsBySource[source.id] = resolved);
     }
   }
 
@@ -420,8 +438,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           canSearchOnline ? '搜索书架与已启用的书源' : '可以先搜索书架与本地书籍',
           style: TextStyle(fontSize: 10, height: 1.7, color: context.hintInk),
         ),
-        const SizedBox(height: 16),
-        _buildImportAction(),
         if (_history.isNotEmpty) ...[
           const SizedBox(height: 21),
           Row(
@@ -539,43 +555,65 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
-  Widget _buildImportAction() => Align(
-    alignment: AlignmentDirectional.centerStart,
-    child: FilledButton.icon(
-      key: const Key('discover-add-source'),
-      onPressed: () => SourceImportSheet.show(context, widget.controller),
-      icon: const Icon(DesignIcons.plus, size: 18),
-      label: const Text('导入书源'),
-    ),
-  );
-
-  Widget _buildTitleRow() => Row(
-    children: [
-      if (widget.onBack != null)
-        Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: CircleIconButton(
-            key: const Key('discover-back'),
-            icon: DesignIcons.chevronLeft,
-            tooltip: '返回书架',
-            onPressed: widget.onBack!,
-          ),
+  Widget _buildTitleRow() {
+    final actionStyle = TextButton.styleFrom(
+      foregroundColor: context.appColors.blue,
+      minimumSize: const Size(48, 48),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      textStyle: const TextStyle(
+        fontFamily: 'NotoSansSC',
+        fontSize: 13,
+        fontWeight: FontWeight.w500,
+      ),
+    );
+    // 按实际文字宽度换行；大字号保留完整名称和触控区域，不把入口藏进菜单。
+    return OverflowBar(
+      alignment: MainAxisAlignment.spaceBetween,
+      overflowAlignment: OverflowBarAlignment.start,
+      spacing: 8,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.onBack != null)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 8),
+                child: CircleIconButton(
+                  key: const Key('discover-back'),
+                  icon: DesignIcons.chevronLeft,
+                  tooltip: '返回书架',
+                  onPressed: widget.onBack!,
+                ),
+              ),
+            const IntrinsicWidth(child: LargeTitle(title: '发现')),
+          ],
         ),
-      Expanded(
-        child: LargeTitle(
-          title: '发现',
-          trailing: [
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 4,
+          children: [
+            TextButton.icon(
+              key: const Key('discover-add-source'),
+              style: actionStyle,
+              onPressed: () =>
+                  SourceImportSheet.show(context, widget.controller),
+              icon: const Icon(DesignIcons.plus, size: 16),
+              label: const Text('导入书源'),
+            ),
             TextButton.icon(
               key: const Key('discover-sources'),
+              style: actionStyle.copyWith(
+                foregroundColor: WidgetStatePropertyAll(context.appColors.ink),
+              ),
               onPressed: widget.onSources,
               icon: const Icon(DesignIcons.sliders, size: 16),
               label: const Text('书源管理'),
             ),
           ],
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
 
   Widget _buildSearchRow() => Container(
     height: 52,
@@ -934,13 +972,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             compact ? AppSpacing.page : 32,
             0,
           ),
-          child: Column(
-            children: [
-              _buildTitleRow(),
-              const SizedBox(height: 12),
-              _buildImportAction(),
-            ],
-          ),
+          child: _buildTitleRow(),
         ),
         Padding(
           padding: EdgeInsets.fromLTRB(
@@ -1327,8 +1359,11 @@ class _ExploreBookTile extends StatelessWidget {
     final meta = [
       book.author,
       book.category,
+      book.wordCount,
+      book.updatedAt,
     ].where((value) => value.trim().isNotEmpty).join(' · ');
     final intro = bookIntroText(book.description);
+    final latest = book.displayedLatestChapter;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -1368,6 +1403,18 @@ class _ExploreBookTile extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 13,
                           color: context.appColors.ink,
+                        ),
+                      ),
+                    ],
+                    if (latest.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        '最新：$latest',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: context.appColors.muted,
                         ),
                       ),
                     ],

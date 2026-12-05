@@ -29,6 +29,9 @@ class SandboxedScriptRuntime {
     this.maxStackSizeBytes = 512 * 1024,
   });
 
+  /// Combined library and rule script, matching the import-time size cap.
+  static const maxSourceBytes = 64 * 1024;
+
   final Duration timeout;
   final int memoryLimitBytes;
   final int maxStackSizeBytes;
@@ -60,6 +63,7 @@ class SandboxedScriptRuntime {
   Future<Object?> evaluate(
     String script, {
     Map<String, Object?> globals = const {},
+    String library = '',
   }) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       throw const SourceScriptException(
@@ -67,7 +71,9 @@ class SandboxedScriptRuntime {
         '仅 Android 平台执行受限书源 JavaScript。',
       );
     }
-    if (script.length > 64 * 1024) {
+    final prelude = library.trim();
+    final program = prelude.isEmpty ? script : '$prelude;\n$script';
+    if (program.length > maxSourceBytes) {
       throw const SourceScriptException(
         SourceScriptErrorKind.invalidInput,
         '书源脚本超过 64 KiB 限制。',
@@ -110,7 +116,7 @@ class SandboxedScriptRuntime {
         globalThis.process = undefined;
         globalThis.Java = undefined;
         globalThis.Packages = undefined;
-        (() => eval(${jsonEncode(script)}))()
+        (() => eval(${jsonEncode(program)}))()
       ''';
       return await worker.eval(
         source,

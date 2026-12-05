@@ -6,6 +6,7 @@ import '../../application/app_controller.dart';
 import '../../domain/book.dart';
 import '../../domain/change_source_settings.dart';
 import '../../domain/reader_settings.dart';
+import '../../domain/source_health.dart';
 import '../../domain/source_switch_candidate.dart';
 import '../design_icons.dart';
 import '../theme.dart';
@@ -17,6 +18,7 @@ Future<Book?> showSourceSwitcher(
   BuildContext context, {
   required AppController controller,
   required Book book,
+  int? chapterIndex,
 }) {
   // 只固定手动夜间。系统明暗要由路由继承，否则已打开的换源菜单会留在旧主题。
   final manualNight = controller.settings.theme == ReaderTheme.dark;
@@ -33,7 +35,11 @@ Future<Book?> showSourceSwitcher(
     ),
     constraints: const BoxConstraints(maxWidth: 600),
     builder: (_) {
-      final sheet = SourceSwitchSheet(controller: controller, book: book);
+      final sheet = SourceSwitchSheet(
+        controller: controller,
+        book: book,
+        chapterIndex: chapterIndex,
+      );
       return manualNight
           ? Theme(data: appTheme(Brightness.dark), child: sheet)
           : sheet;
@@ -47,10 +53,14 @@ class SourceSwitchSheet extends StatefulWidget {
     super.key,
     required this.controller,
     required this.book,
+    this.chapterIndex,
   });
 
   final AppController controller;
   final Book book;
+
+  /// 阅读页传入当前章节后，才能只替换这一章的正文。
+  final int? chapterIndex;
 
   @override
   State<SourceSwitchSheet> createState() => _SourceSwitchSheetState();
@@ -120,7 +130,12 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       final cached = await widget.controller.sourceCandidateCacheFor(
         widget.book,
       );
-      if (!mounted) return;
+      if (!mounted ||
+          !_loading ||
+          _abort != null ||
+          _scope != _SourceScope.all) {
+        return;
+      }
       if (cached != null) {
         setState(() {
           _result = cached;
@@ -134,7 +149,9 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     } catch (_) {
       // A corrupted or unavailable cache must not prevent a live source search.
     }
-    if (mounted) await _reload();
+    if (mounted && _loading && _abort == null && _scope == _SourceScope.all) {
+      await _reload();
+    }
   }
 
   /// Start a fresh search. Manual refreshes intentionally clear the displayed
@@ -156,6 +173,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     try {
       final result = await widget.controller.reloadSourceCandidatesFor(
         widget.book,
+        sourceIds: _scopeSourceIds,
         abortTrigger: abort.future,
         // 上千个书源要搜几分钟：每完成一个就把已找到的候选画出来。
         // 手动刷新已清空旧卡片，下面出现的都是本轮新结果。
@@ -212,6 +230,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       final switched = await widget.controller.switchBookSource(
         widget.book.id,
         candidate,
+        discoveredCandidates: _result,
       );
       if (mounted) Navigator.pop(context, switched);
     } catch (error) {
@@ -231,7 +250,9 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     final sourceId = widget.book.sourceId;
     if (sourceId == null) return const <String>{};
     for (final source in widget.controller.sources) {
-      if (source.id == sourceId) return source.groups.toSet();
+      if (source.id == sourceId) {
+        return SourceHealthTag.contentGroups(source.groups);
+      }
     }
     return const <String>{};
   }
@@ -246,24 +267,23 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     };
   }
 
-  /// 最近一次健康校验有响应的书源 id，作为「仅在线」的依据。
+  /// 最近一次校验通过的文字书源。失败也会写下响应时间，不能单靠它判断在线。
   Set<String> get _onlineSourceIds => {
     for (final source in widget.controller.sources)
-      if (source.respondTime > 0) source.id,
+      if (source.checkedOnline) source.id,
   };
 
-  /// 胶囊取景对应的书源白名单；`null` 表示不限制。
-  Set<String>? get _scopeSourceIds {
-    switch (_scope) {
-      case _SourceScope.all:
-        return null;
-      case _SourceScope.sameGroup:
-        final ids = _sameGroupSourceIds;
-        return ids.isEmpty ? null : ids;
-      case _SourceScope.online:
-        final ids = _onlineSourceIds;
-        return ids.isEmpty ? null : ids;
-    }
+  /// 当前搜索范围的白名单。空集合不扩大为全部书源。
+  Set<String>? get _scopeSourceIds => switch (_scope) {
+    _SourceScope.all => null,
+    _SourceScope.sameGroup => _sameGroupSourceIds,
+    _SourceScope.online => _onlineSourceIds,
+  };
+
+  void _changeScope(_SourceScope value) {
+    if (_scope == value || _switchingId != null) return;
+    setState(() => _scope = value);
+    unawaited(_reload());
   }
 
   String get _scopeLabel {
@@ -404,7 +424,6 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                         scrollController,
                         result,
                         candidates,
-                        filtering,
                         compact: compact,
                       ),
                     ),
@@ -556,10 +575,9 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
               ),
             ),
           ),
-          if (!compact) ...[
-            _resultsHead(sourceCount),
+          if (!compact) _resultsHead(sourceCount),
+          if (!compact || _loading || _switchingId != null)
             _progressLine(result, candidates),
-          ],
         ],
       ),
     );
@@ -571,7 +589,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     final index = book.position.chapterIndex;
     final chapters = book.chapters;
     final title = index >= 0 && index < chapters.length
-        ? chapters[index].title
+        ? chapters[index].catalogLabel
         : null;
     final readTo = title == null ? '尚未加载当前章节' : '读到：第 ${index + 1} 章 · $title';
     return Padding(
@@ -662,7 +680,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
               key: const Key('source-switch-filters'),
               tooltip: '筛选范围',
               enabled: _switchingId == null,
-              onSelected: (value) => setState(() => _scope = value),
+              onSelected: _changeScope,
               itemBuilder: (_) => [
                 CheckedPopupMenuItem(
                   value: _SourceScope.all,
@@ -724,13 +742,16 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     ),
   );
 
-  /// 进度行：搜索中报进度，结束后说明当前按什么匹配。
+  /// 进度行：搜索或换源时显示进度，结束后说明当前状态。
   Widget _progressLine(
     SourceCandidateSearchResult? result,
     List<Book> candidates,
   ) {
+    final switching = _switchingId != null;
     final total = _total;
-    final label = _loading
+    final label = switching
+        ? '正在切换书源'
+        : _loading
         ? (_manualReload ? '正在重新加载书源' : '正在查找同名书籍')
         : _stopped
         ? '已停止，保留已有结果'
@@ -741,9 +762,11 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
         : _settings.checkAuthor
         ? '按书名与作者匹配'
         : '按书名匹配';
-    final fraction = total > 0
+    final fraction = switching || (_loading && total <= 0)
+        ? null
+        : total > 0
         ? (_processed / total).clamp(0.0, 1.0)
-        : _loading || _stopped || _error != null
+        : _stopped || _error != null
         ? 0.0
         : 1.0;
     return Padding(
@@ -764,7 +787,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
               ),
               const SizedBox(width: 12),
               Text(
-                _loading && total > 0
+                !switching && _loading && total > 0
                     ? '$_processed / $total'
                     : '${candidates.length} 个候选',
                 maxLines: 1,
@@ -855,24 +878,17 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   Widget _results(
     ScrollController scrollController,
     SourceCandidateSearchResult? result,
-    List<Book> candidates,
-    bool filtering, {
+    List<Book> candidates, {
     required bool compact,
   }) {
-    // 已经有候选在列就不压转圈：下面的列表会随着书源返回继续增长，
-    // 上方的进度文字负责表达还在搜索。
-    if (_loading && candidates.isEmpty) {
-      return const Center(
-        key: Key('source-switch-loading'),
-        child: CircularProgressIndicator(),
-      );
-    }
+    // 搜索中的空列表由顶部进度说明，结束后再显示空态。
+    if (_loading && candidates.isEmpty) return const SizedBox.shrink();
     return ListView.builder(
       controller: scrollController,
       padding: EdgeInsets.fromLTRB(16, compact ? 0 : 8, 16, 16),
       itemCount: candidates.length + 1,
       itemBuilder: (context, index) => index == 0
-          ? _listHeader(result, candidates, filtering)
+          ? _listHeader(result, candidates)
           : Padding(
               padding: const EdgeInsets.only(bottom: 9),
               child: _candidateRow(candidates[index - 1]),
@@ -956,10 +972,13 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   Widget _listHeader(
     SourceCandidateSearchResult? result,
     List<Book> candidates,
-    bool filtering,
   ) {
+    // 范围搜索可能没有候选，仍给出返回全部书源的途径。
+    final filteredOut =
+        (result?.candidates.isNotEmpty ?? false) ||
+        (_scope != _SourceScope.all && !_loading);
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _candidateHeading(),
         if (result != null && result.failedSources > 0)
@@ -976,10 +995,14 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
               ),
             ),
           ),
-        if (result != null && candidates.isEmpty)
+        if (result != null &&
+            candidates.isEmpty &&
+            (filteredOut || (!_stopped && _error == null)))
           Padding(
             key: Key(
-              filtering ? 'source-switch-filter-empty' : 'source-switch-empty',
+              filteredOut
+                  ? 'source-switch-filter-empty'
+                  : 'source-switch-empty',
             ),
             padding: const EdgeInsets.symmetric(vertical: 24),
             child: Column(
@@ -994,28 +1017,40 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  filtering
+                  filteredOut
                       ? '没有匹配的书源或章节'
                       : result.failedSources > 0
                       ? '暂未找到候选'
                       : '没有找到其他同名书源',
+                  textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 13, color: _muted),
                 ),
                 const SizedBox(height: 8),
-                Text(
-                  filtering
-                      ? '换个关键词，或清除筛选查看全部候选。'
-                      : result.failedSources > 0
-                      ? '部分书源未能完成搜索，可以点刷新重试。'
-                      : '可以点刷新重新扫描全部书源。',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 10, height: 1.9, color: _muted),
-                ),
-                if (filtering)
+                if (filteredOut) ...[
+                  Text(
+                    '调整关键词或范围，或清除筛选查看全部候选。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 10, height: 1.9, color: _muted),
+                  ),
                   TextButton(
                     onPressed: _clearFilter,
                     child: const Text('清除筛选'),
                   ),
+                ] else ...[
+                  Text(
+                    '当前书源：${widget.book.sourceLabel}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: _ink),
+                  ),
+                  TextButton(
+                    onPressed: _switchingId == null
+                        ? () => _reload(manual: true)
+                        : null,
+                    child: const Text('刷新重试'),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1038,7 +1073,11 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
 
   void _clearFilter() {
     _filter.clear();
-    setState(() {});
+    if (_scope == _SourceScope.all) {
+      setState(() {});
+    } else {
+      _changeScope(_SourceScope.all);
+    }
   }
 
   /// 换源的搜索选项。Legado 把「限定作者」「加载字数」做成面板里的开关，
@@ -1078,6 +1117,64 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                   subtitle: const Text('本章字数降序；未知字数排在最后'),
                   onChanged: (value) => setSheetState(
                     () => draft = draft.copyWith(sortByWordCount: value),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text('换过去时保留', style: Theme.of(context).textTheme.titleMedium),
+                SwitchListTile(
+                  key: const Key('source-options-migrate-progress'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.migrateReadingProgress,
+                  title: const Text('阅读进度'),
+                  subtitle: const Text('关闭后从新目录第一章开始'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(migrateReadingProgress: value),
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('source-options-migrate-author'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.migrateAuthor,
+                  title: const Text('作者'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(migrateAuthor: value),
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('source-options-migrate-cover'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.migrateCover,
+                  title: const Text('封面'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(migrateCover: value),
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('source-options-migrate-category'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.migrateCategory,
+                  title: const Text('分类'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(migrateCategory: value),
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('source-options-migrate-remark'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.migrateRemark,
+                  title: const Text('简介'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(migrateRemark: value),
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('source-options-delete-cache'),
+                  contentPadding: EdgeInsets.zero,
+                  value: draft.deleteCachedChapters,
+                  title: const Text('删除已缓存章节'),
+                  subtitle: const Text('只清正文，目录仍换成新源'),
+                  onChanged: (value) => setSheetState(
+                    () => draft = draft.copyWith(deleteCachedChapters: value),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -1126,8 +1223,14 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     return _loading && info?.errorMessage == null ? '字数：正在加载…' : '字数：暂未获取';
   }
 
+  /// Measured catalog title wins; the search rule fills the row before that.
+  String _candidateLatestChapter(Book candidate, SourceCandidateInfo? info) {
+    final measured = info?.latestChapterTitle?.trim() ?? '';
+    if (measured.isNotEmpty) return measured;
+    return candidate.latestChapter.trim();
+  }
+
   Widget _candidateRow(Book candidate) {
-    final switching = _switchingId == candidate.id;
     final info = _result?.infoFor(candidate);
     final sourceId = candidate.sourceId;
     final isCurrent = sourceId != null && sourceId == widget.book.sourceId;
@@ -1209,9 +1312,9 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
                           color: ready ? _ink : _muted,
                         ),
                       ),
-                      if (info?.latestChapterTitle?.trim().isNotEmpty == true)
+                      if (_candidateLatestChapter(candidate, info).isNotEmpty)
                         Text(
-                          '最新：${info!.latestChapterTitle}',
+                          '最新：${_candidateLatestChapter(candidate, info)}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 11, color: _muted),
@@ -1224,12 +1327,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
           ),
           Padding(
             padding: const EdgeInsets.only(right: 4),
-            child: switching
-                ? const SizedBox.square(
-                    dimension: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : _candidateSourceMenu(candidate),
+            child: _candidateSourceMenu(candidate),
           ),
         ],
       ),
@@ -1245,6 +1343,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       (source) => source.id == sourceId,
     );
     if (!installed) return const SizedBox.shrink();
+    final isCurrent = sourceId == widget.book.sourceId;
     return PopupMenuButton<CandidateSourceAction>(
       key: Key('source-candidate-menu-${candidate.id}'),
       tooltip: '书源操作',
@@ -1255,17 +1354,89 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
         size: 20,
         color: context.appColors.muted,
       ),
-      onSelected: (action) => unawaited(_sourceAction(candidate, action)),
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: CandidateSourceAction.top, child: Text('置顶书源')),
-        PopupMenuItem(value: CandidateSourceAction.bottom, child: Text('置底书源')),
-        PopupMenuItem(
+      onSelected: (action) {
+        if (action == CandidateSourceAction.replaceChapter) {
+          unawaited(_replaceChapter(candidate));
+          return;
+        }
+        if (action == CandidateSourceAction.coexist) {
+          unawaited(_keepAlongside(candidate));
+          return;
+        }
+        unawaited(_sourceAction(candidate, action));
+      },
+      itemBuilder: (_) => [
+        if (widget.chapterIndex != null && !isCurrent)
+          const PopupMenuItem(
+            value: CandidateSourceAction.replaceChapter,
+            child: Text('只换本章'),
+          ),
+        if (!isCurrent)
+          const PopupMenuItem(
+            value: CandidateSourceAction.coexist,
+            child: Text('共存到书架'),
+          ),
+        const PopupMenuItem(
+          value: CandidateSourceAction.top,
+          child: Text('置顶书源'),
+        ),
+        const PopupMenuItem(
+          value: CandidateSourceAction.bottom,
+          child: Text('置底书源'),
+        ),
+        const PopupMenuItem(
           value: CandidateSourceAction.disable,
           child: Text('停用书源'),
         ),
-        PopupMenuItem(value: CandidateSourceAction.delete, child: Text('删除书源')),
+        const PopupMenuItem(
+          value: CandidateSourceAction.delete,
+          child: Text('删除书源'),
+        ),
       ],
     );
+  }
+
+  Future<void> _replaceChapter(Book candidate) async {
+    final chapterIndex = widget.chapterIndex;
+    if (chapterIndex == null || _switchingId != null) return;
+    setState(() {
+      _switchingId = candidate.id;
+      _error = null;
+    });
+    try {
+      final updated = await widget.controller.replaceChapterFromSource(
+        bookId: widget.book.id,
+        chapterIndex: chapterIndex,
+        candidate: candidate,
+      );
+      if (mounted) Navigator.pop(context, updated);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _switchingId = null);
+    }
+  }
+
+  Future<void> _keepAlongside(Book candidate) async {
+    if (_switchingId != null) return;
+    setState(() {
+      _switchingId = candidate.id;
+      _error = null;
+    });
+    try {
+      final added = await widget.controller.addAlongsideFromSource(
+        widget.book.id,
+        candidate,
+      );
+      if (!mounted) return;
+      showMessage(context, '已把《${added.title}》另存到书架。');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _switchingId = null);
+    }
   }
 
   Future<void> _sourceAction(

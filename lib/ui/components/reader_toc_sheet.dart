@@ -40,6 +40,9 @@ Future<ReadingPosition?> openBookDirectory(
             if (index < 0 || index >= current.chapters.length) return;
             if (ModalRoute.of(routeContext)?.isCurrent != true) return;
             if (confirmStart && controller.book(book.id) == null) {
+              final chapterTitle = controller.chapterTitleFormatter(current)(
+                current.chapters[index].title,
+              );
               final confirmed = await showDialog<bool>(
                 context: routeContext,
                 builder: (ctx) => Theme(
@@ -47,7 +50,7 @@ Future<ReadingPosition?> openBookDirectory(
                   child: AlertDialog(
                     title: const Text('开始阅读？'),
                     content: Text(
-                      '将《${current.title}》加入书架，从「${current.chapters[index].title}」开始阅读。',
+                      '将《${current.title}》加入书架，从「$chapterTitle」开始阅读。',
                     ),
                     actions: [
                       TextButton(
@@ -137,6 +140,8 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
   bool _catalog = true;
   String _query = '';
   List<int>? _matches;
+  int? _searchRulesRevision;
+  ({int? revision, String Function(Chapter) format})? _titleFormatCache;
   late int _cached = widget.book.cachedChapters;
   bool get _night => Theme.of(context).brightness == Brightness.dark;
   Color get _ink =>
@@ -158,8 +163,21 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
   @override
   void didUpdateWidget(covariant ReaderTocSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(widget.book.chapters, oldWidget.book.chapters)) {
-      _cached = widget.book.cachedChapters;
+    final book = widget.book;
+    final oldBook = oldWidget.book;
+    final chaptersChanged = !identical(book.chapters, oldBook.chapters);
+    final titleScopeChanged =
+        book.id != oldBook.id ||
+        book.title != oldBook.title ||
+        book.sourceId != oldBook.sourceId ||
+        widget.controller != oldWidget.controller;
+    if (titleScopeChanged) _titleFormatCache = null;
+    if (chaptersChanged) _cached = book.cachedChapters;
+    if (_query.isNotEmpty &&
+        (chaptersChanged ||
+            titleScopeChanged ||
+            _searchRulesRevision !=
+                widget.controller?.textRulesRevision(book.id))) {
       _matches = _matching(_query);
     }
     if (!_saving && widget.descending != oldWidget.descending) {
@@ -167,12 +185,40 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
     }
   }
 
-  List<int>? _matching(String query) => query.isEmpty
-      ? null
-      : [
-          for (var i = 0; i < widget.book.chapters.length; i++)
-            if (widget.book.chapters[i].title.toLowerCase().contains(query)) i,
-        ];
+  String Function(Chapter)? _titleFormatter(int? revision) {
+    final controller = widget.controller;
+    if (controller == null) return null;
+    final cached = _titleFormatCache;
+    if (cached != null && cached.revision == revision) return cached.format;
+
+    final formatTitle = controller.chapterTitleFormatter(widget.book);
+    // Replaced chapters miss the cache and can be collected with their titles.
+    final cleanedTitles = Expando<String>();
+    String formatChapter(Chapter chapter) =>
+        cleanedTitles[chapter] ??= formatTitle(chapter.title);
+    _titleFormatCache = (revision: revision, format: formatChapter);
+    return formatChapter;
+  }
+
+  List<int>? _matching(String query) {
+    if (query.isEmpty) return null;
+    final book = widget.book;
+    _searchRulesRevision = widget.controller?.textRulesRevision(book.id);
+    final formatTitle = _titleFormatter(_searchRulesRevision);
+
+    bool matches(Chapter chapter) {
+      if (chapter.catalogLabel.toLowerCase().contains(query)) return true;
+      if (formatTitle == null) return false;
+      final title = formatTitle(chapter);
+      return title != chapter.title &&
+          chapter.catalogLabelWithTitle(title).toLowerCase().contains(query);
+    }
+
+    return [
+      for (var i = 0; i < book.chapters.length; i++)
+        if (matches(book.chapters[i])) i,
+    ];
+  }
 
   void _changeQuery(String value) {
     final query = value.trim().toLowerCase();
@@ -440,7 +486,8 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
   );
 
   Widget _chapterList(double gutter) {
-    final chapters = widget.book.chapters;
+    final book = widget.book;
+    final chapters = book.chapters;
     final count = _matches?.length ?? chapters.length;
     if (count == 0) {
       return Center(
@@ -450,6 +497,9 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
         ),
       );
     }
+    final formatTitle = _titleFormatter(
+      widget.controller?.textRulesRevision(book.id),
+    );
     return ListView.builder(
       key: const Key('toc-chapter-list'),
       controller: _scroll ??= ScrollController(
@@ -461,6 +511,7 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
       itemBuilder: (context, display) {
         final offset = _descending ? count - 1 - display : display;
         final i = _matches?[offset] ?? offset;
+        final chapter = chapters[i];
         final current = i == widget.currentChapterIndex;
         return DecoratedBox(
           key: ValueKey('toc-row-$i'),
@@ -488,7 +539,9 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
                 const SizedBox(width: 14),
                 Expanded(
                   child: Text(
-                    chapters[i].title,
+                    chapter.catalogLabelWithTitle(
+                      formatTitle?.call(chapter) ?? chapter.title,
+                    ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -502,7 +555,7 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
                 Icon(
                   current
                       ? DesignIcons.audioLines
-                      : chapters[i].isCached
+                      : chapter.isCached
                       ? DesignIcons.circleCheck
                       : DesignIcons.circle,
                   size: 17,

@@ -36,6 +36,16 @@ class BookSource {
   String get id => definition.id;
   String get name => definition.name;
   int get type => definition.type;
+
+  /// Text novels. Audio, image, file and video sources are kept but not searched.
+  bool get readsText => type == 0;
+
+  /// Legado's `bookSourceType` labels, index-aligned with the stored integer.
+  static const typeLabels = ['文字', '有声', '漫画', '文件', '视频'];
+
+  /// Legado's `bookSourceType` as shown in the source list.
+  String get typeLabel =>
+      type >= 0 && type < typeLabels.length ? typeLabels[type] : '文字';
   bool get enabled => definition.enabled;
   String get searchUrl => definition.searchUrl ?? '';
   Map<String, String> get headers => definition.staticHeaders;
@@ -46,6 +56,24 @@ class BookSource {
   Map<String, String> get infoRules => _rules('ruleBookInfo');
   Map<String, String> get tocRules => _rules('ruleToc');
   Map<String, String> get contentRules => _rules('ruleContent');
+
+  /// Trimmed `jsLib`. Blank when the source has no helper library.
+  String get jsLib => definition.jsLib;
+
+  /// Pure helper library safe to prepend in the Android script sandbox.
+  String get sandboxedJsLib => definition.sandboxedJsLib;
+
+  /// Optional regex a discovered book URL must match. Empty when unset.
+  String get bookUrlPattern => definition.bookUrlPattern;
+
+  /// When non-empty, search drops hits whose title does not contain the keyword.
+  String get checkKeyWord => definition.checkKeyWord;
+
+  /// `<js>` header script, or null when the header is static or absent.
+  String? get headerScript => definition.headerScript;
+
+  /// Plain source variables substituted into `{{name}}` slots.
+  Map<String, String> get sourceVariables => definition.sourceVariables;
 
   /// Raw `bookSourceGroup` value, e.g. `玄幻,都市`.
   String get group => definition.group ?? '';
@@ -61,6 +89,9 @@ class BookSource {
   /// Legado's `customOrder`; lower sorts first and `0` is the default order.
   int get customOrder => definition.customOrder;
 
+  /// Legado's `weight`. Missing values sort as `0`.
+  int get weight => definition.weight;
+
   /// Legado's `concurrentRate`, e.g. `3/1000`; empty means unlimited.
   String get concurrentRate => definition.concurrentRate ?? '';
 
@@ -69,6 +100,13 @@ class BookSource {
   /// `0` means "never measured". Legado writes `timeout + elapsed` on failure so
   /// a dead source sorts last instead of looking fast.
   int get respondTime => definition.respondTime;
+
+  /// A text source whose last check returned without a failure tag.
+  ///
+  /// Failure still stores a response time so dead sources sort last, so the
+  /// time alone cannot mean the source is online.
+  bool get checkedOnline =>
+      enabled && readsText && respondTime > 0 && invalidGroups.isEmpty;
 
   /// Legado's `lastUpdateTime`, used to decide whether an import is newer.
   int get lastUpdateTime => definition.lastUpdateTime;

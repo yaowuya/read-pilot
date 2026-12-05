@@ -240,6 +240,57 @@ void main() {
     );
   });
 
+  for (final deadline in [false, true]) {
+    test(
+      deadline
+          ? 'the URL import deadline also covers the response body'
+          : 'cancelling a URL import stops reading the response body',
+      () async {
+        final started = Completer<void>();
+        final stopped = Completer<void>();
+        final abort = Completer<void>();
+        final body = StreamController<List<int>>(
+          onListen: started.complete,
+          onCancel: stopped.complete,
+        );
+        addTearDown(body.close);
+        final service = SourceImportService(
+          client: MockClient.streaming((_, _) async {
+            return http.StreamedResponse(body.stream, 200);
+          }),
+          timeout: deadline
+              ? const Duration(milliseconds: 50)
+              : const Duration(seconds: 15),
+        );
+        addTearDown(service.close);
+
+        final pending = expectLater(
+          service
+              .prepare(
+                SourceImportInput.url(
+                  Uri.parse('https://feed.example/source.json'),
+                ),
+                abortTrigger: abort.future,
+              )
+              .timeout(const Duration(seconds: 1)),
+          throwsA(
+            isA<SourceImportException>().having(
+              (error) => error.kind,
+              'kind',
+              deadline
+                  ? SourceImportErrorKind.timeout
+                  : SourceImportErrorKind.cancelled,
+            ),
+          ),
+        );
+        await started.future;
+        if (!deadline) abort.complete();
+        await pending;
+        await stopped.future;
+      },
+    );
+  }
+
   test('cancels a URL import when the HTTP client ignores abort', () async {
     final abort = Completer<void>();
     final service = SourceImportService(

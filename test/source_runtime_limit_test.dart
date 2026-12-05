@@ -53,6 +53,13 @@ void main() {
       expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(90));
     });
 
+    test('a stopped waiter does not claim a source request slot', () async {
+      final limiter = ConcurrentRateLimiter(accessLimit: 2, interval: 60000);
+      await limiter.acquire();
+      await limiter.acquire(isStopped: () => true);
+      await limiter.acquire().timeout(const Duration(seconds: 1));
+    });
+
     test('a single-request rate serialises calls', () async {
       final limiter = ConcurrentRateLimiter.parse('1/80')!;
       final watch = Stopwatch()..start();
@@ -110,6 +117,7 @@ void main() {
       expect(SourceHealthTag.isInvalid('校验超时'), isTrue);
       expect(SourceHealthTag.isInvalid('玄幻'), isFalse);
       expect(SourceHealthTag.isInvalid('都市'), isFalse);
+      expect(SourceHealthTag.contentGroups(['玄幻', '搜索目录失效', '校验超时']), {'玄幻'});
     });
   });
 
@@ -125,6 +133,27 @@ void main() {
       final source = _source({'bookSourceGroup': '玄幻,搜索失效,都市'});
       expect(source.removeGroups(['搜索失效']).groups, ['玄幻', '都市']);
     });
+
+    test('typeLabel follows bookSourceType', () {
+      expect(_source({}).typeLabel, '文字');
+      expect(_source({'bookSourceType': 2}).typeLabel, '漫画');
+    });
+
+    test(
+      'checkedOnline ignores a failure that still stored a response time',
+      () {
+        final failed = _source({
+          'bookSourceGroup': '玄幻,搜索失效',
+          'respondTime': 99999,
+        });
+        final passed = _source({'bookSourceGroup': '玄幻', 'respondTime': 800});
+        final unchecked = _source({'bookSourceGroup': '玄幻'});
+
+        expect(failed.checkedOnline, isFalse);
+        expect(passed.checkedOnline, isTrue);
+        expect(unchecked.checkedOnline, isFalse);
+      },
+    );
 
     test('removeInvalidGroups keeps user groups', () {
       final source = _source({'bookSourceGroup': '玄幻,搜索失效,校验超时,都市'});

@@ -27,23 +27,79 @@ class Chapter {
     required this.title,
     this.url,
     Iterable<String> paragraphs = const [],
-  }) : paragraphs = List<String>.unmodifiable(paragraphs);
+    int? paragraphCount,
+    this.vip = false,
+    this.paid = false,
+    this.volume = false,
+    this.updatedAt = '',
+  }) : paragraphs = List<String>.unmodifiable(paragraphs),
+       _paragraphCount = paragraphCount ?? paragraphs.length;
 
   final String id;
   final String title;
   final String? url;
+
+  /// True when the source's `isVip` rule matched this chapter.
+  ///
+  /// The chapter stays in the catalog. This app does not purchase or unlock it.
+  final bool vip;
+
+  /// True when the source's `isPay` rule matched. That means already purchased.
+  ///
+  /// This app still does not buy chapters. A purchased VIP chapter is not locked.
+  final bool paid;
+
+  /// True when the source's `isVolume` rule matched this row.
+  final bool volume;
+
+  /// Text from the source's toc `updateTime` rule. Empty when the rule is absent.
+  final String updatedAt;
+
+  /// Catalog title plus volume, paid marks, and the source update time.
+  String get catalogLabel => catalogLabelWithTitle(title);
+
+  /// Append the original catalog metadata to a display-only title.
+  String catalogLabelWithTitle(String displayTitle) {
+    final marks = [
+      if (volume) '卷',
+      if (vip && !paid) '付费',
+      if (paid) '已购',
+      if (updatedAt.trim().isNotEmpty) updatedAt.trim(),
+    ];
+    if (marks.isEmpty) return displayTitle;
+    return '$displayTitle · ${marks.join(' · ')}';
+  }
+
   final List<String> paragraphs;
+  final int _paragraphCount;
+
+  /// 正文长度。书架摘要只有计数、没有段落文本时，进度仍用这个数。
+  int get paragraphCount =>
+      paragraphs.isNotEmpty ? paragraphs.length : _paragraphCount;
 
   bool get isCached => paragraphs.isNotEmpty;
 
-  Chapter withParagraphs(List<String> value) =>
-      Chapter(id: id, title: title, url: url, paragraphs: value);
+  Chapter withParagraphs(List<String> value, {String? displayTitle}) => Chapter(
+    id: id,
+    title: displayTitle ?? title,
+    url: url,
+    paragraphs: value,
+    vip: vip,
+    paid: paid,
+    volume: volume,
+    updatedAt: updatedAt,
+  );
 
   factory Chapter.fromJson(Map<String, dynamic> json) => Chapter(
     id: json['id'] as String,
     title: json['title'] as String,
     url: json['url'] as String?,
     paragraphs: (json['paragraphs'] as List? ?? const []).cast<String>(),
+    paragraphCount: (json['paragraphCount'] as num?)?.toInt(),
+    vip: json['vip'] == true,
+    paid: json['paid'] == true,
+    volume: json['volume'] == true,
+    updatedAt: json['updatedAt'] is String ? json['updatedAt'] as String : '',
   );
 
   Map<String, dynamic> toJson() => {
@@ -51,6 +107,10 @@ class Chapter {
     'title': title,
     if (url != null) 'url': url,
     'paragraphs': paragraphs,
+    if (vip) 'vip': true,
+    if (paid) 'paid': true,
+    if (volume) 'volume': true,
+    if (updatedAt.trim().isNotEmpty) 'updatedAt': updatedAt,
   };
 }
 
@@ -69,6 +129,9 @@ class Book {
     String? sourceId,
     String? url,
     String? coverUrl,
+    String latestChapter = '',
+    String wordCount = '',
+    String updatedAt = '',
     Iterable<Chapter> chapters = const [],
     ReadingPosition position = const ReadingPosition(),
     DateTime? lastOpenedAt,
@@ -87,6 +150,9 @@ class Book {
          sourceId: sourceId,
          url: url,
          coverUrl: coverUrl,
+         latestChapter: latestChapter,
+         wordCount: wordCount,
+         updatedAt: updatedAt,
          chapters: List<Chapter>.unmodifiable(chapters),
          position: position,
          lastOpenedAt: lastOpenedAt,
@@ -107,6 +173,9 @@ class Book {
     required this.sourceId,
     required this.url,
     required this.coverUrl,
+    required this.latestChapter,
+    required this.wordCount,
+    required this.updatedAt,
     required this.chapters,
     required this.position,
     required this.lastOpenedAt,
@@ -126,10 +195,39 @@ class Book {
   final String? sourceId;
   final String? url;
   final String? coverUrl;
+
+  /// Title from the source's `lastChapter` rule. Empty when the rule is absent.
+  final String latestChapter;
+
+  /// Display text from the source's `wordCount` rule. Empty when the rule is absent.
+  final String wordCount;
+
+  /// Display text from the source's search or detail `updateTime` rule.
+  final String updatedAt;
   final List<Chapter> chapters;
   final ReadingPosition position;
   final DateTime? lastOpenedAt;
   final bool finished;
+
+  /// Last imported chapter when the catalog is loaded; otherwise [latestChapter].
+  String get displayedLatestChapter {
+    if (chapters.isNotEmpty) {
+      final title = chapters.last.title.trim();
+      if (title.isNotEmpty) return title;
+    }
+    return latestChapter.trim();
+  }
+
+  /// Next linked catalog row, wrapping to the first linked row at the end.
+  /// A volume heading without a URL cannot be a content pagination boundary.
+  String? followingChapterUrl(int index) {
+    if (index < 0 || index >= chapters.length) return null;
+    for (var offset = 1; offset < chapters.length; offset++) {
+      final url = chapters[(index + offset) % chapters.length].url;
+      if (url != null && url.isNotEmpty) return url;
+    }
+    return null;
+  }
 
   bool get isRemote => sourceId != null;
   bool get hasStarted => lastOpenedAt != null;
@@ -140,7 +238,7 @@ class Book {
     if (finished) return 1;
     if (!hasStarted || chapters.isEmpty) return 0;
     final index = position.chapterIndex.clamp(0, chapters.length - 1);
-    final count = chapters[index].paragraphs.length;
+    final count = chapters[index].paragraphCount;
     final fraction = count == 0 ? 0.0 : position.paragraphIndex / count;
     return ((index + fraction.clamp(0, 1)) / chapters.length).clamp(0, 1);
   }
@@ -157,6 +255,10 @@ class Book {
     String? description,
     List<Chapter>? chapters,
     ReadingPosition? position,
+    String? category,
+    String? latestChapter,
+    String? wordCount,
+    String? updatedAt,
     DateTime? lastOpenedAt,
     DateTime? addedAt,
     bool? finished,
@@ -166,7 +268,7 @@ class Book {
     title: title ?? this.title,
     author: author ?? this.author,
     description: description ?? this.description,
-    category: category,
+    category: category ?? this.category,
     coverStyle: coverStyle,
     sourceLabel: sourceLabel,
     addedAt: addedAt ?? this.addedAt,
@@ -175,6 +277,9 @@ class Book {
     sourceId: sourceId,
     url: url,
     coverUrl: coverUrl ?? this.coverUrl,
+    latestChapter: latestChapter ?? this.latestChapter,
+    wordCount: wordCount ?? this.wordCount,
+    updatedAt: updatedAt ?? this.updatedAt,
     chapters: chapters == null
         ? this.chapters
         : List<Chapter>.unmodifiable(chapters),
@@ -205,6 +310,15 @@ class Book {
       sourceId: replacement.sourceId,
       url: replacement.url,
       coverUrl: replacement.coverUrl ?? coverUrl,
+      latestChapter: replacement.latestChapter.trim().isEmpty
+          ? latestChapter
+          : replacement.latestChapter,
+      wordCount: replacement.wordCount.trim().isEmpty
+          ? wordCount
+          : replacement.wordCount,
+      updatedAt: replacement.updatedAt.trim().isEmpty
+          ? updatedAt
+          : replacement.updatedAt,
       chapters: List<Chapter>.unmodifiable(replacement.chapters),
       position: position,
       lastOpenedAt: lastOpenedAt,
@@ -226,6 +340,9 @@ class Book {
     sourceId: json['sourceId'] as String?,
     url: json['url'] as String?,
     coverUrl: json['coverUrl'] as String?,
+    latestChapter: json['latestChapter'] as String? ?? '',
+    wordCount: json['wordCount'] is String ? json['wordCount'] as String : '',
+    updatedAt: json['updatedAt'] is String ? json['updatedAt'] as String : '',
     chapters: (json['chapters'] as List? ?? []).map(
       (item) => Chapter.fromJson(Map<String, dynamic>.from(item as Map)),
     ),
@@ -252,6 +369,9 @@ class Book {
     if (sourceId != null) 'sourceId': sourceId,
     if (url != null) 'url': url,
     if (coverUrl != null) 'coverUrl': coverUrl,
+    if (latestChapter.trim().isNotEmpty) 'latestChapter': latestChapter,
+    if (wordCount.trim().isNotEmpty) 'wordCount': wordCount,
+    if (updatedAt.trim().isNotEmpty) 'updatedAt': updatedAt,
     'chapters': chapters.map((chapter) => chapter.toJson()).toList(),
     'position': position.toJson(),
     if (lastOpenedAt != null) 'lastOpenedAt': lastOpenedAt!.toIso8601String(),

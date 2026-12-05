@@ -104,7 +104,7 @@ ThemeData appTheme([Brightness brightness = Brightness.light]) {
   return ThemeData(
     brightness: brightness,
     useMaterial3: true,
-    fontFamily: 'NotoSansSC',
+    // 界面用系统中文字体。打包的 NotoSansSC 约 17MB，放进主题会拖住书架首帧。
     colorScheme:
         ColorScheme.fromSeed(
           brightness: brightness,
@@ -153,7 +153,6 @@ ThemeData appTheme([Brightness brightness = Brightness.light]) {
       centerTitle: true,
       foregroundColor: palette.ink,
       titleTextStyle: TextStyle(
-        fontFamily: 'NotoSansSC',
         fontSize: 16,
         fontWeight: FontWeight.w600,
         color: palette.ink,
@@ -184,11 +183,7 @@ ThemeData appTheme([Brightness brightness = Brightness.light]) {
         foregroundColor: palette.onPrimary,
         minimumSize: const Size(44, 48),
         padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
-        textStyle: const TextStyle(
-          fontFamily: 'NotoSansSC',
-          fontSize: 15,
-          fontWeight: FontWeight.w600,
-        ),
+        textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadii.button),
         ),
@@ -209,11 +204,7 @@ ThemeData appTheme([Brightness brightness = Brightness.light]) {
         foregroundColor: palette.blue,
         minimumSize: const Size(0, 36),
         padding: const EdgeInsets.symmetric(horizontal: 8),
-        textStyle: const TextStyle(
-          fontFamily: 'NotoSansSC',
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
-        ),
+        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
       ),
     ),
     snackBarTheme: SnackBarThemeData(

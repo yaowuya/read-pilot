@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -45,37 +46,41 @@ class SourceImportService {
   final Duration timeout;
   final int maxResponseBytes;
 
-  String get _maxResponseBytesLabel =>
-      maxResponseBytes == SourceImporter.maxBytes
-      ? SourceImporter.maxBytesLabel
-      : '$maxResponseBytes 字节';
-
   Future<SourceImportPreview> prepare(
     SourceImportInput input, {
     Future<void>? abortTrigger,
-  }) async => switch (input) {
-    SourceTextImportInput() => _fromText(
-      input.text,
-      SourceImportProvenance(
-        kind: SourceImportKind.text,
-        label: input.label,
-        responseBytes: utf8.encode(input.text).length,
-      ),
-    ),
-    SourceFileImportInput() => _fromText(
-      input.text,
-      SourceImportProvenance(
-        kind: SourceImportKind.file,
-        label: input.label,
-        responseBytes: utf8.encode(input.text).length,
-      ),
-    ),
-    SourceUrlImportInput() => _fromUrl(input.uri, abortTrigger),
-  };
+  }) async {
+    switch (input) {
+      case SourceTextImportInput():
+        return previewBookSources(
+          input.text,
+          SourceImportProvenance(
+            kind: SourceImportKind.text,
+            label: input.label,
+            responseBytes: utf8.encode(input.text).length,
+          ),
+        );
+      case SourceFileImportInput():
+        return previewBookSources(
+          input.text,
+          SourceImportProvenance(
+            kind: SourceImportKind.file,
+            label: input.label,
+            responseBytes: utf8.encode(input.text).length,
+          ),
+        );
+      case SourceUrlImportInput():
+        final document = await downloadJson(
+          input.uri,
+          abortTrigger: abortTrigger,
+        );
+        return previewBookSources(document.text, document.provenance);
+    }
+  }
 
   void close() => _client.close();
 
-  SourceImportPreview _fromText(
+  SourceImportPreview previewBookSources(
     String text,
     SourceImportProvenance provenance,
   ) {
@@ -96,34 +101,38 @@ class SourceImportService {
     }
   }
 
-  Future<SourceImportPreview> _fromUrl(
-    Uri requestedUri,
-    Future<void>? externalAbort,
-  ) async {
+  /// Downloads a UTF-8 import document under the normal URL import policy.
+  Future<({String text, SourceImportProvenance provenance})> downloadJson(
+    Uri requestedUri, {
+    Future<void>? abortTrigger,
+    int? maxBytes,
+  }) async {
     if (!_isAllowedUri(requestedUri)) {
       throw const SourceImportException(
         SourceImportErrorKind.invalidUrl,
-        '网络书源地址必须是无账号密码的公开 HTTP(S) URL。',
+        '导入地址必须是无账号密码的公开 HTTP(S) URL。',
       );
     }
 
+    final limit = min(maxResponseBytes, maxBytes ?? maxResponseBytes);
     final abort = Completer<void>();
     var cancelled = false;
     var timedOut = false;
-    externalAbort?.then(
-      (_) {
-        cancelled = true;
-        if (!abort.isCompleted) abort.complete();
-      },
-      onError: (_) {
-        cancelled = true;
-        if (!abort.isCompleted) abort.complete();
-      },
-    );
+    void cancel() {
+      if (abort.isCompleted) return;
+      cancelled = true;
+      abort.complete();
+    }
+
+    abortTrigger?.then((_) => cancel(), onError: (_) => cancel());
     final timer = Timer(timeout, () {
+      if (abort.isCompleted) return;
       timedOut = true;
-      if (!abort.isCompleted) abort.complete();
+      abort.complete();
     });
+    final interrupted = abort.future.then<Never>(
+      (_) => throw http.RequestAbortedException(requestedUri),
+    );
 
     try {
       var uri = requestedUri;
@@ -131,95 +140,68 @@ class SourceImportService {
         if (!_isAllowedUri(uri)) {
           throw const SourceImportException(
             SourceImportErrorKind.redirect,
-            '网络书源重定向到了不允许的地址。',
+            '导入请求重定向到了不允许的地址。',
           );
         }
         final response = await Future.any<http.StreamedResponse>([
           _sendWithTransportRetry(uri, abort),
-          abort.future.then<http.StreamedResponse>((_) {
-            if (timedOut) {
-              throw const SourceImportException(
-                SourceImportErrorKind.timeout,
-                '获取网络书源超时。',
-              );
-            }
-            if (cancelled) {
-              throw const SourceImportException(
-                SourceImportErrorKind.cancelled,
-                '已取消获取网络书源。',
-              );
-            }
-            throw const SourceImportException(
-              SourceImportErrorKind.network,
-              '网络书源请求已中止。',
-            );
-          }),
+          interrupted,
         ]);
         if ([301, 302, 303, 307, 308].contains(response.statusCode)) {
-          await response.stream.listen((_) {}).cancel();
+          _discardBody(response);
           final location = response.headers['location'];
           if (location == null || redirects == _maxRedirects) {
             throw const SourceImportException(
               SourceImportErrorKind.redirect,
-              '网络书源重定向无效或次数过多。',
+              '导入请求的重定向地址无效或次数过多。',
             );
           }
           final next = uri.resolve(location);
           if (uri.scheme == 'https' && next.scheme != 'https') {
             throw const SourceImportException(
               SourceImportErrorKind.redirect,
-              '网络书源不能从 HTTPS 降级到 HTTP。',
+              '导入请求不能从 HTTPS 降级到 HTTP。',
             );
           }
           uri = next;
           continue;
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
-          await response.stream.listen((_) {}).cancel();
+          _discardBody(response);
           throw SourceImportException(
             SourceImportErrorKind.httpStatus,
-            '网络书源返回 HTTP ${response.statusCode}。',
+            '导入地址返回 HTTP ${response.statusCode}。',
             statusCode: response.statusCode,
           );
         }
 
-        final bytes = BytesBuilder(copy: false);
-        await for (final chunk in response.stream) {
-          if (bytes.length + chunk.length > maxResponseBytes) {
-            throw SourceImportException(
-              SourceImportErrorKind.tooLarge,
-              '网络书源不能超过 $_maxResponseBytesLabel。',
-            );
-          }
-          bytes.add(chunk);
-        }
-        final data = bytes.takeBytes();
         final contentType = response.headers['content-type'];
         final mediaType = contentType?.split(';').first.trim().toLowerCase();
         if (mediaType != null &&
             mediaType.isNotEmpty &&
             !_acceptedContentTypes.contains(mediaType) &&
             !mediaType.endsWith('+json')) {
+          _discardBody(response);
           throw SourceImportException(
             SourceImportErrorKind.contentType,
-            '网络地址返回的不是 JSON（$mediaType）。',
+            '导入地址返回的不是 JSON（$mediaType）。',
           );
         }
-        final text = utf8.decode(data);
-        return _fromText(
-          text,
-          SourceImportProvenance(
+        final bytes = await _readBody(response.stream, limit, interrupted);
+        return (
+          text: utf8.decode(bytes),
+          provenance: SourceImportProvenance(
             kind: SourceImportKind.url,
             requestedUri: requestedUri,
             finalUri: uri,
-            responseBytes: data.length,
+            responseBytes: bytes.length,
             contentType: contentType,
           ),
         );
       }
       throw const SourceImportException(
         SourceImportErrorKind.redirect,
-        '网络书源重定向次数过多。',
+        '导入请求的重定向次数过多。',
       );
     } on SourceImportException {
       rethrow;
@@ -227,23 +209,23 @@ class SourceImportService {
       if (timedOut) {
         throw const SourceImportException(
           SourceImportErrorKind.timeout,
-          '获取网络书源超时。',
+          '获取导入内容超时。',
         );
       }
       if (cancelled) {
         throw const SourceImportException(
           SourceImportErrorKind.cancelled,
-          '已取消获取网络书源。',
+          '已取消获取导入内容。',
         );
       }
       throw const SourceImportException(
         SourceImportErrorKind.network,
-        '网络书源请求已中止。',
+        '获取导入内容的请求已中止。',
       );
     } on TimeoutException {
       throw const SourceImportException(
         SourceImportErrorKind.timeout,
-        '获取网络书源超时。',
+        '获取导入内容超时。',
       );
     } on UnsafeNetworkAddressException catch (error) {
       throw SourceImportException(
@@ -258,11 +240,45 @@ class SourceImportService {
     } catch (_) {
       throw const SourceImportException(
         SourceImportErrorKind.network,
-        '无法连接网络书源地址。',
+        '无法连接导入地址。',
       );
     } finally {
       timer.cancel();
       if (!abort.isCompleted) abort.complete();
+    }
+  }
+
+  static void _discardBody(http.StreamedResponse response) =>
+      response.stream.listen((_) {}).cancel().ignore();
+
+  static Future<Uint8List> _readBody(
+    Stream<List<int>> stream,
+    int limit,
+    Future<Never> interrupted,
+  ) async {
+    final body = StreamIterator(stream);
+    Future<Uint8List> collect() async {
+      final bytes = BytesBuilder(copy: false);
+      while (await body.moveNext()) {
+        final chunk = body.current;
+        if (bytes.length + chunk.length > limit) {
+          final label = limit == SourceImporter.maxBytes
+              ? SourceImporter.maxBytesLabel
+              : '$limit 字节';
+          throw SourceImportException(
+            SourceImportErrorKind.tooLarge,
+            '导入内容不能超过 $label。',
+          );
+        }
+        bytes.add(chunk);
+      }
+      return bytes.takeBytes();
+    }
+
+    try {
+      return await Future.any<Uint8List>([collect(), interrupted]);
+    } finally {
+      body.cancel().ignore();
     }
   }
 
@@ -280,19 +296,11 @@ class SourceImportService {
     Object? lastError;
     StackTrace? lastStack;
     for (var attempt = 0; attempt < _maxTransportAttempts; attempt++) {
-      if (abort.isCompleted) {
-        throw const SourceImportException(
-          SourceImportErrorKind.network,
-          '网络书源请求已中止。',
-        );
-      }
+      if (abort.isCompleted) throw http.RequestAbortedException(uri);
       if (attempt > 0) {
         final delay = _transportRetryDelay * attempt;
         if (await _delayOrAbort(delay, abort.future)) {
-          throw const SourceImportException(
-            SourceImportErrorKind.network,
-            '网络书源请求已中止。',
-          );
+          throw http.RequestAbortedException(uri);
         }
       }
       // A request is single-use; every attempt needs its own instance.
@@ -302,7 +310,12 @@ class SourceImportService {
         abortTrigger: abort.future,
       )..followRedirects = false;
       try {
-        return await _client.send(request);
+        final response = await _client.send(request);
+        if (abort.isCompleted) {
+          _discardBody(response);
+          throw http.RequestAbortedException(uri);
+        }
+        return response;
       } on http.RequestAbortedException {
         rethrow;
       } on UnsafeNetworkAddressException {
@@ -315,7 +328,7 @@ class SourceImportService {
     if (lastError != null) Error.throwWithStackTrace(lastError, lastStack!);
     throw const SourceImportException(
       SourceImportErrorKind.network,
-      '无法连接网络书源地址。',
+      '无法连接导入地址。',
     );
   }
 

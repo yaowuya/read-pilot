@@ -181,8 +181,8 @@ class _ReaderCacheSheetState extends State<ReaderCacheSheet> {
                 ),
                 if (_count > 0)
                   Text(
-                    '${widget.book.chapters[_startIndex].title} — '
-                    '${widget.book.chapters[_startIndex + _count - 1].title}',
+                    '${widget.book.chapters[_startIndex].catalogLabel} — '
+                    '${widget.book.chapters[_startIndex + _count - 1].catalogLabel}',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

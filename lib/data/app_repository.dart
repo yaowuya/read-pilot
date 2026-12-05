@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:sembast/utils/database_utils.dart';
@@ -11,21 +12,29 @@ import '../domain/local_backup_options.dart';
 import '../domain/reader_style_preset.dart';
 import '../domain/reader_mark.dart';
 import '../domain/reading_activity.dart';
+import '../domain/rss_source_definition.dart';
 import '../domain/shelf_group.dart';
 import '../domain/source_check_settings.dart';
+import '../domain/source_list_sort.dart';
 import '../domain/source_health.dart';
+import '../domain/source_health_history.dart';
 import '../domain/source_import.dart';
+import '../domain/source_subscription.dart';
 import '../domain/source_switch_candidate.dart';
 import '../services/book_text_rules.dart';
 import '../services/encrypted_local_backup.dart';
 import '../services/local_backup.dart';
+import '../services/rss_source_importer.dart';
 import '../services/source_runtime/content_normalizer.dart';
+import '../services/source_runtime/network_address_policy.dart';
+import '../services/source_subscription_importer.dart';
 import 'sample_catalog.dart';
 
 class AppRepository {
   AppRepository(this.database);
 
-  final Database database;
+  /// 冷启动先挂内存库展示书架摘要，书库打开后再换成这个字段指向的本地库。
+  Database database;
   final _books = stringMapStoreFactory.store('books');
   final _notes = stringMapStoreFactory.store('bookmarks');
   final _readerMarks = stringMapStoreFactory.store('reader_marks');
@@ -36,7 +45,11 @@ class AppRepository {
     'reader_style_presets',
   );
   final _sources = stringMapStoreFactory.store('sources');
+  final _rssSources = stringMapStoreFactory.store('rss_sources');
   final _sourceStates = stringMapStoreFactory.store('source_state');
+  final _sourceHealthHistory = intMapStoreFactory.store(
+    'source_health_history',
+  );
   final _sourceExploreInfo = stringMapStoreFactory.store('source_explore_info');
   final _sourceSwitchCandidateCaches = stringMapStoreFactory.store(
     'source_switch_candidate_cache',
@@ -173,27 +186,33 @@ class AppRepository {
   Future<SourceCandidateCache?> sourceCandidateCache(
     String bookId, {
     DateTime? now,
-  }) async {
+  }) => database.transaction((transaction) async {
     final record = _sourceSwitchCandidateCaches.record(
       SourceCandidateCache.recordKey(bookId),
     );
-    final stored = await record.get(database);
+    final stored = await record.get(transaction);
+    final cache = _freshCandidateCache(stored, bookId, now ?? DateTime.now());
+    // Cleanup shares the read transaction so it cannot delete a newer switch.
+    if (cache == null && stored != null) await record.delete(transaction);
+    return cache;
+  });
+
+  SourceCandidateCache? _freshCandidateCache(
+    Map<String, Object?>? stored,
+    String bookId,
+    DateTime now,
+  ) {
     if (stored == null) return null;
-    SourceCandidateCache cache;
     try {
-      cache = SourceCandidateCache.fromJson(Map<String, dynamic>.from(stored));
+      final cache = SourceCandidateCache.fromJson(
+        Map<String, dynamic>.from(stored),
+      );
+      return cache.bookId == bookId && cache.isFreshAt(now) ? cache : null;
     } on FormatException {
-      await record.delete(database);
       return null;
     } on TypeError {
-      await record.delete(database);
       return null;
     }
-    if (cache.bookId != bookId || !cache.isFreshAt(now ?? DateTime.now())) {
-      await record.delete(database);
-      return null;
-    }
-    return cache;
   }
 
   /// Saves the source-switch snapshot for its book.
@@ -207,28 +226,28 @@ class AppRepository {
   /// dead sources would never cache anything and would rescan on every open.
   /// When [requireInstalledCandidateSources] is true, the transaction also
   /// rejects a refresh whose candidates were all deleted or disabled mid-load.
+  /// [requireOriginBinding] prevents a late search for the old source from
+  /// overwriting the candidate list saved by a successful switch.
   Future<bool> saveSourceCandidateCache(
     SourceCandidateCache cache, {
     bool replaceFreshExisting = true,
     bool requireInstalledCandidateSources = false,
+    bool requireOriginBinding = false,
     DateTime? now,
   }) async {
     final checkedAt = now ?? DateTime.now();
     return database.transaction((transaction) async {
-      if (await _books.record(cache.bookId).get(transaction) == null) {
+      final book = await _books.record(cache.bookId).get(transaction);
+      if (book == null ||
+          (requireOriginBinding && book['sourceId'] != cache.originSourceId)) {
         return false;
       }
       var snapshot = cache;
       if (requireInstalledCandidateSources && cache.entries.isNotEmpty) {
-        final installed = <SourceCandidateCacheEntry>[];
-        for (final entry in cache.entries) {
-          final sourceId = entry.candidate.sourceId;
-          if (sourceId == null) continue;
-          final storedSource = await _sources.record(sourceId).get(transaction);
-          if (storedSource != null && storedSource['enabled'] != false) {
-            installed.add(entry);
-          }
-        }
+        final installed = await _enabledCandidateEntries(
+          transaction,
+          cache.entries,
+        );
         // If an in-flight refresh now contains only sources that were deleted
         // or disabled, do not resurrect a fresh authoritative empty snapshot.
         // A delete that follows this transaction will prune it atomically too.
@@ -238,33 +257,38 @@ class AppRepository {
         }
       }
       final key = SourceCandidateCache.recordKey(snapshot.bookId);
-      final stored = await _sourceSwitchCandidateCaches
-          .record(key)
-          .get(transaction);
-      if (stored != null) {
-        try {
-          final existing = SourceCandidateCache.fromJson(
-            Map<String, dynamic>.from(stored),
-          );
-          if (existing.isFreshAt(checkedAt)) {
-            if (!replaceFreshExisting) return false;
-            if (!existing.loadedAt.toUtc().isBefore(
-              snapshot.loadedAt.toUtc(),
-            )) {
-              return false;
-            }
-          }
-        } on FormatException {
-          // An unreadable leftover is replaced by the snapshot below.
-        } on TypeError {
-          // An unreadable leftover is replaced by the snapshot below.
-        }
+      final record = _sourceSwitchCandidateCaches.record(key);
+      final existing = _freshCandidateCache(
+        await record.get(transaction),
+        snapshot.bookId,
+        checkedAt,
+      );
+      if (existing != null &&
+          (!replaceFreshExisting ||
+              !existing.loadedAt.isBefore(snapshot.loadedAt))) {
+        return false;
       }
-      await _sourceSwitchCandidateCaches
-          .record(key)
-          .put(transaction, snapshot.toJson());
+      await record.put(transaction, snapshot.toJson());
       return true;
     });
+  }
+
+  Future<List<SourceCandidateCacheEntry>> _enabledCandidateEntries(
+    DatabaseClient client,
+    Iterable<SourceCandidateCacheEntry> entries,
+  ) async {
+    final enabled = <String, bool>{};
+    final available = <SourceCandidateCacheEntry>[];
+    for (final entry in entries) {
+      final sourceId = entry.candidate.sourceId;
+      if (sourceId == null) continue;
+      if (!enabled.containsKey(sourceId)) {
+        final source = await _sources.record(sourceId).get(client);
+        enabled[sourceId] = source != null && source['enabled'] != false;
+      }
+      if (enabled[sourceId]!) available.add(entry);
+    }
+    return available;
   }
 
   Future<List<ShelfGroup>> shelfGroups() => _orderedShelfGroups(database);
@@ -459,6 +483,44 @@ class AppRepository {
             _decodeTextRules(record.value),
           ),
       });
+
+  static List<GlobalTextRule> _decodeGlobalTextRules(
+    Map<String, dynamic>? stored,
+  ) {
+    final values = (stored?['rules'] as List?) ?? const [];
+    if (values.length > BookTextRules.maxGlobalRules) {
+      throw StateError('全局正文替换规则超出上限。');
+    }
+    return [
+      for (final value in values)
+        GlobalTextRule.fromJson(Map<String, dynamic>.from(value as Map)),
+    ];
+  }
+
+  Future<List<GlobalTextRule>> globalTextRules() async => List.unmodifiable(
+    _decodeGlobalTextRules(
+      await _meta.record('global_text_rules').get(database),
+    ),
+  );
+
+  Future<List<GlobalTextRule>> changeGlobalTextRules(
+    void Function(List<GlobalTextRule>) change,
+  ) => database.transaction((transaction) async {
+    final record = _meta.record('global_text_rules');
+    final rules = _decodeGlobalTextRules(await record.get(transaction));
+    change(rules);
+    if (rules.length > BookTextRules.maxGlobalRules) {
+      throw StateError('最多保存 ${BookTextRules.maxGlobalRules} 条全局正文替换规则。');
+    }
+    if (rules.isEmpty) {
+      await record.delete(transaction);
+    } else {
+      await record.put(transaction, {
+        'rules': [for (final rule in rules) rule.toJson()],
+      });
+    }
+    return List.unmodifiable(rules);
+  });
 
   Future<T> _changeTextRules<T>(
     String bookId,
@@ -660,16 +722,18 @@ class AppRepository {
     return updated;
   });
 
-  /// Replaces one existing source binding and its note positions atomically.
-  /// Optional current/target-source and position expectations reject stale
-  /// plans before writing.
-  /// Any failure rolls back both; note text edits and deletions are preserved.
+  /// Replaces the source binding and moves note positions atomically. If a
+  /// candidate snapshot is supplied, it also remembers the source being left
+  /// and candidates discovered before the switch, in the same transaction.
+  /// Optional source/position expectations reject stale plans before writing;
+  /// note text edits and deletions are preserved.
   Future<void> replaceBookSource(
     Book book,
     Iterable<Bookmark> bookmarks, {
     String? expectedSourceId,
     String? expectedTargetSourceId,
     ReadingPosition? expectedPosition,
+    SourceCandidateCache? candidatesSeen,
   }) async {
     await database.transaction((transaction) async {
       final existing = await _books.record(book.id).get(transaction);
@@ -696,10 +760,9 @@ class AppRepository {
         throw StateError('阅读位置已变化，请重试换源。');
       }
       await _books.record(book.id).put(transaction, book.toJson());
-      // The candidate snapshot belongs to the book, not to the source that
-      // produced it: reopening 换源 after a successful switch must still show
-      // the list the user already loaded instead of scanning every source
-      // again. Only an explicit manual refresh replaces it.
+      if (candidatesSeen != null) {
+        await _rememberSwitchCandidates(transaction, current, candidatesSeen);
+      }
       for (final bookmark in bookmarks) {
         if (bookmark.bookId != book.id) {
           throw ArgumentError.value(
@@ -715,6 +778,61 @@ class AppRepository {
         });
       }
     });
+  }
+
+  Future<void> _rememberSwitchCandidates(
+    DatabaseClient client,
+    Book previous,
+    SourceCandidateCache discovered,
+  ) async {
+    if (discovered.bookId != previous.id ||
+        discovered.originSourceId != previous.sourceId) {
+      return;
+    }
+    final record = _sourceSwitchCandidateCaches.record(previous.id);
+    final existing = _freshCandidateCache(
+      await record.get(client),
+      previous.id,
+      DateTime.now(),
+    );
+    final rollback = _previousSourceCandidate(previous);
+    final entries = <(String?, String?), SourceCandidateCacheEntry>{};
+    // Keep metadata from the first usable entry for each source/book URL. The
+    // old shelf record keeps its ID across rebindings, so it isn't a cache key.
+    for (final entry in [
+      ...?existing?.entries,
+      ...discovered.entries,
+      ?rollback,
+    ]) {
+      final key = (entry.candidate.sourceId, entry.candidate.url);
+      if (entries[key]?.info == null) entries[key] = entry;
+    }
+    final available = await _enabledCandidateEntries(client, entries.values);
+    final snapshot = (existing ?? discovered).copyWith(entries: available);
+    await record.put(client, snapshot.toJson());
+  }
+
+  SourceCandidateCacheEntry? _previousSourceCandidate(Book book) {
+    final sourceId = book.sourceId;
+    final url = book.url;
+    if (sourceId == null || url == null || url.isEmpty) return null;
+    // Just the address and display fields: switching validates a fresh
+    // directory and chapter instead of treating old text as a rollback backup.
+    return SourceCandidateCacheEntry(
+      candidate: Book(
+        id: '$sourceId::$url',
+        title: book.title,
+        author: book.author,
+        description: book.description,
+        category: book.category,
+        coverStyle: book.coverStyle,
+        sourceLabel: book.sourceLabel,
+        sourceId: sourceId,
+        url: url,
+        coverUrl: book.coverUrl,
+        addedAt: book.addedAt,
+      ),
+    );
   }
 
   /// Caches a chapter only while its original source and TOC slot still match.
@@ -871,10 +989,113 @@ class AppRepository {
         ),
       );
 
-  Future<void> saveSourceCheckSettings(SourceCheckSettings settings) async {
+  Future<SourceListSort> sourceListSort() async {
+    final stored = await _meta.record('source_list_sort').get(database);
+    final name = stored?['sort'];
+    for (final sort in SourceListSort.values) {
+      if (sort.name == name) return sort;
+    }
+    return SourceListSort.manual;
+  }
+
+  Future<void> saveSourceListSort(SourceListSort sort) async {
+    await _meta.record('source_list_sort').put(database, {
+      'sort': sort.name,
+    }, merge: true);
+  }
+
+  Future<bool> sourceListGroupByDomain() async {
+    final stored = await _meta.record('source_list_sort').get(database);
+    return stored?['groupByDomain'] == true;
+  }
+
+  Future<void> saveSourceListGroupByDomain(bool value) async {
+    await _meta.record('source_list_sort').put(database, {
+      'groupByDomain': value,
+    }, merge: true);
+  }
+
+  Future<void> saveSourceCheckSettings(
+    SourceCheckSettings settings, {
+    SourceCheckSchedule? schedule,
+  }) => database.transaction((transaction) async {
     await _meta
         .record('source_check_settings')
-        .put(database, settings.toJson());
+        .put(transaction, settings.toJson());
+    if (schedule != null) {
+      await _writeSourceCheckSchedule(transaction, schedule);
+    }
+  });
+
+  Stream<SourceCheckInterval> watchSourceCheckInterval() => _meta
+      .record('source_check_settings')
+      .onSnapshot(database)
+      .map(
+        (snapshot) =>
+            SourceCheckSettings.fromJson(snapshot?.value ?? {}).monitorInterval,
+      )
+      .distinct();
+
+  Future<SourceCheckSchedule?> sourceCheckSchedule() =>
+      _readSourceCheckSchedule(database);
+
+  Future<SourceCheckSchedule?> _readSourceCheckSchedule(
+    DatabaseClient client,
+  ) async {
+    final saved = await _meta.record('source_check_schedule').get(client);
+    final startedAt = saved?['startedAt'];
+    final date = startedAt is String ? DateTime.tryParse(startedAt) : null;
+    if (date == null) return null;
+    final cursor = saved?['cursor'];
+    return (startedAt: date.toUtc(), cursor: cursor is String ? cursor : null);
+  }
+
+  Future<void> _writeSourceCheckSchedule(
+    DatabaseClient client,
+    SourceCheckSchedule schedule,
+  ) async {
+    await _meta.record('source_check_schedule').put(client, {
+      'startedAt': schedule.startedAt.toUtc().toIso8601String(),
+      if (schedule.cursor != null) 'cursor': schedule.cursor,
+    });
+  }
+
+  /// Advances only the schedule the caller read before queuing its work.
+  Future<bool> claimSourceCheckSchedule({
+    required SourceCheckInterval interval,
+    required SourceCheckSchedule? previous,
+    required SourceCheckSchedule next,
+  }) => database.transaction((transaction) async {
+    final saved = await _meta.record('source_check_settings').get(transaction);
+    if (saved?['monitorInterval'] != interval.name ||
+        await _readSourceCheckSchedule(transaction) != previous) {
+      return false;
+    }
+    await _writeSourceCheckSchedule(transaction, next);
+    return true;
+  });
+
+  Future<List<SourceHealthHistoryEntry>> sourceHealthHistory() async {
+    final records = await _sourceHealthHistory.find(
+      database,
+      finder: Finder(
+        sortOrders: [SortOrder(Field.key, false)],
+        limit: SourceHealthHistoryEntry.maxEntries,
+      ),
+    );
+    final history = <SourceHealthHistoryEntry>[];
+    for (final entry in records) {
+      try {
+        history.add(SourceHealthHistoryEntry.fromJson(entry.value));
+      } on FormatException {
+        continue;
+      } on ArgumentError {
+        continue;
+      } on TypeError {
+        continue;
+      }
+    }
+    return List.unmodifiable(history);
   }
 
   /// Writes one health-check verdict back onto the source record.
@@ -884,19 +1105,40 @@ class AppRepository {
   /// `bookSourceGroup` and prepends a `// Error:` block to `bookSourceComment`.
   /// Doing the same keeps the source row honest across restarts instead of
   /// throwing the diagnosis away when the sheet closes.
-  Future<BookSource> recordSourceHealth({
+  Future<BookSource?> recordSourceHealth({
     required BookSource source,
     required SourceHealthReport report,
-  }) async {
-    var updated = source.removeInvalidGroups().removeErrorComment();
-    updated = updated.withRespondTime(report.respondTimeMillis);
+    required SourceHealthHistoryEntry history,
+    required bool Function() isActive,
+  }) => database.transaction((transaction) async {
+    final record = _sources.record(source.id);
+    final stored = await record.get(transaction);
+    if (!isActive() || stored == null) return null;
+    final current = BookSource(Map<String, dynamic>.from(stored));
+    if (jsonEncode(current.toJson()) != jsonEncode(source.toJson())) {
+      return null;
+    }
+
+    var updated = current;
     final tags = report.tags;
-    if (tags.isNotEmpty) updated = updated.addGroups(tags);
-    final failure = report.failureSummary;
-    if (failure != null) updated = updated.addErrorComment(failure);
-    await replaceSource(updated);
+    if (history.status != SourceHealthStatus.skipped || tags.isNotEmpty) {
+      updated = current.removeInvalidGroups().removeErrorComment();
+      updated = updated.withRespondTime(report.respondTimeMillis);
+      if (tags.isNotEmpty) updated = updated.addGroups(tags);
+      final failure = report.failureSummary;
+      if (failure != null) updated = updated.addErrorComment(failure);
+      await record.put(transaction, updated.toJson());
+    }
+    await _sourceHealthHistory.add(transaction, history.toJson());
+    await _sourceHealthHistory.delete(
+      transaction,
+      finder: Finder(
+        sortOrders: [SortOrder(Field.key, false)],
+        offset: SourceHealthHistoryEntry.maxEntries,
+      ),
+    );
     return updated;
-  }
+  });
 
   static String _stylePresetName(String value) {
     final name = value.trim().replaceAll(RegExp(r'\s+'), ' ');
@@ -1432,8 +1674,10 @@ class AppRepository {
   /// 于是「置顶」写进去的负数反而排到最后。这里统一按 legado 的语义——缺字段就是
   /// 0——并在值相同时保留 `sources` 的原始顺序（Dart 的 [List.sort] 不稳定，
   /// 所以显式带上索引）。
-  Future<List<BookSource>> sources() async {
-    final records = await _sources.find(database);
+  Future<List<BookSource>> sources() => _orderedSources(database);
+
+  Future<List<BookSource>> _orderedSources(DatabaseClient client) async {
+    final records = await _sources.find(client);
     final order = <String, int>{
       for (final record in records)
         record.key: _customOrder(record.value['customOrder']),
@@ -1460,6 +1704,207 @@ class AppRepository {
     });
   }
 
+  Future<List<RssSourceDefinition>> rssSources() async {
+    final records = await _rssSources.find(
+      database,
+      finder: Finder(
+        sortOrders: [SortOrder('customOrder'), SortOrder(Field.key)],
+        limit: RssSourceImporter.maxDefinitions,
+      ),
+    );
+    return List.unmodifiable(
+      records.map((record) => RssSourceDefinition.fromJson(record.value)),
+    );
+  }
+
+  /// Upserts the chosen local entries by feed URL; no subscriptions are fetched.
+  Future<int> saveRssSources(List<RssSourceDefinition> sources) async {
+    RssSourceImporter.validateCount(sources.length);
+    if (sources.isEmpty) return 0;
+    final incoming = {for (final source in sources) source.sourceUrl: source};
+    return database.transaction((transaction) async {
+      final keys = await _rssSources.findKeys(transaction);
+      RssSourceImporter.validateCount({...keys, ...incoming.keys}.length);
+      for (final entry in incoming.entries) {
+        await _rssSources
+            .record(entry.key)
+            .put(transaction, entry.value.toJson());
+      }
+      return incoming.length;
+    });
+  }
+
+  static const _sourceSubscriptionsKey = 'source_subscriptions';
+
+  Future<List<SourceSubscription>> sourceSubscriptions() =>
+      _readSourceSubscriptions(database);
+
+  Future<List<SourceSubscription>> _readSourceSubscriptions(
+    DatabaseClient client,
+  ) async {
+    final stored = await _meta.record(_sourceSubscriptionsKey).get(client);
+    return stored == null
+        ? const []
+        : SourceSubscriptionImporter.decodeList(stored['definitions']);
+  }
+
+  /// Restores definitions by their original ID and orders them by customOrder.
+  Future<List<SourceSubscription>> importSourceSubscriptions(
+    List<SourceSubscription> definitions,
+  ) {
+    SourceSubscriptionImporter.validateCount(definitions.length);
+    final incoming = List<SourceSubscription>.of(definitions, growable: false);
+    return database.transaction((transaction) async {
+      final saved = await _readSourceSubscriptions(transaction);
+      if (incoming.isEmpty) return saved;
+      final byId = {
+        for (final definition in saved) definition.id: definition,
+        for (final definition in incoming) definition.id: definition,
+      };
+      SourceSubscriptionImporter.validateCount(byId.length);
+      return _writeSourceSubscriptions(
+        transaction,
+        _orderedSourceSubscriptions(byId.values),
+      );
+    });
+  }
+
+  /// Appends an independently validated subscription definition locally.
+  /// Checking duplicates and allocating its identity happen in one transaction.
+  Future<List<SourceSubscription>> addSourceSubscription({
+    required String name,
+    required String url,
+    required int type,
+  }) => database.transaction((transaction) async {
+    final saved = await _readSourceSubscriptions(transaction);
+    SourceSubscriptionImporter.validateCount(saved.length + 1);
+
+    final occupiedIds = saved.map((definition) => definition.id).toSet();
+    var id = DateTime.now().microsecondsSinceEpoch;
+    while (occupiedIds.contains(id)) {
+      id++;
+    }
+    final lastOrder = saved.isEmpty ? 0 : saved.last.customOrder;
+    // A tie at the imported integer limit keeps the new entry last.
+    final order = lastOrder == SourceSubscription.maxCustomOrder
+        ? lastOrder
+        : lastOrder + 1;
+    final definition = SourceSubscription.local(
+      id: id,
+      name: name,
+      url: url,
+      type: type,
+      customOrder: order,
+    );
+    _requireAvailableSubscriptionUrl(saved, definition.url);
+    return _writeSourceSubscriptions(transaction, [...saved, definition]);
+  });
+
+  /// Updates the editor fields without changing identity, order or update
+  /// metadata. A definition removed since the editor opened is not recreated.
+  Future<List<SourceSubscription>> editSourceSubscription(
+    int id, {
+    required String name,
+    required String url,
+    required int type,
+  }) => database.transaction((transaction) async {
+    final saved = await _readSourceSubscriptions(transaction);
+    final index = saved.indexWhere((definition) => definition.id == id);
+    if (index < 0) throw StateError('这条订阅定义已不存在。');
+    final edited = saved[index].copyWith(name: name, url: url, type: type);
+    _requireAvailableSubscriptionUrl(saved, edited.url, exceptId: id);
+
+    final updated = saved.toList();
+    updated[index] = edited;
+    return _writeSourceSubscriptions(transaction, updated);
+  });
+
+  /// Removes only subscription definitions, leaving previously imported
+  /// sources and rules intact.
+  Future<List<SourceSubscription>> deleteSourceSubscriptions(
+    Iterable<int> ids,
+  ) {
+    final selected = ids.toSet();
+    return database.transaction((transaction) async {
+      final saved = await _readSourceSubscriptions(transaction);
+      final retained = saved
+          .where((definition) => !selected.contains(definition.id))
+          .toList();
+      if (retained.length == saved.length) return saved;
+      return _writeSourceSubscriptions(transaction, retained);
+    });
+  }
+
+  /// Renumbers definitions from one, preserving their current relative order.
+  Future<List<SourceSubscription>> resetSourceSubscriptionOrder() =>
+      database.transaction((transaction) async {
+        final saved = await _readSourceSubscriptions(transaction);
+        final ordered = _orderedSourceSubscriptions(saved);
+        return _writeSourceSubscriptions(transaction, [
+          for (final (index, definition) in ordered.indexed)
+            definition.copyWith(customOrder: index + 1),
+        ]);
+      });
+
+  Future<List<SourceSubscription>> _writeSourceSubscriptions(
+    DatabaseClient client,
+    Iterable<SourceSubscription> definitions,
+  ) async {
+    final saved = List<SourceSubscription>.unmodifiable(definitions);
+    await _meta.record(_sourceSubscriptionsKey).put(client, {
+      'definitions': [for (final definition in saved) definition.toJson()],
+    });
+    return saved;
+  }
+
+  static Iterable<SourceSubscription> _orderedSourceSubscriptions(
+    Iterable<SourceSubscription> definitions,
+  ) {
+    final ranked = definitions.indexed.toList()
+      ..sort((left, right) {
+        final order = left.$2.customOrder.compareTo(right.$2.customOrder);
+        return order == 0 ? left.$1.compareTo(right.$1) : order;
+      });
+    return ranked.map((entry) => entry.$2);
+  }
+
+  static void _requireAvailableSubscriptionUrl(
+    List<SourceSubscription> saved,
+    String url, {
+    int? exceptId,
+  }) {
+    final uri = _publicSourceSubscriptionUri(url);
+    if (uri == null || uri.userInfo.isNotEmpty) {
+      throw const FormatException('订阅地址必须是无账号密码的公开 HTTP(S) URL。');
+    }
+    final key = _sourceSubscriptionUrlKey(uri);
+    for (final definition in saved) {
+      if (definition.id == exceptId) continue;
+      final existing = _publicSourceSubscriptionUri(definition.url);
+      if (existing != null && _sourceSubscriptionUrlKey(existing) == key) {
+        throw const FormatException('此订阅地址已存在。');
+      }
+    }
+  }
+
+  static Uri? _publicSourceSubscriptionUri(String value) {
+    final uri = Uri.tryParse(value.trim());
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return null;
+    }
+    final host = uri.host.endsWith('.')
+        ? uri.host.substring(0, uri.host.length - 1)
+        : uri.host;
+    if (host.isEmpty || NetworkAddressPolicy.isForbiddenHost(host)) return null;
+    return uri;
+  }
+
+  static Uri _sourceSubscriptionUrlKey(Uri uri) => uri
+      .replace(userInfo: '', path: uri.path.isEmpty ? '/' : null)
+      .removeFragment();
+
   Future<SourceImportCommitResult> commitSourceImport(
     SourceImportPreview preview, {
     Set<String>? selectedSourceIds,
@@ -1468,6 +1913,7 @@ class AppRepository {
         selectedSourceIds ?? {for (final source in preview.sources) source.id};
     var added = 0;
     var updated = 0;
+    var unchanged = 0;
     final committed = <String>[];
     await database.transaction((transaction) async {
       for (final source in preview.sources) {
@@ -1477,10 +1923,24 @@ class AppRepository {
         final json = source.toJson();
         if (existing == null) {
           added++;
+        } else if (_storedSourceIsCurrent(existing, source.lastUpdateTime)) {
+          // A re-import of the same or an older file must not wipe local
+          // order, health tags, or edits. Missing timestamps still update.
+          unchanged++;
+          continue;
         } else {
           updated++;
           final localEnabled = existing['enabled'];
           if (localEnabled is bool) json['enabled'] = localEnabled;
+          final localExplore = existing['enabledExplore'];
+          if (localExplore is bool || localExplore == 0 || localExplore == 1) {
+            json['enabledExplore'] = localExplore;
+          }
+          // Manual order and the last measured response belong to this
+          // install, not to the file being imported.
+          for (final key in ['customOrder', 'respondTime']) {
+            if (existing.containsKey(key)) json[key] = existing[key];
+          }
         }
         await record.put(transaction, json);
         await _sourceStates
@@ -1503,8 +1963,24 @@ class AppRepository {
     return SourceImportCommitResult(
       added: added,
       updated: updated,
+      unchanged: unchanged,
       sourceIds: committed,
     );
+  }
+
+  /// True when both sides have a clock and the stored source is not older.
+  static bool _storedSourceIsCurrent(
+    Map<String, Object?> existing,
+    int incoming,
+  ) {
+    if (incoming <= 0) return false;
+    final stored = existing['lastUpdateTime'];
+    final storedTime = stored is num
+        ? stored.toInt()
+        : stored is String
+        ? int.tryParse(stored.trim()) ?? 0
+        : 0;
+    return storedTime > 0 && incoming <= storedTime;
   }
 
   Future<SourceImportState?> sourceState(String id) async {
@@ -1572,6 +2048,61 @@ class AppRepository {
     await saveSource(next);
     return next;
   }
+
+  /// Moves [id] one step in the manual order.
+  ///
+  /// [steps] is `-1` to move up or `1` to move down. Equal `customOrder` values
+  /// are rewritten to `0..n-1` first, so one step stays one step instead of
+  /// jumping over every tied source. Returns null when the id is missing or
+  /// already at that end.
+  Future<BookSource?> moveSource(String id, {required int steps}) async {
+    if (steps != -1 && steps != 1) {
+      throw ArgumentError.value(steps, 'steps', '只能是 -1 或 1。');
+    }
+    final ordered = await sources();
+    final index = ordered.indexWhere((source) => source.id == id);
+    if (index < 0) return null;
+    final target = index + steps;
+    if (target < 0 || target >= ordered.length) return null;
+    final next = [...ordered];
+    final moved = next.removeAt(index);
+    next.insert(target, moved);
+    final updated = <BookSource>[];
+    final changed = <BookSource>[];
+    for (var i = 0; i < next.length; i++) {
+      final source = next[i].customOrder == i
+          ? next[i]
+          : next[i].withCustomOrder(i);
+      updated.add(source);
+      if (!identical(source, next[i])) changed.add(source);
+    }
+    if (changed.isNotEmpty) await saveSources(changed);
+    return updated[target];
+  }
+
+  /// Moves a row relative to another installed source, changing only order.
+  /// The latest source definitions and order are read inside the transaction.
+  Future<bool> moveSourceRelative(
+    String id,
+    String anchorId, {
+    required bool after,
+  }) => database.transaction((transaction) async {
+    if (id == anchorId) return false;
+    final ordered = await _orderedSources(transaction);
+    final index = ordered.indexWhere((source) => source.id == id);
+    final anchor = ordered.indexWhere((source) => source.id == anchorId);
+    if (index < 0 || anchor < 0) throw StateError('书源列表已变化，请重新拖拽。');
+    final target = anchor - (index < anchor ? 1 : 0) + (after ? 1 : 0);
+    if (index == target) return false;
+    ordered.insert(target, ordered.removeAt(index));
+    for (final (order, source) in ordered.indexed) {
+      if (source.customOrder == order) continue;
+      await _sources.record(source.id).update(transaction, {
+        'customOrder': order,
+      });
+    }
+    return true;
+  });
 
   static int _customOrder(Object? value) {
     if (value is num) return value.toInt();

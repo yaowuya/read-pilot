@@ -1,10 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:charset/charset.dart';
-
 import '../../domain/book_source.dart';
 import 'request_plan.dart';
+import 'source_charset.dart';
 
 const _defaultUserAgent =
     'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 '
@@ -31,6 +30,7 @@ class RequestPlanner {
     BookSource source,
     String template, {
     Map<String, Object?> variables = const {},
+    Map<String, String>? headerOverride,
   }) {
     final (urlTemplate, rawOptions) = _splitOptions(template);
     final options = rawOptions == null
@@ -53,7 +53,16 @@ class RequestPlanner {
       );
     }
 
-    final headers = <String, String>{...source.headers};
+    final headers = <String, String>{
+      for (final entry in (headerOverride ?? source.headers).entries)
+        entry.key: _expand(
+          entry.value,
+          source,
+          variables,
+          encodeForUrl: false,
+          charset: charset,
+        ),
+    };
     headers.putIfAbsent('user-agent', () => _defaultUserAgent);
     final optionHeaders = _decodeHeaders(options['headers']);
     headers.addAll(optionHeaders);
@@ -172,28 +181,20 @@ class RequestPlanner {
   });
 
   static String _requestCharset(dynamic value) {
-    final normalized = value?.toString().trim().toLowerCase().replaceAll(
-      '_',
-      '-',
-    );
-    if (normalized == null ||
-        normalized.isEmpty ||
-        normalized == 'utf-8' ||
-        normalized == 'utf8') {
-      return 'utf-8';
+    final normalized = normalizeSourceCharset(value?.toString());
+    final encoding = encodingForSourceCharset(normalized);
+    if (encoding == null) {
+      throw SourceRuntimeException(
+        SourceRuntimeErrorKind.unsupportedCapability,
+        '暂不支持请求编码 $normalized。',
+      );
     }
-    if ({'gbk', 'gb2312', 'cp936', 'windows-936'}.contains(normalized)) {
-      return 'gbk';
-    }
-    throw SourceRuntimeException(
-      SourceRuntimeErrorKind.unsupportedCapability,
-      '暂不支持请求编码 $normalized。',
-    );
+    return encoding.name;
   }
 
   static List<int> _encodeText(String value, String charset) {
     try {
-      return charset == 'gbk' ? gbk.encode(value) : utf8.encode(value);
+      return (encodingForSourceCharset(charset) ?? utf8).encode(value);
     } catch (_) {
       throw SourceRuntimeException(
         SourceRuntimeErrorKind.invalidRequest,

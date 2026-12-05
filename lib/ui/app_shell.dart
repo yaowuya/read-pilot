@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
@@ -33,12 +35,55 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   int _selected = 0;
   final _visitedTabs = <int>{0};
   bool _importing = false;
   bool _opening = false;
   bool _nestedShelf = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // 首帧只画书架。书源等数据从这一帧之后再读。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_preloadLibraryRest());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.controller.resumeSourceChecks();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// 失败先留在书架上。下一次进入搜索、发现或阅读会重试并提示。
+  Future<void> _preloadLibraryRest() async {
+    try {
+      await widget.controller.ensureLibraryRest();
+    } catch (_) {
+      // 书架已经可见，这里不打断首屏。
+    }
+  }
+
+  Future<bool> _whenLibraryRestReady() async {
+    try {
+      await widget.controller.ensureLibraryRest();
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+      return false;
+    }
+    return mounted;
+  }
 
   // 设计稿固定底部三项；书源管理属于维护型功能，按稿收进「我的」。
   static const _labels = ['书架', '发现', '我的'];
@@ -48,10 +93,12 @@ class _AppShellState extends State<AppShell> {
     DesignIcons.tabProfile,
   ];
 
-  void _select(int index) => setState(() {
-    _visitedTabs.add(index);
-    _selected = index;
-  });
+  void _select(int index) {
+    setState(() {
+      _visitedTabs.add(index);
+      _selected = index;
+    });
+  }
 
   Future<void> _open(
     Book book, {
@@ -62,6 +109,8 @@ class _AppShellState extends State<AppShell> {
     final page = origin ?? context;
     _opening = true;
     try {
+      await widget.controller.ensureLibraryRest();
+      if (!mounted) return;
       final added = await widget.controller.addBook(book);
       if (!mounted) return;
       await Navigator.push(
@@ -86,15 +135,25 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  BookDetails _bookDetails(Book book) => BookDetails(
+  BookDetails _bookDetails(
+    Book book, {
+    List<Book> searchCandidates = const [],
+  }) => BookDetails(
     book: book,
     controller: widget.controller,
     onRead: _open,
     onReadAt: (book, anchor) => _open(book, position: anchor),
-    onOpenNotes: () => _notes(book.id),
+    onOpenNotes: (displayed) => _notes(displayed.id),
+    searchCandidates: searchCandidates,
   );
 
-  void _details(Book book) => _push(_bookDetails(book));
+  Future<void> _details(
+    Book book, {
+    List<Book> searchCandidates = const [],
+  }) async {
+    if (!await _whenLibraryRestReady()) return;
+    _push(_bookDetails(book, searchCandidates: searchCandidates));
+  }
 
   void _discoveryDetails(Book book) =>
       _push(DiscoveryEdgeBack(child: _bookDetails(book)));
@@ -147,7 +206,10 @@ class _AppShellState extends State<AppShell> {
   void _push(Widget screen) =>
       Navigator.push(context, MaterialPageRoute<void>(builder: (_) => screen));
 
-  void _sources() => _push(SourcesScreen(controller: widget.controller));
+  Future<void> _sources() async {
+    if (!await _whenLibraryRestReady()) return;
+    _push(SourcesScreen(controller: widget.controller));
+  }
 
   void _importScreen() => _push(
     ImportScreen(
@@ -158,69 +220,86 @@ class _AppShellState extends State<AppShell> {
     ),
   );
 
-  void _backup() => _push(BackupScreen(controller: widget.controller));
+  Future<void> _backup() async {
+    if (!await _whenLibraryRestReady()) return;
+    _push(BackupScreen(controller: widget.controller));
+  }
 
-  void _settings() => _push(
-    AppSettingsScreen(
-      controller: widget.controller,
-      onSources: _sources,
-      onBackup: _backup,
-    ),
-  );
-
-  void _search() => _push(
-    SearchScreen(
-      controller: widget.controller,
-      onDetails: _details,
-      onManageSources: _sources,
-    ),
-  );
-
-  void _notes([String? bookId]) => _push(
-    Builder(
-      builder: (page) => NotesScreen(
-        bookId: bookId,
+  Future<void> _settings() async {
+    if (!await _whenLibraryRestReady()) return;
+    _push(
+      AppSettingsScreen(
         controller: widget.controller,
-        onOpen: (note) {
-          final book = widget.controller.book(note.bookId);
-          if (book == null) return;
-          _open(
-            book,
-            origin: page,
-            position: ReadingPosition(
-              chapterIndex: note.chapterIndex,
-              paragraphIndex: note.paragraphIndex,
-            ),
-          );
-        },
+        onSources: _sources,
+        onBackup: _backup,
       ),
-    ),
-  );
+    );
+  }
 
-  void _history() => _push(
-    Builder(
-      builder: (page) => ReadingHistoryScreen(
+  Future<void> _search() async {
+    if (!await _whenLibraryRestReady()) return;
+    _push(
+      SearchScreen(
         controller: widget.controller,
-        onResume: (book) => _open(book, origin: page),
-        onOpen: (activity) {
-          final book = widget.controller.book(activity.bookId);
-          if (book == null ||
-              book.sourceId != activity.sourceId ||
-              activity.chapterIndex < 0 ||
-              activity.chapterIndex >= book.chapters.length ||
-              book.chapters[activity.chapterIndex].id != activity.chapterId) {
-            showOperationError(page, '书籍来源或章节已变化，无法打开这条阅读足迹。');
-            return;
-          }
-          _open(
-            book,
-            origin: page,
-            position: ReadingPosition(chapterIndex: activity.chapterIndex),
-          );
-        },
+        onDetails: _details,
+        onRemoteDetails: (book, candidates) =>
+            _details(book, searchCandidates: candidates),
+        onManageSources: _sources,
       ),
-    ),
-  );
+    );
+  }
+
+  Future<void> _notes([String? bookId]) async {
+    if (!await _whenLibraryRestReady()) return;
+    _push(
+      Builder(
+        builder: (page) => NotesScreen(
+          bookId: bookId,
+          controller: widget.controller,
+          onOpen: (note) {
+            final book = widget.controller.book(note.bookId);
+            if (book == null) return;
+            _open(
+              book,
+              origin: page,
+              position: ReadingPosition(
+                chapterIndex: note.chapterIndex,
+                paragraphIndex: note.paragraphIndex,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _history() async {
+    if (!await _whenLibraryRestReady()) return;
+    _push(
+      Builder(
+        builder: (page) => ReadingHistoryScreen(
+          controller: widget.controller,
+          onResume: (book) => _open(book, origin: page),
+          onOpen: (activity) {
+            final book = widget.controller.book(activity.bookId);
+            if (book == null ||
+                book.sourceId != activity.sourceId ||
+                activity.chapterIndex < 0 ||
+                activity.chapterIndex >= book.chapters.length ||
+                book.chapters[activity.chapterIndex].id != activity.chapterId) {
+              showOperationError(page, '书籍来源或章节已变化，无法打开这条阅读足迹。');
+              return;
+            }
+            _open(
+              book,
+              origin: page,
+              position: ReadingPosition(chapterIndex: activity.chapterIndex),
+            );
+          },
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -511,7 +590,7 @@ class _TabBar extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
         child: SizedBox(
-          height: 48,
+          height: 56,
           child: Row(
             children: [
               for (
@@ -528,7 +607,7 @@ class _TabBar extends StatelessWidget {
                       children: [
                         Icon(
                           _AppShellState._icons[index],
-                          size: 23,
+                          size: 24,
                           color: selected == index
                               ? context.appTone(
                                   const Color(0xFF202833),
@@ -557,17 +636,6 @@ class _TabBar extends StatelessWidget {
                                     const Color(0xFF999FA9),
                                     context.appColors.muted,
                                   ),
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Container(
-                          width: 4,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: selected == index
-                                ? context.appColors.blue
-                                : Colors.transparent,
-                            shape: BoxShape.circle,
                           ),
                         ),
                       ],

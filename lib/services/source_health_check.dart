@@ -5,6 +5,7 @@ import '../domain/book_source.dart';
 import '../domain/source_check_settings.dart';
 import '../domain/source_health.dart';
 import 'source_engine.dart';
+import 'source_runtime/source_health_retry.dart';
 
 /// One book source's liveness check, following Legado's
 /// `BookSourceCheckRepository.checkSource`.
@@ -27,51 +28,68 @@ final class SourceHealthCheck {
   const SourceHealthCheck(
     this.engine, {
     this.settings = const SourceCheckSettings(),
+    this.retryTransientRequests = false,
   });
-
-  static const _probeKeyword = '健康检查';
 
   final SourceEngine engine;
   final SourceCheckSettings settings;
 
+  /// Allows one delayed retry of a transient GET or HEAD failure per check.
+  final bool retryTransientRequests;
+
   /// Runs the configured stages against [source].
   ///
-  /// [abortTrigger] stops the run at the next stage boundary and inside the
-  /// current stage's racing future, the same "stop means stop" contract the
-  /// caller's stop button relies on.
+  /// [abortTrigger] stops the run and cancels the current stage's requests.
   Future<SourceHealthReport> check(
     BookSource source, {
     Future<void>? abortTrigger,
   }) async {
     final startedAt = DateTime.now();
     final results = <SourceHealthResult>[];
-    // One budget for the whole run, like Legado wrapping `checkSource` in a
-    // single `withTimeout(settings.timeoutMillis)`; a per-stage budget would
-    // multiply the worst case by the number of stages.
-    final budget = Completer<void>();
-    final budgetTimer = Timer(settings.timeout, () {
-      if (!budget.isCompleted) budget.complete();
-    });
+    final requests = SourceHealthRequestScope(
+      retryTransientRequests: retryTransientRequests,
+    );
+    abortTrigger?.then<void>(
+      (_) => requests.stop(),
+      onError: (Object _, StackTrace _) => requests.stop(),
+    );
+    // One budget for the whole run, like Legado's `withTimeout`.
+    final budgetTimer = Timer(
+      settings.timeout,
+      () => requests.stop(timedOut: true),
+    );
     try {
-      return await _check(
-        source,
-        results,
-        startedAt,
-        budget.future,
-        abortTrigger,
+      await requests.run(() => _check(source, results, requests));
+      final duration = DateTime.now().difference(startedAt);
+      final timedOut = results.any(
+        (result) => result.status == SourceHealthStatus.timedOut,
+      );
+      return SourceHealthReport(
+        sourceId: source.id,
+        sourceName: source.name,
+        results: results,
+        duration: duration,
+        timedOutAt: timedOut ? settings.timeout + duration : null,
+        retries: requests.retries,
       );
     } finally {
       budgetTimer.cancel();
+      requests.stop();
     }
   }
 
-  Future<SourceHealthReport> _check(
+  Future<void> _check(
     BookSource source,
     List<SourceHealthResult> results,
-    DateTime startedAt,
-    Future<void> budget,
-    Future<void>? abortTrigger,
+    SourceHealthRequestScope requests,
   ) async {
+    final abortTrigger = requests.abortTrigger;
+    if (!source.readsText) {
+      _skip(results, SourceHealthStage.search, '${source.typeLabel}书源不进行文字校验。');
+      _skipRemaining(results, SourceHealthStage.explore);
+      return;
+    }
+
     List<Book>? searchResults;
     if (!settings.checkSearch) {
       _skip(results, SourceHealthStage.search, '未开启搜索检查，已跳过。');
@@ -86,7 +104,11 @@ final class SourceHealthCheck {
       final outcome = await _run(
         results,
         SourceHealthStage.search,
-        () => engine.search(source, _probeKeyword, abortTrigger: abortTrigger),
+        () => engine.search(
+          source,
+          settings.searchKeyword,
+          abortTrigger: abortTrigger,
+        ),
         (books) => books.isEmpty
             ? _failedStage(
                 SourceHealthStage.search,
@@ -94,14 +116,13 @@ final class SourceHealthCheck {
                 SourceHealthTag.searchFailed,
               )
             : _passed(SourceHealthStage.search, '搜索返回 ${books.length} 个候选。'),
-        budget,
-        abortTrigger,
+        requests,
         failureTag: SourceHealthTag.searchFailed,
       );
       searchResults = outcome.value;
       if (outcome.stop) {
         _skipRemaining(results, SourceHealthStage.explore);
-        return _report(source, results, startedAt, outcome.timedOut);
+        return;
       }
     }
 
@@ -132,14 +153,13 @@ final class SourceHealthCheck {
                 SourceHealthTag.exploreFailed,
               )
             : _passed(SourceHealthStage.explore, '发现页返回 ${books.length} 个候选。'),
-        budget,
-        abortTrigger,
+        requests,
         failureTag: SourceHealthTag.exploreFailed,
       );
       exploreResults = outcome.value;
       if (outcome.stop) {
         _skipRemaining(results, SourceHealthStage.catalog);
-        return _report(source, results, startedAt, outcome.timedOut);
+        return;
       }
     }
 
@@ -148,7 +168,7 @@ final class SourceHealthCheck {
     if (candidate == null) {
       _skip(results, SourceHealthStage.catalog, '未得到可检查的书籍，已跳过。');
       _skip(results, SourceHealthStage.content, '未得到可检查的章节，已跳过。');
-      return _report(source, results, startedAt, false);
+      return;
     }
 
     final catalogTag = fromSearch
@@ -163,7 +183,7 @@ final class SourceHealthCheck {
         !settings.checkContent) {
       _skip(results, SourceHealthStage.catalog, '未开启详情与目录检查，已跳过。');
       _skip(results, SourceHealthStage.content, '未开启正文检查，已跳过。');
-      return _report(source, results, startedAt, false);
+      return;
     }
 
     final catalog = await _run(
@@ -176,33 +196,42 @@ final class SourceHealthCheck {
               SourceHealthStage.catalog,
               '详情与目录解析到 ${book.chapters.length} 个章节。',
             ),
-      budget,
-      abortTrigger,
+      requests,
       failureTag: catalogTag,
     );
     if (catalog.stop) {
       _skipRemaining(results, SourceHealthStage.content);
-      return _report(source, results, startedAt, catalog.timedOut);
+      return;
     }
 
     final book = catalog.value;
     if (book == null || book.chapters.isEmpty) {
       _skip(results, SourceHealthStage.content, '详情与目录未通过，已跳过。');
-      return _report(source, results, startedAt, false);
+      return;
     }
 
     if (!settings.checkContent) {
       _skip(results, SourceHealthStage.content, '未开启正文检查，已跳过。');
-      return _report(source, results, startedAt, false);
+      return;
     }
 
+    final chapterIndex = book.chapters.indexWhere(
+      (chapter) => chapter.url?.isNotEmpty == true,
+    );
+    if (chapterIndex < 0) {
+      results.add(
+        _failedStage(SourceHealthStage.content, '目录没有可检查正文的章节。', contentTag),
+      );
+      return;
+    }
     await _run(
       results,
       SourceHealthStage.content,
       () => engine.loadChapter(
         source,
-        book.chapters.first,
+        book.chapters[chapterIndex],
         abortTrigger: abortTrigger,
+        nextChapterUrl: book.followingChapterUrl(chapterIndex),
       ),
       (chapter) => chapter.paragraphs.isEmpty
           ? _failedStage(SourceHealthStage.content, '正文没有解析到段落。', contentTag)
@@ -210,38 +239,28 @@ final class SourceHealthCheck {
               SourceHealthStage.content,
               '正文解析到 ${chapter.paragraphs.length} 段。',
             ),
-      budget,
-      abortTrigger,
+      requests,
       failureTag: contentTag,
     );
-    return _report(source, results, startedAt, false);
   }
 
-  /// Runs one stage under the shared [budget] future.
-  ///
-  /// The stage itself reports pass or fail through [describe]; this wrapper only
-  /// decides whether the stage was cut short by the budget or by the caller, so
-  /// those two outcomes stay distinguishable in the report.
+  /// Races the stage against the same stop signal used by its requests.
   Future<_StageOutcome<T>> _run<T>(
     List<SourceHealthResult> results,
     SourceHealthStage stage,
     Future<T> Function() operation,
     SourceHealthResult Function(T value) describe,
-    Future<void> budget,
-    Future<void>? abortTrigger, {
+    SourceHealthRequestScope requests, {
     required String failureTag,
   }) async {
-    final races = <Future<T>>[
-      Future<T>.sync(operation),
-      budget.then<T>((_) => throw TimeoutException('source health timed out')),
-      if (abortTrigger != null)
-        abortTrigger.then<T>(
-          (_) => throw const _SourceHealthCancelled(),
-          onError: (_) => throw const _SourceHealthCancelled(),
-        ),
-    ];
     try {
-      final value = await Future.any(races);
+      final value = await Future.any<T>([
+        requests.abortTrigger.then<T>(
+          (_) => throw const _SourceHealthStopped(),
+        ),
+        if (!requests.isStopped) Future<T>.sync(operation),
+      ]);
+      if (requests.isStopped) throw const _SourceHealthStopped();
       results.add(describe(value));
       // A stage that ran but returned nothing usable stops the run exactly like
       // a thrown error: later stages would re-request a host that just failed.
@@ -249,35 +268,34 @@ final class SourceHealthCheck {
         value: value,
         stop: results.last.status == SourceHealthStatus.failed,
       );
-    } on TimeoutException {
-      results.add(
-        SourceHealthResult(
-          stage: stage,
-          status: SourceHealthStatus.timedOut,
-          summary: '检查超过 ${_seconds(settings.timeout)}，已停止后续检查。',
-          tags: [SourceHealthTag.timeout],
-        ),
-      );
-      return const _StageOutcome(stop: true, timedOut: true);
-    } on _SourceHealthCancelled {
-      results.add(
-        SourceHealthResult(
-          stage: stage,
-          status: SourceHealthStatus.cancelled,
-          summary: '检查已停止。',
-        ),
-      );
-      return const _StageOutcome(stop: true);
     } on Object catch (error) {
-      final tags = _classify(error, failureTag);
-      results.add(
-        SourceHealthResult(
-          stage: stage,
-          status: SourceHealthStatus.failed,
-          summary: _failureSummary(error),
-          tags: tags,
-        ),
-      );
+      if (requests.isStopped && !requests.timedOut) {
+        results.add(
+          SourceHealthResult(
+            stage: stage,
+            status: SourceHealthStatus.cancelled,
+            summary: '检查已停止。',
+          ),
+        );
+      } else if (requests.timedOut || error is TimeoutException) {
+        results.add(
+          SourceHealthResult(
+            stage: stage,
+            status: SourceHealthStatus.timedOut,
+            summary: '检查超过 ${_seconds(settings.timeout)}，已停止后续检查。',
+            tags: [SourceHealthTag.timeout],
+          ),
+        );
+      } else {
+        results.add(
+          SourceHealthResult(
+            stage: stage,
+            status: SourceHealthStatus.failed,
+            summary: _failureSummary(error),
+            tags: _classify(error, failureTag),
+          ),
+        );
+      }
       return const _StageOutcome(stop: true);
     }
   }
@@ -352,39 +370,15 @@ final class SourceHealthCheck {
       _skip(results, stage, '检查已停止，已跳过。');
     }
   }
-
-  /// Builds the report the caller persists onto the source.
-  ///
-  /// [startedAt] drives [SourceHealthReport.duration]; a timed-out run reports
-  /// `timeout + elapsed` through [SourceHealthReport.timedOutAt] so a dead source
-  /// sorts behind every live one, which is exactly what Legado stores.
-  SourceHealthReport _report(
-    BookSource source,
-    List<SourceHealthResult> results,
-    DateTime startedAt,
-    bool timedOut,
-  ) {
-    final duration = DateTime.now().difference(startedAt);
-    return SourceHealthReport(
-      sourceId: source.id,
-      sourceName: source.name,
-      results: results,
-      duration: duration,
-      timedOutAt: timedOut ? settings.timeout + duration : null,
-    );
-  }
 }
 
 final class _StageOutcome<T> {
-  const _StageOutcome({this.value, this.stop = false, this.timedOut = false});
+  const _StageOutcome({this.value, this.stop = false});
 
   final T? value;
   final bool stop;
-
-  /// Whether this stage consumed the whole budget; used for `respondTime`.
-  final bool timedOut;
 }
 
-final class _SourceHealthCancelled implements Exception {
-  const _SourceHealthCancelled();
+final class _SourceHealthStopped implements Exception {
+  const _SourceHealthStopped();
 }

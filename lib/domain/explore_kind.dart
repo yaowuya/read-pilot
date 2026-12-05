@@ -291,7 +291,7 @@ ExploreKindSet parseExploreKinds(
   }
   for (final rawLine in value.split(_legacyExploreSeparator)) {
     final line = rawLine.trim();
-    if (line.isEmpty) continue;
+    if (line.isEmpty || line.startsWith('//') || line.startsWith('#')) continue;
     final separator = line.indexOf('::');
     if (separator > 0) {
       add(

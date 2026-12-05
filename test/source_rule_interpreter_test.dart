@@ -9,6 +9,7 @@ import 'package:read_pilot/services/source_runtime/script_runtime.dart';
 
 class _RecordingScriptRuntime extends SandboxedScriptRuntime {
   String? script;
+  String? library;
   Map<String, Object?>? globals;
   Object? result;
 
@@ -16,8 +17,10 @@ class _RecordingScriptRuntime extends SandboxedScriptRuntime {
   Future<Object?> evaluate(
     String script, {
     Map<String, Object?> globals = const {},
+    String library = '',
   }) async {
     this.script = script;
+    this.library = library;
     this.globals = globals;
     return result;
   }
@@ -306,7 +309,78 @@ void main() {
 
       expect(value, '正文');
       expect(runtime.script, 'result.replace(/广告/g, "")');
+      expect(runtime.library, '');
       expect(runtime.globals, {'result': '正文广告'});
+    },
+  );
+
+  test('a list script result becomes JSON rows or HTML children', () {
+    final interpreter = RuleInterpreter();
+
+    final rows = interpreter.nodesFromScriptList('[{"name":"甲","url":"/1"}]');
+    expect(rows, hasLength(1));
+    expect(interpreter.extractFirst(rows.single, r'$.name'), '甲');
+
+    final cards = interpreter.nodesFromScriptList(
+      '<div class="book"><a href="/1">甲</a></div>',
+    );
+    expect(interpreter.extractFirst(cards.single, '@CSS:a@text'), '甲');
+    expect(interpreter.extractFirst(cards.single, '@CSS:a@href'), '/1');
+
+    expect(
+      () => interpreter.nodesFromScriptList(List.filled(10001, '甲').join('\n')),
+      throwsFormatException,
+    );
+  });
+
+  test('interpreter forwards a pure helper library to the sandbox', () async {
+    final root = RuleNode.html(
+      html.parse('<article id="content">正文</article>').documentElement!,
+    );
+    final runtime = _RecordingScriptRuntime()..result = '正文';
+    const library = 'function helper(value) { return value.trim(); }';
+
+    await RuleInterpreter().extractWithScripts(
+      root,
+      '@CSS:#content@text@js:helper(result)',
+      scriptRuntime: runtime,
+      library: library,
+    );
+
+    expect(runtime.script, 'helper(result)');
+    expect(runtime.library, library);
+  });
+
+  test(
+    'field post-processing refuses host APIs before sandbox evaluation',
+    () async {
+      final root = RuleNode.html(
+        html.parse('<article>正文</article>').documentElement!,
+      );
+      final interpreter = RuleInterpreter();
+      for (final script in [
+        'java.getText()',
+        'Packages.example',
+        'typeof fetch',
+      ]) {
+        final runtime = _RecordingScriptRuntime()..result = '不应求值';
+        await expectLater(
+          interpreter.extractWithScripts(
+            root,
+            '@CSS:article@text@js:$script',
+            scriptRuntime: runtime,
+          ),
+          throwsA(
+            isA<SourceScriptException>().having(
+              (error) => error.kind,
+              'kind',
+              SourceScriptErrorKind.unsupported,
+            ),
+          ),
+          reason: script,
+        );
+        expect(runtime.script, isNull);
+      }
     },
   );
 
@@ -338,6 +412,98 @@ void main() {
       'a' * 80,
     );
     expect(interpreter.extract(root, r'@CSS:.title@text##'), '月   下 阅读');
+  });
+
+  test('### replaces only the first matched field substring', () {
+    final root = RuleNode.html(
+      html
+          .parse('<h1 id="title">before item-12 and item-34 after</h1>')
+          .documentElement!,
+    );
+    final interpreter = RuleInterpreter();
+
+    expect(
+      interpreter.extract(root, r'@CSS:#title@text##item-(\d+)##item#$1###'),
+      'item#12',
+    );
+  });
+
+  test('a first-match miss returns empty and allows a fallback', () {
+    final root = RuleNode.json({'text': 'preface', 'backup': 'other title'});
+    final interpreter = RuleInterpreter();
+    const rule = r'$.text##item-\d+##found###';
+
+    expect(interpreter.extract(root, rule), isEmpty);
+    expect(interpreter.extract(root, '$rule || \$.backup'), 'other title');
+  });
+
+  test('first-match replacement runs inside the matched substring', () {
+    final root = RuleNode.json({'text': 'before item: after'});
+
+    expect(
+      RuleInterpreter().extract(root, r'$.text##item(?=:)##tag###'),
+      'item',
+    );
+  });
+
+  test('an empty first-match replacement returns empty', () {
+    final root = RuleNode.json({'text': 'before item after'});
+
+    expect(RuleInterpreter().extract(root, r'$.text##item#####'), isEmpty);
+  });
+
+  test('ordinary field replacements preserve literal hashes', () {
+    final root = RuleNode.json({'text': 'before item after'});
+    final interpreter = RuleInterpreter();
+
+    expect(interpreter.extract(root, r'$.text##item###'), 'before # after');
+    expect(
+      interpreter.extract(root, r'$.text##item##a###b##'),
+      'before a###b## after',
+    );
+  });
+
+  test('invalid first-match cleanup keeps the field text', () {
+    final root = RuleNode.json({'text': 'before item after'});
+    final interpreter = RuleInterpreter();
+
+    for (final rule in [
+      r'$.text##(a+)+##tag###',
+      r'$.text##[##tag###',
+      r'$.text##(?=item)##tag###',
+      r'$.text####tag###',
+    ]) {
+      expect(
+        interpreter.extract(root, rule),
+        'before item after',
+        reason: rule,
+      );
+    }
+  });
+
+  test('first-match field cleanup keeps its input and output limits', () {
+    final text = 'a' * (256 * 1024 + 1);
+    expect(
+      RuleInterpreter().extract(
+        RuleNode.json({'text': text}),
+        r'$.text##a##b###',
+      ),
+      text,
+    );
+    expect(
+      RuleInterpreter(
+        maxOutputCharacters: 8,
+      ).extract(RuleNode.json({'text': 'a and a'}), r'$.text##a##012345678###'),
+      'a and a',
+    );
+  });
+
+  test('first-match field cleanup stops before excess later matches', () {
+    final root = RuleNode.json({'text': 'a' * 10001});
+    final interpreter = RuleInterpreter();
+
+    expect(interpreter.extract(root, r'$.text##a##b###'), 'b');
+    expect(interpreter.extract(root, r'$.text##a##b'), 'a' * 10001);
   });
 
   test('interpreter resolves legacy positional selector suffixes', () {
@@ -502,6 +668,30 @@ void main() {
         '@put:{"label":"夜"}@CSS:.title@text##@get:{label}##*',
       ),
       '静*思',
+    );
+  });
+
+  test('standalone get returns stored text without evaluating it', () async {
+    const stored = '@js:1 + 1';
+    final root = RuleNode.json({'snippet': stored});
+    final interpreter = RuleInterpreter(maxOutputCharacters: stored.length);
+    final runtime = _RecordingScriptRuntime()..result = 2;
+
+    final value = await interpreter.extractWithScripts(
+      root,
+      r'@put:{"saved":"$.snippet"} @GET:{ saved } ',
+      scriptRuntime: runtime,
+      firstOnly: true,
+    );
+
+    expect(value, stored);
+    expect(runtime.script, isNull);
+    expect(interpreter.extract(root, '@get:{saved}'), stored);
+    expect(interpreter.extractFirst(root, '@get:{saved}'), stored);
+    expect(interpreter.extract(root, '@get:{missing}'), isEmpty);
+    expect(
+      interpreter.extract(root, '@put:{"long":"0123456789"}@get:{long}'),
+      isEmpty,
     );
   });
 

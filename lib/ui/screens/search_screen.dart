@@ -74,6 +74,7 @@ class SearchScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onDetails,
+    this.onRemoteDetails,
     this.initialQuery = '',
     this.source,
     this.onManageSources,
@@ -81,6 +82,9 @@ class SearchScreen extends StatefulWidget {
 
   final AppController controller;
   final ValueChanged<Book> onDetails;
+
+  /// Shares same-book hits already available when a remote row is opened.
+  final void Function(Book, List<Book>)? onRemoteDetails;
   final String initialQuery;
 
   /// 限定在这一个书源里搜索；为空时搜全部已启用书源。
@@ -96,6 +100,8 @@ class SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<SearchScreen> {
   final _query = TextEditingController();
   String _submitted = '';
+  int _page = 1;
+  bool _loadingPage = false;
   final _remote = <String, SourceSearchGroup>{};
   Set<String> _targets = {};
   bool _searching = false;
@@ -130,6 +136,27 @@ class _SearchScreenState extends State<SearchScreen> {
     _cancelDispatch();
     _query.dispose();
     super.dispose();
+  }
+
+  void _openRemoteResult(MergedBookResult result) {
+    final primary = result.primary;
+    final onRemoteDetails = widget.onRemoteDetails;
+    if (onRemoteDetails == null) {
+      widget.onDetails(primary);
+      return;
+    }
+    final candidates = <Book>[];
+    for (final source in result.sources) {
+      if (source.id == primary.sourceId) continue;
+      final candidate = _remote[source.id]?.books
+          .where(
+            (book) =>
+                book.title == primary.title && book.author == primary.author,
+          )
+          .firstOrNull;
+      if (candidate != null) candidates.add(candidate);
+    }
+    onRemoteDetails(primary, candidates);
   }
 
   // ---------------------------------------------------------------- 范围筛选
@@ -220,9 +247,53 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _startSearch(String keyword) {
     _submitted = keyword;
+    _page = 1;
+    _loadingPage = false;
     _remote.clear();
     _targets = _scopedIds;
     unawaited(_dispatchRemaining());
+  }
+
+  Future<void> _loadNextPage() async {
+    if (_searching || _loadingPage || _submitted.isEmpty || _targets.isEmpty) {
+      return;
+    }
+    final generation = _generation;
+    final page = _page + 1;
+    setState(() => _loadingPage = true);
+    final abort = _abort = Completer<void>();
+    try {
+      await widget.controller.searchSources(
+        _submitted,
+        sourceIds: _targets,
+        page: page,
+        abortTrigger: abort.future,
+        onResult: (group, _, _) {
+          if (!mounted || generation != _generation) return;
+          setState(() {
+            final existing = _remote[group.source.id];
+            if (existing == null) {
+              _remote[group.source.id] = group;
+              return;
+            }
+            final seen = {for (final book in existing.books) book.id};
+            _remote[group.source.id] = SourceSearchGroup(existing.source, [
+              ...existing.books,
+              for (final book in group.books)
+                if (seen.add(book.id)) book,
+            ], error: group.error ?? existing.error);
+          });
+        },
+      );
+    } finally {
+      if (mounted && generation == _generation) {
+        setState(() {
+          _loadingPage = false;
+          _page = page;
+          if (identical(_abort, abort)) _abort = null;
+        });
+      }
+    }
   }
 
   void _cancelDispatch() {
@@ -550,7 +621,7 @@ class _SearchScreenState extends State<SearchScreen> {
               controller: widget.controller,
               sourceCount: result.sourceCount,
               inShelf: widget.controller.book(result.primary.id) != null,
-              onDetails: () => widget.onDetails(result.primary),
+              onDetails: () => _openRemoteResult(result),
             ),
         if (local.isNotEmpty)
           Padding(
@@ -590,6 +661,17 @@ class _SearchScreenState extends State<SearchScreen> {
                     AppPalette.dark.muted,
                   ),
                 ),
+              ),
+            ),
+          ),
+        if (!_searching && !showLocal && results.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Center(
+              child: TextButton(
+                key: const Key('search-next-page'),
+                onPressed: _loadingPage ? null : _loadNextPage,
+                child: Text(_loadingPage ? '正在加载下一页…' : '下一页'),
               ),
             ),
           ),
@@ -1382,10 +1464,12 @@ class _ResultRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final latest = book.chapters.isEmpty ? '' : book.chapters.last.title;
+    final latest = book.displayedLatestChapter;
     final intro = bookIntroText(book.description);
     final tags = <String>[
       if (book.category.trim().isNotEmpty) book.category,
+      if (book.wordCount.trim().isNotEmpty) book.wordCount,
+      if (book.updatedAt.trim().isNotEmpty) book.updatedAt,
       if (book.chapters.isNotEmpty) '${book.chapters.length} 章',
     ];
     return InkWell(

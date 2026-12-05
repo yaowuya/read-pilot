@@ -77,6 +77,7 @@ class _RetrySourceEngine extends SourceEngine {
     BookSource source,
     Chapter chapter, {
     Future<void>? abortTrigger,
+    String? nextChapterUrl,
   }) async {
     requestedChapterIds.add(chapter.id);
     await pendingResponse?.future;
@@ -100,6 +101,7 @@ class _SwitchingSourceEngine extends _RetrySourceEngine {
     BookSource source,
     Chapter chapter, {
     Future<void>? abortTrigger,
+    String? nextChapterUrl,
   }) async {
     if (source.id == 'https://books.example') return oldChapter.future;
     return chapter.withParagraphs(_paragraphs('New source'));

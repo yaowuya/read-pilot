@@ -216,7 +216,7 @@ class _ReaderCacheCleanupSheetState extends State<ReaderCacheCleanupSheet> {
                             controlAffinity: ListTileControlAffinity.leading,
                             activeColor: context.appColors.blue,
                             title: Text(
-                              current!.chapters[index].title,
+                              current!.chapters[index].catalogLabel,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),

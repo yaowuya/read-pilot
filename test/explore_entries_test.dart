@@ -27,6 +27,13 @@ void main() {
       ]);
     });
 
+    test('skips comment lines in a legacy explore list', () {
+      final entries = _source(
+        '// 备用\n# 备注\n热门::/genre/{{page}}\n//完结::/finished',
+      ).exploreEntries;
+      expect(entries.map((entry) => entry.title), ['热门']);
+    });
+
     test('splits legacy entries on && as well as newlines', () {
       final entries = _source('热门::/genre&&完结::/finished').exploreEntries;
       expect(entries.map((entry) => entry.title), ['热门', '完结']);

@@ -53,6 +53,7 @@ class _CatalogEngine extends SourceEngine {
     BookSource source,
     Chapter chapter, {
     Future<void>? abortTrigger,
+    String? nextChapterUrl,
   }) async => chapter.withParagraphs([
     '序段',
     chapter.url!.startsWith('https://alternate.example/') ? '不同版本的段落' : '锚点段',
