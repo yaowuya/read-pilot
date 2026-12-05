@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:read_pilot/application/app_controller.dart';
@@ -80,6 +81,7 @@ class _SwitchController extends AppController {
   int streamedPendingMetadata = 0;
   Completer<void>? streamGate;
   bool persistReloads = false;
+  ValueListenable<bool>? metadataPause;
 
   @override
   Future<SourceCandidateSearchResult> findSourceCandidates(
@@ -124,13 +126,16 @@ class _SwitchController extends AppController {
       int total,
     )?
     onUpdate,
+    ValueListenable<bool>? pauseMetadata,
   }) async {
     reloads++;
     reloadScopes.add(sourceIds);
+    metadataPause = pauseMetadata;
     final result = await findSourceCandidatesFor(
       current,
       abortTrigger: abortTrigger,
       onUpdate: onUpdate,
+      pauseMetadata: pauseMetadata,
     );
     // Mirrors the repository write: a complete manual/initial load becomes the
     // snapshot the next opening restores.
@@ -151,6 +156,7 @@ class _SwitchController extends AppController {
       int total,
     )?
     onUpdate,
+    ValueListenable<bool>? pauseMetadata,
   }) async {
     searches++;
     abortTrigger?.then((_) => cancellations++);
@@ -1154,6 +1160,32 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('pauses candidate decoration while the list is dragged', (
+    tester,
+  ) async {
+    controller.candidates = [
+      for (var index = 0; index < 30; index++)
+        _book('c$index', '源$index', '原作者'),
+    ];
+    await openSheet(tester);
+    await tester.pumpAndSettle();
+
+    final pause = controller.metadataPause;
+    expect(pause, isNotNull);
+    expect(pause!.value, isFalse);
+    final row = find.byKey(const Key('source-candidate-c0'));
+    expect(row, findsOneWidget);
+
+    final gesture = await tester.startGesture(tester.getCenter(row));
+    await gesture.moveBy(const Offset(0, -240));
+    await tester.pump();
+    expect(pause.value, isTrue);
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(pause.value, isFalse);
+  });
 
   testWidgets(
     'switching blocks duplicate actions and a failure keeps candidates usable',

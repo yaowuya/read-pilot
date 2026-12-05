@@ -110,6 +110,10 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   int _total = 0;
   int _pendingMetadata = 0;
 
+  /// Scrolling the candidate list pauses catalog/chapter decoration so parsing
+  /// does not compete with the frame being scrolled.
+  final _metadataPaused = ValueNotifier<bool>(false);
+
   @override
   void initState() {
     super.initState();
@@ -120,6 +124,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   @override
   void dispose() {
     if (!(_abort?.isCompleted ?? true)) _abort!.complete();
+    _metadataPaused.dispose();
     _sheetController.dispose();
     _filter.dispose();
     super.dispose();
@@ -158,6 +163,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   /// snapshot first: every row that returns afterwards belongs to this run.
   Future<void> _reload({bool manual = false}) async {
     if (!(_abort?.isCompleted ?? true)) _abort!.complete();
+    _metadataPaused.value = false;
     final abort = Completer<void>();
     setState(() {
       _stopped = false;
@@ -175,6 +181,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
         widget.book,
         sourceIds: _scopeSourceIds,
         abortTrigger: abort.future,
+        pauseMetadata: _metadataPaused,
         // 上千个书源要搜几分钟：每完成一个就把已找到的候选画出来。
         // 手动刷新已清空旧卡片，下面出现的都是本轮新结果。
         onUpdate: (partial, processed, total) {
@@ -883,16 +890,29 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   }) {
     // 搜索中的空列表由顶部进度说明，结束后再显示空态。
     if (_loading && candidates.isEmpty) return const SizedBox.shrink();
-    return ListView.builder(
-      controller: scrollController,
-      padding: EdgeInsets.fromLTRB(16, compact ? 0 : 8, 16, 16),
-      itemCount: candidates.length + 1,
-      itemBuilder: (context, index) => index == 0
-          ? _listHeader(result, candidates)
-          : Padding(
-              padding: const EdgeInsets.only(bottom: 9),
-              child: _candidateRow(candidates[index - 1]),
-            ),
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if ((notification is ScrollStartNotification &&
+                notification.dragDetails != null) ||
+            (notification is ScrollUpdateNotification &&
+                notification.dragDetails != null)) {
+          _metadataPaused.value = true;
+        } else if (notification is ScrollEndNotification) {
+          _metadataPaused.value = false;
+        }
+        return false;
+      },
+      child: ListView.builder(
+        controller: scrollController,
+        padding: EdgeInsets.fromLTRB(16, compact ? 0 : 8, 16, 16),
+        itemCount: candidates.length + 1,
+        itemBuilder: (context, index) => index == 0
+            ? _listHeader(result, candidates)
+            : Padding(
+                padding: const EdgeInsets.only(bottom: 9),
+                child: _candidateRow(candidates[index - 1]),
+              ),
+      ),
     );
   }
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -725,6 +726,50 @@ void main() {
   );
 
   test(
+    'coalesces streamed candidate updates and always emits the final state',
+    () async {
+      controller.dispose();
+      final engine = _SwitchSourceEngine();
+      controller = AppController(AppRepository(database), engine);
+      await controller.initialize();
+      await controller.importSources(
+        jsonEncode([
+          for (var index = 0; index < 20; index++) _searchSource(index),
+        ]),
+      );
+      const oldSource = 'https://source-0.example';
+      final current = _remoteBook(
+        id: 'coalesce-current',
+        sourceId: oldSource,
+        sourceLabel: 'Source 0',
+      );
+      for (var index = 1; index < 20; index++) {
+        final sourceId = 'https://source-$index.example';
+        engine.results[sourceId] = [
+          _remoteBook(
+            id: 'coalesce-$index',
+            sourceId: sourceId,
+            sourceLabel: 'Source $index',
+          ),
+        ];
+      }
+      final updates = <(int, int, int)>[];
+      final found = await controller.findSourceCandidatesFor(
+        current,
+        onUpdate: (partial, processed, total) =>
+            updates.add((processed, total, partial.candidates.length)),
+      );
+
+      expect(found.candidates, hasLength(19));
+      expect(updates, isNotEmpty);
+      // A burst of 19 source results must not rebuild the sheet 19 times.
+      expect(updates.length, lessThan(19));
+      expect(updates.last.$1, updates.last.$2);
+      expect(updates.last.$3, 19);
+    },
+  );
+
+  test(
     'keeps configured source order when searches complete out of order',
     () async {
       controller.dispose();
@@ -823,6 +868,52 @@ void main() {
     final found = await finding;
     expect(found.candidates, hasLength(39));
   });
+
+  test(
+    'pauses candidate decoration while the sheet is being scrolled',
+    () async {
+      controller.dispose();
+      final gate = Completer<void>();
+      final engine = _BoundedMetadataSourceEngine(gate.future);
+      controller = AppController(AppRepository(database), engine);
+      await controller.initialize();
+      await controller.importSources(
+        jsonEncode([
+          for (var index = 0; index < 6; index++) _searchSource(index),
+        ]),
+      );
+      const currentSource = 'https://source-0.example';
+      final current = _remoteBook(
+        id: 'paused-current',
+        sourceId: currentSource,
+        sourceLabel: 'Source 0',
+        chapters: [
+          Chapter(
+            id: '$currentSource/chapter',
+            title: '第一章',
+            url: '$currentSource/chapter',
+            paragraphs: const ['当前正文'],
+          ),
+        ],
+      );
+      final paused = ValueNotifier(true);
+      addTearDown(paused.dispose);
+
+      final finding = controller.findSourceCandidatesFor(
+        current,
+        pauseMetadata: paused,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(engine.metadataLoads, 0);
+
+      paused.value = false;
+      await engine.metadataStarted.future;
+      gate.complete();
+      final found = await finding;
+      expect(found.candidates, isNotEmpty);
+      expect(engine.metadataLoads, greaterThanOrEqualTo(3));
+    },
+  );
 
   test(
     'reloads source candidates into a chapter-aware cache for later switching',

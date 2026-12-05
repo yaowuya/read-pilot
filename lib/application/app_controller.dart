@@ -65,11 +65,13 @@ class AppController extends ChangeNotifier {
 
   static const maxScheduledSourceChecks = 16;
   static const _healthScheduler = SourceSearchScheduler(maxConcurrent: 4);
-  // Catalog + first-chapter reads decorate an already-visible row, so several
-  // can run together. They no longer block the search or the list, so the only
-  // thing this bound protects is the phone's radio and memory: a busy search of
-  // a thousand sources must not queue a thousand throttled catalog reads.
-  static const _sourceCandidateMetadataConcurrency = 6;
+  // Catalog + first-chapter reads decorate an already-visible row. They parse
+  // on the UI isolate, so only a few run at once while the list is being
+  // scrolled; a busy search must not queue a thousand throttled catalog reads.
+  static const _sourceCandidateMetadataConcurrency = 3;
+
+  /// Coalesces a burst of streamed candidate snapshots into one sheet rebuild.
+  static const _candidateUpdateInterval = Duration(milliseconds: 150);
   List<Book> _books = [];
   List<ShelfGroup> _shelfGroups = [];
   List<BookSource> _sources = [];
@@ -1892,6 +1894,7 @@ class AppController extends ChangeNotifier {
       int total,
     )?
     onUpdate,
+    ValueListenable<bool>? pauseMetadata,
   }) async {
     // Cache ordering is based on request start, not completion: a slow refresh
     // that finishes after a newer manual refresh must not overwrite it.
@@ -1907,6 +1910,7 @@ class AppController extends ChangeNotifier {
       sourceIds: sourceIds,
       abortTrigger: abortTrigger,
       onUpdate: onUpdate,
+      pauseMetadata: pauseMetadata,
     );
     if (!aborted &&
         binding != null &&
@@ -1960,6 +1964,11 @@ class AppController extends ChangeNotifier {
   /// [onUpdate] emits candidates as their sources return them. A candidate's
   /// mapped chapter and word count are filled in later by a bounded metadata
   /// queue, so a usable row appears long before a long all-source search ends.
+  ///
+  /// [pauseMetadata] is the candidate list's scroll signal: while it is true
+  /// no new catalog/chapter decoration starts, so parsing does not compete
+  /// with an in-progress scroll; reads already running finish, and setting it
+  /// back to false resumes the queue.
   Future<SourceCandidateSearchResult> findSourceCandidatesFor(
     Book current, {
     Set<String>? sourceIds,
@@ -1970,6 +1979,7 @@ class AppController extends ChangeNotifier {
       int total,
     )?
     onUpdate,
+    ValueListenable<bool>? pauseMetadata,
   }) async {
     if (!current.isRemote) {
       return SourceCandidateSearchResult(const []);
@@ -2043,9 +2053,34 @@ class AppController extends ChangeNotifier {
       );
     }
 
+    Timer? reportTimer;
+    var reportPending = false;
+    var reportedOnce = false;
+
+    void flushReport(SourceCandidateSearchResult result) {
+      reportTimer?.cancel();
+      reportTimer = null;
+      reportPending = false;
+      reportedOnce = true;
+      onUpdate?.call(result, lastProcessed, lastTotal);
+    }
+
     void report() {
-      if (aborted) return;
-      onUpdate?.call(snapshot(), lastProcessed, lastTotal);
+      if (aborted || onUpdate == null) return;
+      reportPending = true;
+      // The first row must appear immediately; a burst of source results and
+      // decoration completions afterwards is coalesced into one sheet rebuild.
+      if (!reportedOnce) {
+        flushReport(snapshot());
+        return;
+      }
+      reportTimer ??= Timer(_candidateUpdateInterval, () {
+        reportTimer = null;
+        if (!aborted && reportPending) {
+          reportPending = false;
+          onUpdate(snapshot(), lastProcessed, lastTotal);
+        }
+      });
     }
 
     finishMetadataIfDrained = () {
@@ -2109,15 +2144,22 @@ class AppController extends ChangeNotifier {
 
     scheduleMetadataLoads = () {
       // Decoration never gates the list or the search: the queue only decides
-      // how many catalog reads may be in flight, and the sheet renders each row
-      // as soon as its source answered.
+      // how many catalog reads may be in flight. While the user scrolls the
+      // candidate list, no new catalog/chapter parse starts on the UI isolate.
       while (!aborted &&
+          pauseMetadata?.value != true &&
           activeMetadataLoads < _sourceCandidateMetadataConcurrency &&
           nextMetadata < metadataQueue.length) {
         unawaited(loadNextMetadata());
       }
       finishMetadataIfDrained();
     };
+
+    void resumeMetadata() {
+      if (!aborted) scheduleMetadataLoads();
+    }
+
+    pauseMetadata?.addListener(resumeMetadata);
 
     await searchSources(
       current.title,
@@ -2170,8 +2212,15 @@ class AppController extends ChangeNotifier {
     );
     searchFinished = true;
     finishMetadataIfDrained();
-    await metadataDrained.future;
-    return snapshot();
+    try {
+      await metadataDrained.future;
+      final finalResult = snapshot();
+      if (!aborted && onUpdate != null) flushReport(finalResult);
+      return finalResult;
+    } finally {
+      reportTimer?.cancel();
+      pauseMetadata?.removeListener(resumeMetadata);
+    }
   }
 
   Future<SourceCandidateInfo?> _loadReadySourceCandidateInfo(
