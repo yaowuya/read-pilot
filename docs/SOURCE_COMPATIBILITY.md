@@ -39,7 +39,7 @@
 
 | 能力 | Android | Web | 说明 |
 | --- | --- | --- | --- |
-| object/array、0–4 类型、未知字段保留 | 已实现 | 已实现 | 导入最多 10,000 个源，原始 JSON 可往返 |
+| object/array、0–4 类型、未知字段保留 | 已实现 | 已实现 | 导入最多 10,000 个源，原始 JSON 可往返。旧书源的 `searchUrl` 为空、纯空白或字符串 `"[]"` 时按未配置搜索处理，不影响加载书源、发现或阅读。 |
 | string/object header | 已实现 | 受浏览器限制 | CR/LF、hop-by-hop header 在联网前拒绝 |
 | URL 导入 | 已验证 | 受 CORS/混合内容限制 | paste/file/URL 共用有界解析；先在内存检查并预览，用户明确选择来源子集后一次原子提交 |
 | GET/POST/HEAD、form/JSON/raw | 已实现 | 依浏览器 transport | source → 默认 UA → URL options 合并 |

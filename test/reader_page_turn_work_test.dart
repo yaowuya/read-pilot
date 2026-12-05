@@ -150,6 +150,59 @@ void main() {
         });
       }
       if (!previous) {
+        testWidgets('settled page turns reuse the chapter title measurement', (
+          tester,
+        ) async {
+          await tester.runAsync(
+            () => controller.savePosition(
+              bookId,
+              const ReadingPosition(chapterIndex: 1),
+            ),
+          );
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(390, 844);
+          addTearDown(tester.view.reset);
+          final paged = find.byKey(const Key('reader-paged-view'));
+          await tester.pumpWidget(
+            ReadPilotApp(controller: controller, initialRoute: '/read/$bookId'),
+          );
+          await tester.pumpAndSettle();
+          final area = tester.getRect(paged);
+          final pages = tester.widget<PageView>(paged).controller!;
+          final startingPage = pages.page!;
+
+          var measurements = 0;
+          void countTitlePainters(ObjectEvent event) {
+            if (event is ObjectCreated &&
+                event.object is TextPainter &&
+                (event.object as TextPainter).text?.toPlainText() ==
+                    long.title) {
+              measurements++;
+            }
+          }
+
+          FlutterMemoryAllocations.instance.addListener(countTitlePainters);
+          addTearDown(() {
+            FlutterMemoryAllocations.instance.removeListener(
+              countTitlePainters,
+            );
+          });
+          TextPainter(
+            text: TextSpan(text: long.title),
+            textDirection: TextDirection.ltr,
+          ).dispose();
+          expect(measurements, 1, reason: 'the allocation probe is active');
+          measurements = 0;
+
+          for (var i = 0; i < 2; i++) {
+            await tester.tapAt(Offset(area.right - 12, area.center.dy));
+            await tester.pumpAndSettle();
+          }
+          expect(pages.page, startingPage + 2);
+          expect(measurements, 0);
+          await tester.pumpWidget(const SizedBox.shrink());
+        });
+
         testWidgets(
           'cold forward landing exposes the next page before the chapter total',
           (tester) async {

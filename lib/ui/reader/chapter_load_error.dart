@@ -85,7 +85,7 @@ class ChapterLoadError extends StatelessWidget {
       SourceFailureKind.offline =>
         cached == 0 ? '当前网络无法到达书源，本书暂无已下载章节。' : '当前网络无法到达书源，可以先阅读已下载内容。',
       SourceFailureKind.timeout => '来源响应超时，阅读进度已为你保留。',
-      SourceFailureKind.other => '阅读进度已为你保留。',
+      SourceFailureKind.other || SourceFailureKind.unreadable => '阅读进度已为你保留。',
     };
     final cachePrimary = offline && onReadCache != null;
     final theme = Theme.of(context);

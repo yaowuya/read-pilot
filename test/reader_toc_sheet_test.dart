@@ -9,7 +9,22 @@ import 'package:read_pilot/domain/reader_mark.dart';
 import 'package:read_pilot/services/source_engine.dart';
 import 'package:read_pilot/ui/components/reader_toc_sheet.dart';
 import 'package:read_pilot/ui/design_icons.dart';
-import 'package:sembast/sembast_memory.dart';
+import 'package:sembast/sembast_memory.dart' hide Finder;
+
+class _CountingTitleController extends AppController {
+  _CountingTitleController(super.repository, super.engine);
+
+  final formatsByTitle = <String, int>{};
+
+  @override
+  String Function(String) chapterTitleFormatter(Book book) {
+    final format = super.chapterTitleFormatter(book);
+    return (title) {
+      formatsByTitle.update(title, (count) => count + 1, ifAbsent: () => 1);
+      return format(title);
+    };
+  }
+}
 
 Book _book() => Book(
   id: 'toc-fixture',
@@ -108,6 +123,96 @@ void main() {
           (widget.key! as ValueKey<String>).value.startsWith('toc-chapter-'),
     );
     expect(builtRows.evaluate().length, lessThan(100));
+  });
+
+  testWidgets('scrolling back reuses cleaned titles until the rules change', (
+    tester,
+  ) async {
+    const lastIndex = 79;
+    final book = _book().copyWith(
+      chapters: [
+        for (var i = 0; i <= lastIndex; i++)
+          Chapter(id: '$i', title: '原文第 $i 章'),
+      ],
+    );
+    final database = (await tester.runAsync(
+      () => databaseFactoryMemory.openDatabase('toc-title-scroll'),
+    ))!;
+    final controller = _CountingTitleController(
+      AppRepository(database),
+      SourceEngine(),
+    );
+    addTearDown(() async {
+      controller.dispose();
+      await database.close();
+    });
+    await tester.runAsync(() async {
+      await controller.initialize();
+      await controller.updateSettings(
+        controller.settings.copyWith(cleanText: true, tocDescending: true),
+      );
+      await controller.saveGlobalTextRule(
+        needle: '原文',
+        replacement: '阅读',
+        scope: book.title,
+        scopeTitle: true,
+        scopeContent: false,
+      );
+    });
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final selection = openBookDirectory(
+      tester.element(find.byType(Scaffold)),
+      controller: controller,
+      book: book,
+      currentChapterIndex: lastIndex,
+    );
+    await tester.pumpAndSettle();
+
+    Finder row(int index) => find.byKey(ValueKey('toc-chapter-$index'));
+    Finder label(int index, String text) => find
+        .descendant(of: row(index), matching: find.text(text))
+        .hitTestable();
+    final rawTitle = book.chapters[lastIndex].title;
+    expect(label(lastIndex, '阅读第 79 章'), findsOneWidget);
+    final initialCount = controller.formatsByTitle[rawTitle] ?? 0;
+    expect(initialCount, greaterThan(0));
+    expect(controller.formatsByTitle[book.chapters.first.title], isNull);
+
+    final scroll = tester
+        .widget<ListView>(find.byKey(const Key('toc-chapter-list')))
+        .controller!;
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pump();
+    expect(row(lastIndex), findsNothing);
+    expect(label(0, '阅读第 0 章'), findsOneWidget);
+    scroll.jumpTo(0);
+    await tester.pump();
+    expect(label(lastIndex, '阅读第 79 章'), findsOneWidget);
+    final revisitCount = controller.formatsByTitle[rawTitle]!;
+
+    final revision = controller.textRulesRevision(book.id);
+    await tester.runAsync(
+      () => controller.saveGlobalTextRule(
+        id: controller.globalTextRules.single.id,
+        needle: '原文',
+        replacement: '整理',
+        scope: book.title,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.textRulesRevision(book.id), greaterThan(revision));
+    expect(label(lastIndex, '整理第 79 章'), findsOneWidget);
+    expect(controller.formatsByTitle[rawTitle], greaterThan(revisitCount));
+    await tester.tap(row(lastIndex));
+    await tester.pumpAndSettle();
+    expect(find.byType(ReaderTocSheet), findsNothing);
+    expect((await selection)?.chapterIndex, lastIndex);
+
+    expect(
+      revisitCount,
+      initialCount,
+      reason: 'revisiting an evicted row should reuse its cleaned title',
+    );
   });
 
   testWidgets('descending display preserves original indices and markers', (

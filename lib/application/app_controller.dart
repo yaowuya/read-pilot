@@ -40,6 +40,11 @@ typedef _ChapterLoadKey = (
   String? url,
 );
 
+/// New-book source recovery exhausted its available candidates.
+final class NoReadableSourceException extends SourceException {
+  const NoReadableSourceException() : super('没有找到可用书源。');
+}
+
 class AppController extends ChangeNotifier {
   AppController(
     this.repository,
@@ -436,6 +441,297 @@ class AppController extends ChangeNotifier {
     _books = [..._books.where((book) => book.id != added.id), added];
     _notify();
     return added;
+  }
+
+  /// Prepares a new remote book before saving it from Details. On a source
+  /// rule failure, try other verified editions of the same title and author.
+  /// Cancellation before the shelf write leaves the shelf untouched; a write
+  /// already in flight is rolled back if it created the record.
+  Future<({Book book, ReadingPosition? position})?> addBookFromDetails(
+    Book candidate, {
+    required bool read,
+    ReadingPosition? position,
+    List<Book> searchCandidates = const [],
+    Future<void>? abortTrigger,
+    VoidCallback? onFindingSource,
+    VoidCallback? onSavingSource,
+  }) async {
+    if (!candidate.isRemote || book(candidate.id) != null) {
+      return (book: await addBook(candidate), position: position);
+    }
+    var cancelled = false;
+    abortTrigger?.then(
+      (_) => cancelled = true,
+      onError: (_) => cancelled = true,
+    );
+    await ensureLibraryRest();
+    if (cancelled || _disposed) return null;
+
+    var catalog = candidate;
+    Book? selected;
+    Future<void> recover() async {
+      onFindingSource?.call();
+      final alternative = await _findReadableAlternative(
+        catalog.copyWith(title: candidate.title, author: candidate.author),
+        position ?? catalog.position,
+        searchCandidates,
+        abortTrigger: abortTrigger,
+      );
+      if (cancelled || _disposed) return;
+      if (alternative == null) throw const NoReadableSourceException();
+      selected = alternative;
+    }
+
+    try {
+      catalog = await _initialCatalog(candidate, abortTrigger: abortTrigger);
+      selected = read
+          ? await _loadInitialChapter(
+              catalog,
+              position ?? catalog.position,
+              abortTrigger: abortTrigger,
+            )
+          : catalog;
+    } on SourceException catch (error) {
+      if (cancelled || _disposed) return null;
+      if (error.kind != SourceFailureKind.unreadable) rethrow;
+      await recover();
+    } on FormatException {
+      // Source rule parsing that the engine did not wrap still means this
+      // edition cannot be read; try the same-book alternatives.
+      if (cancelled || _disposed) return null;
+      await recover();
+    }
+
+    if (cancelled || _disposed) return null;
+    final chosen = selected;
+    if (chosen == null) return null;
+    // A second action may have shelved the original while we were reading.
+    final existing = book(candidate.id);
+    if (existing != null) return (book: existing, position: position);
+    final switched = chosen.sourceId != candidate.sourceId;
+    if (switched && !_isEnabledTextSource(chosen.sourceId)) {
+      throw const NoReadableSourceException();
+    }
+    final created = book(chosen.id) == null;
+    onSavingSource?.call();
+    final added = await addBook(chosen);
+    if (cancelled || _disposed) {
+      if (created) {
+        try {
+          await removeBook(added.id);
+        } catch (_) {
+          // Cancellation is best-effort; a failed cleanup must not mask it.
+        }
+      }
+      return null;
+    }
+    // addBook may return an existing record. A manually rebound shelf ID
+    // does not identify the source and book URL we just validated.
+    if (switched && !_sameSourceEdition(added, chosen)) {
+      throw const NoReadableSourceException();
+    }
+    return (book: added, position: position == null ? null : chosen.position);
+  }
+
+  bool _isEnabledTextSource(String? id) => _sources.any(
+    (source) => source.id == id && source.enabled && source.readsText,
+  );
+
+  static bool _sameSourceEdition(Book book, Book candidate) =>
+      book.sourceId == candidate.sourceId && book.url == candidate.url;
+
+  Future<Book> _initialCatalog(
+    Book candidate, {
+    Future<void>? abortTrigger,
+  }) async {
+    final loaded = candidate.chapters.isNotEmpty
+        ? candidate
+        : await engine.loadBook(
+            _source(candidate.sourceId!),
+            candidate,
+            abortTrigger: abortTrigger,
+          );
+    if (!loaded.chapters.any(_hasChapterText)) {
+      throw const SourceException(
+        '目录没有可读的章节。',
+        kind: SourceFailureKind.unreadable,
+      );
+    }
+    return loaded;
+  }
+
+  /// A volume marker without a link cannot prove that a source has content.
+  static bool _hasChapterText(Chapter chapter) =>
+      chapter.url?.isNotEmpty == true || (!chapter.volume && chapter.isCached);
+
+  Future<Book> _loadInitialChapter(
+    Book catalog,
+    ReadingPosition position, {
+    Future<void>? abortTrigger,
+  }) async {
+    final chapters = catalog.chapters;
+    var index = chapters.indexWhere(
+      _hasChapterText,
+      position.chapterIndex.clamp(0, chapters.length - 1),
+    );
+    if (index < 0) index = chapters.indexWhere(_hasChapterText);
+    final slot = chapters[index];
+    final chapter = slot.isCached
+        ? slot
+        : await engine.loadChapter(
+            _source(catalog.sourceId!),
+            slot,
+            abortTrigger: abortTrigger,
+            nextChapterUrl: catalog.followingChapterUrl(index),
+          );
+    if (!chapter.isCached) {
+      throw const SourceException(
+        '章节没有正文。',
+        kind: SourceFailureKind.unreadable,
+      );
+    }
+    return catalog.copyWith(
+      chapters: slot == chapter ? null : ([...chapters]..[index] = chapter),
+      position: ReadingPosition(
+        chapterIndex: index,
+        paragraphIndex: position.paragraphIndex.clamp(
+          0,
+          chapter.paragraphs.length - 1,
+        ),
+      ),
+    );
+  }
+
+  /// Bounded to this Details action. Prefer cached search hits and avoid the
+  /// catalog decoration and source-stat writes used by the manual switcher.
+  Future<Book?> _findReadableAlternative(
+    Book original,
+    ReadingPosition position,
+    List<Book> searchCandidates, {
+    Future<void>? abortTrigger,
+  }) async {
+    final title = _matchKey(original.title);
+    final author = _matchKey(original.author);
+    if (title.isEmpty || author.isEmpty) return null;
+    bool matches(Book candidate) =>
+        candidate.sourceId != original.sourceId &&
+        _matchKey(candidate.title) == title &&
+        _matchKey(candidate.author) == author;
+
+    final stop = Completer<void>();
+    void cancel() {
+      if (!stop.isCompleted) stop.complete();
+    }
+
+    abortTrigger?.then((_) => cancel(), onError: (_) => cancel());
+    final deadline = Timer(const Duration(seconds: 12), cancel);
+    final tried = <String?>{original.sourceId};
+    var attempts = 0;
+    const maxAttempts = 3;
+
+    Future<Book?> tryCandidate(Book candidate) async {
+      final sourceId = candidate.sourceId;
+      if (stop.isCompleted ||
+          attempts >= maxAttempts ||
+          sourceId == null ||
+          !matches(candidate) ||
+          !_isEnabledTextSource(sourceId) ||
+          !tried.add(sourceId)) {
+        return null;
+      }
+      final existing = book(candidate.id);
+      if (existing != null && !_sameSourceEdition(existing, candidate)) {
+        return null;
+      }
+      attempts++;
+      try {
+        final catalog = await _initialCatalog(
+          existing ?? candidate,
+          abortTrigger: stop.future,
+        );
+        // Detail pages may fill a placeholder author or rename the title;
+        // the source and book URL are what still identify this edition.
+        if (stop.isCompleted || !_sameSourceEdition(catalog, candidate)) {
+          return null;
+        }
+        final anchor = original.chapters.isEmpty
+            ? const ReadingPosition()
+            : const SourceSwitchMapper()
+                  .plan(
+                    current: original.copyWith(position: position),
+                    replacement: catalog,
+                    bookmarks: const [],
+                  )
+                  .book
+                  .position;
+        final ready = await _loadInitialChapter(
+          catalog,
+          anchor,
+          abortTrigger: stop.future,
+        );
+        return !stop.isCompleted && _isEnabledTextSource(sourceId)
+            ? ready
+            : null;
+      } on SourceException {
+        return null;
+      } on FormatException {
+        return null;
+      }
+    }
+
+    Future<Book?> find() async {
+      for (final candidate in searchCandidates) {
+        final ready = await tryCandidate(candidate);
+        if (ready != null || stop.isCompleted || attempts >= maxAttempts) {
+          return ready;
+        }
+      }
+      final sources = _sources
+          .where(
+            (source) =>
+                source.enabled &&
+                source.readsText &&
+                source.searchUrl.isNotEmpty &&
+                !tried.contains(source.id),
+          )
+          .take(6);
+      final selected = Completer<Book?>();
+      final searching = const SourceSearchScheduler(maxConcurrent: 3).run(
+        sources,
+        (source) async {
+          if (stop.isCompleted ||
+              attempts >= maxAttempts ||
+              !_isEnabledTextSource(source.id)) {
+            return null;
+          }
+          try {
+            final hits = await engine.search(
+              source,
+              original.title,
+              abortTrigger: stop.future,
+            );
+            final hit = hits.where(matches).firstOrNull;
+            return hit == null ? null : await tryCandidate(hit);
+          } on SourceException {
+            return null;
+          } on FormatException {
+            return null;
+          }
+        },
+        abortTrigger: stop.future,
+        onResult: (ready, _, _) {
+          if (ready != null && !selected.isCompleted) selected.complete(ready);
+        },
+      );
+      return Future.any([selected.future, searching.then((_) => null)]);
+    }
+
+    try {
+      return await Future.any([find(), stop.future.then((_) => null)]);
+    } finally {
+      deadline.cancel();
+      cancel();
+    }
   }
 
   Future<void> removeBook(String id) async {

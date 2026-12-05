@@ -144,17 +144,15 @@ class SourceDefinition {
       throw const FormatException('enabled 必须是布尔值 true 或 false。');
     }
     final searchValue = rawJson['searchUrl'];
-    final List<String>? searchEntries;
-    if (searchValue == null) {
-      searchEntries = null;
-    } else {
-      searchEntries = searchUrlEntries(searchValue);
-      if (searchEntries.isEmpty) {
-        throw const FormatException('缺少必填字段 searchUrl。');
-      }
-      if (searchEntries.length > 8) {
-        throw const FormatException('搜索地址最多 8 条。');
-      }
+    final searchEntries = searchUrlEntries(searchValue);
+    // Older databases kept empty search strings (including encoded `[]`).
+    // They lack search, not necessarily discovery, catalog or content rules.
+    // Keep rawJson intact, and only reject an explicitly empty new array.
+    if (searchValue is List && searchEntries.isEmpty) {
+      throw const FormatException('searchUrl 数组至少需要一条搜索地址。');
+    }
+    if (searchEntries.length > 8) {
+      throw const FormatException('搜索地址最多 8 条。');
     }
     final exploreValue = rawJson['exploreUrl'];
     if (exploreValue != null && exploreValue is! String) {
@@ -199,7 +197,7 @@ class SourceDefinition {
       name: name,
       type: typeValue.toInt(),
       enabled: enabledValue,
-      searchUrl: searchEntries?.join('\n'),
+      searchUrl: searchEntries.isEmpty ? null : searchEntries.join('\n'),
       exploreUrl: (exploreValue as String?)?.trim(),
       group: (groupValue as String?)?.trim(),
       enabledExplore: enabledExploreValue == true || enabledExploreValue == 1,

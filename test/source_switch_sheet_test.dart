@@ -433,20 +433,21 @@ void main() {
       await tester.pump();
 
       final status = find.byKey(const Key('source-switch-status'));
-      final loading = find.byKey(const Key('source-switch-loading'));
+      final progress = find.byKey(const Key('source-switch-progress'));
       expect(controller.reloads, 1);
       expect(controller.searches, 1);
       expect(find.byKey(const Key('source-candidate-cached')), findsNothing);
       expect(find.byKey(const Key('source-switch-cache-status')), findsNothing);
-      expect(loading, findsOneWidget);
+      expect(progress, findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(status, findsOneWidget);
       expect(find.text('正在重新加载书源…'), findsOneWidget);
       final sheetRect = tester.getRect(find.byType(SourceSwitchSheet));
       final statusRect = tester.getRect(status);
-      final loadingRect = tester.getRect(loading);
+      final progressRect = tester.getRect(progress);
       expect(sheetRect.contains(statusRect.topLeft), isTrue);
-      expect(statusRect.bottom, lessThanOrEqualTo(loadingRect.top));
-      expect(statusRect.overlaps(loadingRect), isFalse);
+      expect(statusRect.bottom, lessThanOrEqualTo(progressRect.top));
+      expect(statusRect.overlaps(progressRect), isFalse);
       expect(tester.takeException(), isNull);
 
       pending.complete(
@@ -498,7 +499,7 @@ void main() {
         ..streamedCandidates = true
         ..streamGate = Completer<void>();
       await openSheet(tester);
-      // Finish the route transition without settling the live progress spinner.
+      // Finish the route transition while the search is still pending.
       await tester.pump(const Duration(milliseconds: 400));
       final row = find.byKey(const Key('source-candidate-z-first'));
       expect(row, findsOneWidget);
@@ -525,6 +526,12 @@ void main() {
         ..streamGate = Completer<void>();
       await openSheet(tester);
       await tester.pump(const Duration(milliseconds: 400));
+
+      final progress = find.byKey(const Key('source-switch-progress'));
+      final bar = find.byType(LinearProgressIndicator);
+      expect(bar, findsOneWidget);
+      expect(find.descendant(of: progress, matching: bar), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
 
       await tester.tap(find.byTooltip('停止搜索'));
       await tester.pump();
@@ -555,7 +562,7 @@ void main() {
     await tester.tap(find.byTooltip('刷新候选'));
     await tester.pump();
     expect(find.byKey(const Key('source-candidate-cached')), findsNothing);
-    expect(find.byKey(const Key('source-switch-loading')), findsOneWidget);
+    expect(find.byTooltip('停止搜索'), findsOneWidget);
     pending.complete(
       SourceCandidateSearchResult(
         [_book('partial', '部分书源', '原作者')],
@@ -854,7 +861,7 @@ void main() {
       await tester.pump();
 
       expect(controller.searches, 2);
-      expect(find.byKey(const Key('source-switch-loading')), findsOneWidget);
+      expect(find.byTooltip('停止搜索'), findsOneWidget);
       expect(find.byKey(const Key('source-candidate-z-first')), findsNothing);
       pending.complete(
         SourceCandidateSearchResult([
@@ -1159,6 +1166,13 @@ void main() {
       await tester.tap(find.byKey(const Key('source-candidate-a-second')));
       await tester.pump();
       expect(controller.switches, 1);
+      final switchingLabel = find.descendant(
+        of: find.byKey(const Key('source-switch-progress')),
+        matching: find.textContaining('正在切换书源'),
+      );
+      expect(switchingLabel.hitTestable(), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(
         tester
             .widget<TextField>(find.byKey(const Key('source-switch-filter')))
@@ -1183,6 +1197,7 @@ void main() {
       );
       pending.completeError(StateError('切换失败'));
       await tester.pumpAndSettle();
+      expect(switchingLabel, findsNothing);
       expect(find.textContaining('切换失败'), findsOneWidget);
       expect(controller.current.sourceLabel, '旧源');
       controller.pendingSwitch = null;

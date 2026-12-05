@@ -135,17 +135,24 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     }
   }
 
-  BookDetails _bookDetails(Book book) => BookDetails(
+  BookDetails _bookDetails(
+    Book book, {
+    List<Book> searchCandidates = const [],
+  }) => BookDetails(
     book: book,
     controller: widget.controller,
     onRead: _open,
     onReadAt: (book, anchor) => _open(book, position: anchor),
-    onOpenNotes: () => _notes(book.id),
+    onOpenNotes: (displayed) => _notes(displayed.id),
+    searchCandidates: searchCandidates,
   );
 
-  Future<void> _details(Book book) async {
+  Future<void> _details(
+    Book book, {
+    List<Book> searchCandidates = const [],
+  }) async {
     if (!await _whenLibraryRestReady()) return;
-    _push(_bookDetails(book));
+    _push(_bookDetails(book, searchCandidates: searchCandidates));
   }
 
   void _discoveryDetails(Book book) =>
@@ -235,6 +242,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       SearchScreen(
         controller: widget.controller,
         onDetails: _details,
+        onRemoteDetails: (book, candidates) =>
+            _details(book, searchCandidates: candidates),
         onManageSources: _sources,
       ),
     );

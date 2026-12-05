@@ -141,6 +141,7 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
   String _query = '';
   List<int>? _matches;
   int? _searchRulesRevision;
+  ({int? revision, String Function(Chapter) format})? _titleFormatCache;
   late int _cached = widget.book.cachedChapters;
   bool get _night => Theme.of(context).brightness == Brightness.dark;
   Color get _ink =>
@@ -165,13 +166,16 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
     final book = widget.book;
     final oldBook = oldWidget.book;
     final chaptersChanged = !identical(book.chapters, oldBook.chapters);
+    final titleScopeChanged =
+        book.id != oldBook.id ||
+        book.title != oldBook.title ||
+        book.sourceId != oldBook.sourceId ||
+        widget.controller != oldWidget.controller;
+    if (titleScopeChanged) _titleFormatCache = null;
     if (chaptersChanged) _cached = book.cachedChapters;
     if (_query.isNotEmpty &&
         (chaptersChanged ||
-            book.id != oldBook.id ||
-            book.title != oldBook.title ||
-            book.sourceId != oldBook.sourceId ||
-            widget.controller != oldWidget.controller ||
+            titleScopeChanged ||
             _searchRulesRevision !=
                 widget.controller?.textRulesRevision(book.id))) {
       _matches = _matching(_query);
@@ -181,17 +185,31 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
     }
   }
 
+  String Function(Chapter)? _titleFormatter(int? revision) {
+    final controller = widget.controller;
+    if (controller == null) return null;
+    final cached = _titleFormatCache;
+    if (cached != null && cached.revision == revision) return cached.format;
+
+    final formatTitle = controller.chapterTitleFormatter(widget.book);
+    // Replaced chapters miss the cache and can be collected with their titles.
+    final cleanedTitles = Expando<String>();
+    String formatChapter(Chapter chapter) =>
+        cleanedTitles[chapter] ??= formatTitle(chapter.title);
+    _titleFormatCache = (revision: revision, format: formatChapter);
+    return formatChapter;
+  }
+
   List<int>? _matching(String query) {
     if (query.isEmpty) return null;
     final book = widget.book;
-    final controller = widget.controller;
-    _searchRulesRevision = controller?.textRulesRevision(book.id);
-    final formatTitle = controller?.chapterTitleFormatter(book);
+    _searchRulesRevision = widget.controller?.textRulesRevision(book.id);
+    final formatTitle = _titleFormatter(_searchRulesRevision);
 
     bool matches(Chapter chapter) {
       if (chapter.catalogLabel.toLowerCase().contains(query)) return true;
       if (formatTitle == null) return false;
-      final title = formatTitle(chapter.title);
+      final title = formatTitle(chapter);
       return title != chapter.title &&
           chapter.catalogLabelWithTitle(title).toLowerCase().contains(query);
     }
@@ -479,7 +497,9 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
         ),
       );
     }
-    final formatTitle = widget.controller?.chapterTitleFormatter(book);
+    final formatTitle = _titleFormatter(
+      widget.controller?.textRulesRevision(book.id),
+    );
     return ListView.builder(
       key: const Key('toc-chapter-list'),
       controller: _scroll ??= ScrollController(
@@ -520,7 +540,7 @@ class _ReaderTocSheetState extends State<ReaderTocSheet> {
                 Expanded(
                   child: Text(
                     chapter.catalogLabelWithTitle(
-                      formatTitle?.call(chapter.title) ?? chapter.title,
+                      formatTitle?.call(chapter) ?? chapter.title,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,

@@ -22,7 +22,17 @@ import 'source_runtime/script_runtime.dart';
 import 'source_runtime/source_health_retry.dart';
 import 'source_runtime/source_transport.dart';
 
-enum SourceFailureKind { other, timeout, offline, loginRequired }
+enum SourceFailureKind {
+  other,
+
+  /// The source's rules cannot produce this content: an unsupported script or
+  /// selector, a missing rule, or an empty result. Another same-book source
+  /// may still work, unlike a transport failure.
+  unreadable,
+  timeout,
+  offline,
+  loginRequired,
+}
 
 class SourceException implements Exception {
   const SourceException(this.message, {this.kind = SourceFailureKind.other});
@@ -269,9 +279,25 @@ class SourceEngine {
   ) {
     final value = rules[field];
     if (value == null || value.trim().isEmpty) {
-      throw SourceException('缺少必填规则 $setName.$field。');
+      throw SourceException(
+        '缺少必填规则 $setName.$field。',
+        kind: SourceFailureKind.unreadable,
+      );
     }
     return value;
+  }
+
+  /// A selector outside the safe subset is a rule failure, not a transport one.
+  String _extractBookUrl(
+    RuleNode element,
+    String? rule,
+    RuleInterpreter interpreter,
+  ) {
+    try {
+      return interpreter.extractBookUrl(element, rule);
+    } on FormatException catch (error) {
+      throw SourceException(error.message, kind: SourceFailureKind.unreadable);
+    }
   }
 
   Future<List<Book>> _parseBookList(
@@ -311,7 +337,7 @@ class SourceEngine {
               interpreter: interpreter,
               firstOnly: true,
             )
-          : interpreter.extractBookUrl(element, rules['bookUrl']);
+          : _extractBookUrl(element, rules['bookUrl'], interpreter);
       final url = _link(response.url, rawUrl);
       if (title.isEmpty || url == null || !_allowsBookUrl(source, url)) {
         continue;
@@ -610,7 +636,10 @@ class SourceEngine {
       pages = links.iterator;
     }
     if (chapters.isEmpty) {
-      throw const SourceException('没有解析到章节。请检查书源目录规则或网站是否需要登录。');
+      throw const SourceException(
+        '没有解析到章节。请检查书源目录规则或网站是否需要登录。',
+        kind: SourceFailureKind.unreadable,
+      );
     }
     final ordered = tocOrder.reverse
         ? chapters.values.toList().reversed.toList()
@@ -976,6 +1005,7 @@ class SourceEngine {
         chapter.vip && !chapter.paid
             ? '这一章标记为付费，当前不会解锁。'
             : '没有解析到正文。请检查规则；不支持需要脚本或付费解锁的章节。',
+        kind: SourceFailureKind.unreadable,
       );
     }
     return Chapter(
@@ -1000,7 +1030,14 @@ class SourceEngine {
     required String field,
   }) async {
     if (!SourceDefinition.isSandboxedPostProcessField(ruleSet, field, rule)) {
-      return interpreter.select(root, rule);
+      try {
+        return interpreter.select(root, rule);
+      } on FormatException catch (error) {
+        throw SourceException(
+          error.message,
+          kind: SourceFailureKind.unreadable,
+        );
+      }
     }
     final value = await _extractRule(
       root,
@@ -1012,7 +1049,7 @@ class SourceEngine {
     try {
       return interpreter.nodesFromScriptList(value);
     } on FormatException catch (error) {
-      throw SourceException(error.message);
+      throw SourceException(error.message, kind: SourceFailureKind.unreadable);
     }
   }
 
@@ -1035,9 +1072,11 @@ class SourceEngine {
         firstOnly: firstOnly,
       );
     } on SourceScriptException catch (error) {
-      throw SourceException(error.message);
+      throw SourceException(error.message, kind: SourceFailureKind.unreadable);
     } on FormatException catch (error) {
-      throw SourceException(error.message);
+      // A selector outside the safe subset is a source rule failure, not a
+      // reason to abandon an automatic same-book switch.
+      throw SourceException(error.message, kind: SourceFailureKind.unreadable);
     }
   }
 
@@ -1233,7 +1272,7 @@ class SourceEngine {
         requestUrl: response.requestUri,
       );
     } on SourceScriptException catch (error) {
-      throw SourceException(error.message);
+      throw SourceException(error.message, kind: SourceFailureKind.unreadable);
     } on SourceRuntimeException catch (error) {
       throw SourceException(error.message);
     } on SourceTransportException catch (error) {

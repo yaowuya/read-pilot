@@ -131,6 +131,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   PageController? _pageController;
   _ChapterPages? _pageLayout;
   _PageGeometry? _pageGeometry;
+  ({String text, TextStyle style, double width, double height})? _titleMeasure;
   // Chapters are immutable. A replacement body, even with the same ID, is a miss.
   final _pageWindow = Map<Chapter, _ChapterPages>.identity();
   bool _warmupQueued = false;
@@ -1700,6 +1701,24 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
   }
 
+  double _pagedTitleHeight(String text, TextStyle style, double width) {
+    final cached = _titleMeasure;
+    if (cached != null &&
+        cached.text == text &&
+        cached.style == style &&
+        cached.width == width) {
+      return cached.height;
+    }
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: width);
+    final height = painter.height;
+    painter.dispose();
+    _titleMeasure = (text: text, style: style, width: width, height: height);
+    return height;
+  }
+
   Widget _buildPagedChapter({
     required Chapter chapter,
     required ReaderSettings settings,
@@ -1719,17 +1738,13 @@ class _ReaderScreenState extends State<ReaderScreen>
       );
       final bodyStyle = _bodyStyle(settings, ink);
       final titleStyle = _chapterTitleStyle(settings, ink);
-      final titleMeasurement = TextPainter(
-        text: TextSpan(text: chapter.title, style: titleStyle),
-        textDirection: TextDirection.ltr,
-      )..layout(maxWidth: contentWidth);
+      final titleLayoutStyle = titleStyle.copyWith(color: Colors.black);
       // A page needs room for the chapter title and a few lines to read;
       // a one-line first page is better presented as a continuous scroll.
       final minimumHeight =
-          titleMeasurement.height +
+          _pagedTitleHeight(chapter.title, titleLayoutStyle, contentWidth) +
           _titleBodyGap +
           3 * settings.fontSize * settings.lineHeight;
-      titleMeasurement.dispose();
       // Landscape and large accessibility text must remain readable, not crash.
       if (contentHeight < minimumHeight) {
         if (!_pagedFallback) {
@@ -1755,7 +1770,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         width: contentWidth, height: contentHeight,
         // Paint-only theme/brightness changes must not invalidate page breaks.
         body: bodyStyle.copyWith(color: Colors.black),
-        title: titleStyle.copyWith(color: Colors.black),
+        title: titleLayoutStyle,
         spacing: settings.paragraphSpacing, rules: _displayRulesRevision,
         source: currentBook.sourceId, url: currentBook.url,
       );

@@ -575,10 +575,9 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
               ),
             ),
           ),
-          if (!compact) ...[
-            _resultsHead(sourceCount),
+          if (!compact) _resultsHead(sourceCount),
+          if (!compact || _loading || _switchingId != null)
             _progressLine(result, candidates),
-          ],
         ],
       ),
     );
@@ -743,13 +742,16 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     ),
   );
 
-  /// 进度行：搜索中报进度，结束后说明当前按什么匹配。
+  /// 进度行：搜索或换源时显示进度，结束后说明当前状态。
   Widget _progressLine(
     SourceCandidateSearchResult? result,
     List<Book> candidates,
   ) {
+    final switching = _switchingId != null;
     final total = _total;
-    final label = _loading
+    final label = switching
+        ? '正在切换书源'
+        : _loading
         ? (_manualReload ? '正在重新加载书源' : '正在查找同名书籍')
         : _stopped
         ? '已停止，保留已有结果'
@@ -760,9 +762,11 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
         : _settings.checkAuthor
         ? '按书名与作者匹配'
         : '按书名匹配';
-    final fraction = total > 0
+    final fraction = switching || (_loading && total <= 0)
+        ? null
+        : total > 0
         ? (_processed / total).clamp(0.0, 1.0)
-        : _loading || _stopped || _error != null
+        : _stopped || _error != null
         ? 0.0
         : 1.0;
     return Padding(
@@ -783,7 +787,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
               ),
               const SizedBox(width: 12),
               Text(
-                _loading && total > 0
+                !switching && _loading && total > 0
                     ? '$_processed / $total'
                     : '${candidates.length} 个候选',
                 maxLines: 1,
@@ -877,14 +881,8 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
     List<Book> candidates, {
     required bool compact,
   }) {
-    // 已经有候选在列就不压转圈：下面的列表会随着书源返回继续增长，
-    // 上方的进度文字负责表达还在搜索。
-    if (_loading && candidates.isEmpty) {
-      return const Center(
-        key: Key('source-switch-loading'),
-        child: CircularProgressIndicator(),
-      );
-    }
+    // 搜索中的空列表由顶部进度说明，结束后再显示空态。
+    if (_loading && candidates.isEmpty) return const SizedBox.shrink();
     return ListView.builder(
       controller: scrollController,
       padding: EdgeInsets.fromLTRB(16, compact ? 0 : 8, 16, 16),
@@ -1233,7 +1231,6 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
   }
 
   Widget _candidateRow(Book candidate) {
-    final switching = _switchingId == candidate.id;
     final info = _result?.infoFor(candidate);
     final sourceId = candidate.sourceId;
     final isCurrent = sourceId != null && sourceId == widget.book.sourceId;
@@ -1330,12 +1327,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
           ),
           Padding(
             padding: const EdgeInsets.only(right: 4),
-            child: switching
-                ? const SizedBox.square(
-                    dimension: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : _candidateSourceMenu(candidate),
+            child: _candidateSourceMenu(candidate),
           ),
         ],
       ),

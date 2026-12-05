@@ -74,6 +74,7 @@ class SearchScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onDetails,
+    this.onRemoteDetails,
     this.initialQuery = '',
     this.source,
     this.onManageSources,
@@ -81,6 +82,9 @@ class SearchScreen extends StatefulWidget {
 
   final AppController controller;
   final ValueChanged<Book> onDetails;
+
+  /// Shares same-book hits already available when a remote row is opened.
+  final void Function(Book, List<Book>)? onRemoteDetails;
   final String initialQuery;
 
   /// 限定在这一个书源里搜索；为空时搜全部已启用书源。
@@ -132,6 +136,27 @@ class _SearchScreenState extends State<SearchScreen> {
     _cancelDispatch();
     _query.dispose();
     super.dispose();
+  }
+
+  void _openRemoteResult(MergedBookResult result) {
+    final primary = result.primary;
+    final onRemoteDetails = widget.onRemoteDetails;
+    if (onRemoteDetails == null) {
+      widget.onDetails(primary);
+      return;
+    }
+    final candidates = <Book>[];
+    for (final source in result.sources) {
+      if (source.id == primary.sourceId) continue;
+      final candidate = _remote[source.id]?.books
+          .where(
+            (book) =>
+                book.title == primary.title && book.author == primary.author,
+          )
+          .firstOrNull;
+      if (candidate != null) candidates.add(candidate);
+    }
+    onRemoteDetails(primary, candidates);
   }
 
   // ---------------------------------------------------------------- 范围筛选
@@ -596,7 +621,7 @@ class _SearchScreenState extends State<SearchScreen> {
               controller: widget.controller,
               sourceCount: result.sourceCount,
               inShelf: widget.controller.book(result.primary.id) != null,
-              onDetails: () => widget.onDetails(result.primary),
+              onDetails: () => _openRemoteResult(result),
             ),
         if (local.isNotEmpty)
           Padding(
