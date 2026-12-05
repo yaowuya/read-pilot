@@ -17,6 +17,7 @@ Future<Book?> showSourceSwitcher(
   BuildContext context, {
   required AppController controller,
   required Book book,
+  int? chapterIndex,
 }) {
   // 只固定手动夜间。系统明暗要由路由继承，否则已打开的换源菜单会留在旧主题。
   final manualNight = controller.settings.theme == ReaderTheme.dark;
@@ -33,7 +34,11 @@ Future<Book?> showSourceSwitcher(
     ),
     constraints: const BoxConstraints(maxWidth: 600),
     builder: (_) {
-      final sheet = SourceSwitchSheet(controller: controller, book: book);
+      final sheet = SourceSwitchSheet(
+        controller: controller,
+        book: book,
+        chapterIndex: chapterIndex,
+      );
       return manualNight
           ? Theme(data: appTheme(Brightness.dark), child: sheet)
           : sheet;
@@ -47,10 +52,14 @@ class SourceSwitchSheet extends StatefulWidget {
     super.key,
     required this.controller,
     required this.book,
+    this.chapterIndex,
   });
 
   final AppController controller;
   final Book book;
+
+  /// 阅读页传入当前章节后，才能只替换这一章的正文。
+  final int? chapterIndex;
 
   @override
   State<SourceSwitchSheet> createState() => _SourceSwitchSheetState();
@@ -1321,6 +1330,7 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
       (source) => source.id == sourceId,
     );
     if (!installed) return const SizedBox.shrink();
+    final isCurrent = sourceId == widget.book.sourceId;
     return PopupMenuButton<CandidateSourceAction>(
       key: Key('source-candidate-menu-${candidate.id}'),
       tooltip: '书源操作',
@@ -1331,17 +1341,89 @@ class _SourceSwitchSheetState extends State<SourceSwitchSheet> {
         size: 20,
         color: context.appColors.muted,
       ),
-      onSelected: (action) => unawaited(_sourceAction(candidate, action)),
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: CandidateSourceAction.top, child: Text('置顶书源')),
-        PopupMenuItem(value: CandidateSourceAction.bottom, child: Text('置底书源')),
-        PopupMenuItem(
+      onSelected: (action) {
+        if (action == CandidateSourceAction.replaceChapter) {
+          unawaited(_replaceChapter(candidate));
+          return;
+        }
+        if (action == CandidateSourceAction.coexist) {
+          unawaited(_keepAlongside(candidate));
+          return;
+        }
+        unawaited(_sourceAction(candidate, action));
+      },
+      itemBuilder: (_) => [
+        if (widget.chapterIndex != null && !isCurrent)
+          const PopupMenuItem(
+            value: CandidateSourceAction.replaceChapter,
+            child: Text('只换本章'),
+          ),
+        if (!isCurrent)
+          const PopupMenuItem(
+            value: CandidateSourceAction.coexist,
+            child: Text('共存到书架'),
+          ),
+        const PopupMenuItem(
+          value: CandidateSourceAction.top,
+          child: Text('置顶书源'),
+        ),
+        const PopupMenuItem(
+          value: CandidateSourceAction.bottom,
+          child: Text('置底书源'),
+        ),
+        const PopupMenuItem(
           value: CandidateSourceAction.disable,
           child: Text('停用书源'),
         ),
-        PopupMenuItem(value: CandidateSourceAction.delete, child: Text('删除书源')),
+        const PopupMenuItem(
+          value: CandidateSourceAction.delete,
+          child: Text('删除书源'),
+        ),
       ],
     );
+  }
+
+  Future<void> _replaceChapter(Book candidate) async {
+    final chapterIndex = widget.chapterIndex;
+    if (chapterIndex == null || _switchingId != null) return;
+    setState(() {
+      _switchingId = candidate.id;
+      _error = null;
+    });
+    try {
+      final updated = await widget.controller.replaceChapterFromSource(
+        bookId: widget.book.id,
+        chapterIndex: chapterIndex,
+        candidate: candidate,
+      );
+      if (mounted) Navigator.pop(context, updated);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _switchingId = null);
+    }
+  }
+
+  Future<void> _keepAlongside(Book candidate) async {
+    if (_switchingId != null) return;
+    setState(() {
+      _switchingId = candidate.id;
+      _error = null;
+    });
+    try {
+      final added = await widget.controller.addAlongsideFromSource(
+        widget.book.id,
+        candidate,
+      );
+      if (!mounted) return;
+      showMessage(context, '已把《${added.title}》另存到书架。');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _switchingId = null);
+    }
   }
 
   Future<void> _sourceAction(

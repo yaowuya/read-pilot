@@ -1622,6 +1622,111 @@ class AppController extends ChangeNotifier {
     return plan.book;
   }
 
+  /// 只把另一书源里对应章节的正文写入当前章节，不改这本书的目录和书源。
+  Future<Book> replaceChapterFromSource({
+    required String bookId,
+    required int chapterIndex,
+    required Book candidate,
+  }) async {
+    await ensureLibraryRest();
+    final current = book(bookId);
+    if (current == null || !current.isRemote || current.sourceId == null) {
+      throw const SourceException('只有网络书籍的当前章节可以换正文。');
+    }
+    if (chapterIndex < 0 || chapterIndex >= current.chapters.length) {
+      throw const SourceException('当前章节已不在目录里。');
+    }
+    if (candidate.sourceId == null || candidate.sourceId == current.sourceId) {
+      throw const SourceException('请选择其他可用书源。');
+    }
+    final source = _source(candidate.sourceId!);
+    final catalog = candidate.chapters.isEmpty
+        ? await engine.loadBook(source, candidate)
+        : candidate;
+    if (catalog.chapters.isEmpty) {
+      throw const SourceException('这个书源没有目录。');
+    }
+    final anchored = current.copyWith(
+      position: ReadingPosition(
+        chapterIndex: chapterIndex,
+        paragraphIndex: current.position.chapterIndex == chapterIndex
+            ? current.position.paragraphIndex
+            : 0,
+      ),
+    );
+    final mapped = const SourceSwitchMapper().plan(
+      current: anchored,
+      replacement: catalog,
+      bookmarks: const [],
+    );
+    final targetIndex = mapped.book.position.chapterIndex;
+    final loaded = await engine.loadChapter(
+      source,
+      catalog.chapters[targetIndex],
+    );
+    final slot = current.chapters[chapterIndex];
+    final stored = Chapter(
+      id: slot.id,
+      title: slot.title,
+      url: slot.url,
+      paragraphs: loaded.paragraphs,
+    );
+    final saved = await repository.cacheChapter(
+      bookId,
+      chapterIndex,
+      stored,
+      expectedSourceId: current.sourceId!,
+      expectedChapterId: slot.id,
+    );
+    if (!saved) {
+      throw const SourceException('书籍来源或章节已变化，未替换本章正文。');
+    }
+    final updated = current.copyWith(
+      chapters: [...current.chapters]..[chapterIndex] = stored,
+    );
+    _replace(updated);
+    return updated;
+  }
+
+  /// 把新源的书另存进书架，原书保持不动。字段是否照搬由换源保留项决定。
+  Future<Book> addAlongsideFromSource(String bookId, Book candidate) async {
+    await ensureLibraryRest();
+    final current = book(bookId);
+    if (current == null) throw const SourceException('这本书已不在书架。');
+    if (candidate.sourceId == null || candidate.sourceId == current.sourceId) {
+      throw const SourceException('请选择其他可用书源。');
+    }
+    final source = _source(candidate.sourceId!);
+    final loaded = await engine.loadBook(source, candidate);
+    if (loaded.chapters.isEmpty) {
+      throw const SourceException('这个书源没有目录。');
+    }
+    if (book(loaded.id) != null) {
+      throw const SourceException('这本新源的书已经在书架上。');
+    }
+    final mapped = const SourceSwitchMapper().plan(
+      current: current,
+      replacement: loaded,
+      bookmarks: const [],
+    );
+    final settings = _changeSourceSettings;
+    final alongside = loaded.copyWith(
+      author: settings.migrateAuthor ? current.author : null,
+      description: settings.migrateRemark ? current.description : null,
+      category: settings.migrateCategory ? current.category : null,
+      coverUrl: settings.migrateCover
+          ? (current.coverUrl ?? loaded.coverUrl)
+          : null,
+      position: settings.migrateReadingProgress
+          ? mapped.book.position
+          : const ReadingPosition(),
+      lastOpenedAt: settings.migrateReadingProgress
+          ? current.lastOpenedAt
+          : null,
+    );
+    return addBook(alongside);
+  }
+
   /// 为多本书在选定书源里找同名结果。本地书跳过，当前书源不重复搜索。
   ///
   /// 查找是一本接一本的：批量换源要加载目录，并发会把同一批书源打满。
@@ -1940,6 +2045,9 @@ class AppController extends ChangeNotifier {
         if (source == null) return false;
         await setSourceEnabled(source, false);
         return true;
+      case CandidateSourceAction.replaceChapter:
+      case CandidateSourceAction.coexist:
+        throw StateError('这本书的操作不在书源菜单里。');
       case CandidateSourceAction.delete:
         await deleteSource(sourceId);
         return false;
@@ -2222,7 +2330,14 @@ class SourceCandidateSearchResult {
 /// Legado exposes the same four actions on each change-source candidate
 /// (`ChangeBookSourceComposeViewModel`): promote, demote, disable and delete a
 /// source without leaving the sheet.
-enum CandidateSourceAction { top, bottom, disable, delete }
+enum CandidateSourceAction {
+  top,
+  bottom,
+  disable,
+  delete,
+  replaceChapter,
+  coexist,
+}
 
 class SourceSearchGroup {
   const SourceSearchGroup(this.source, this.books, {this.error});

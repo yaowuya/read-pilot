@@ -2862,6 +2862,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       context,
       controller: controller,
       book: book,
+      chapterIndex: _chapterIndex,
     );
     if (switched != null && mounted) {
       showSourceSwitchSuccess(
