@@ -8,6 +8,7 @@ import '../../domain/book_source.dart';
 import '../../domain/source_health.dart';
 import '../components/common.dart';
 import '../components/design.dart';
+import '../components/source_debug_sheet.dart';
 import '../components/source_edit_sheet.dart';
 import '../components/source_health_sheet.dart';
 import '../components/source_import_sheet.dart';
@@ -811,6 +812,11 @@ class _SourcesScreenState extends State<SourcesScreen> {
                           onPressed: () => _health(source),
                           child: const Text('检查书源'),
                         ),
+                        TextButton(
+                          key: Key('source-debug-${source.id}'),
+                          onPressed: () => _debug(source),
+                          child: const Text('调试'),
+                        ),
                         PopupMenuButton<String>(
                           key: Key('source-menu-${source.id}'),
                           tooltip: '${source.name}的更多操作',
@@ -1183,6 +1189,15 @@ class _SourcesScreenState extends State<SourcesScreen> {
   }
 
   void _import() => SourceImportSheet.show(context, widget.controller);
+
+  void _debug(BookSource source) => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    constraints: const BoxConstraints(maxWidth: 560),
+    builder: (_) =>
+        SourceDebugSheet(controller: widget.controller, source: source),
+  );
 
   void _health(BookSource source) => showModalBottomSheet<void>(
     context: context,
