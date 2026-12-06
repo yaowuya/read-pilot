@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -344,6 +345,53 @@ void main() {
   test('cached chapters can be read without any source or network', () async {
     final book = controller.books.first;
     expect((await controller.chapter(book.id, 0)).paragraphs, isNotEmpty);
+  });
+
+  test('refreshes a cached chapter from its source on demand', () async {
+    controller.dispose();
+    final engine = _SwitchSourceEngine();
+    controller = AppController(AppRepository(database), engine);
+    await controller.initialize();
+    await controller.importSources(jsonEncode([_searchSource(0)]));
+    const source = 'https://source-0.example';
+    final cached = Chapter(
+      id: '$source/chapter',
+      title: '第一章',
+      url: '$source/chapter',
+      paragraphs: const ['旧正文'],
+    );
+    final book = await controller.addBook(
+      _remoteBook(
+        id: 'refresh-chapter-book',
+        sourceId: source,
+        sourceLabel: 'Source 0',
+        chapters: [cached],
+      ),
+    );
+    engine.chaptersBySourceId[source] = cached.withParagraphs(const [
+      '新正文',
+      '新增段落',
+    ]);
+
+    expect((await controller.chapter(book.id, 0)).paragraphs, ['旧正文']);
+    expect(engine.chapterRequests, isEmpty);
+
+    final refreshed = await controller.refreshChapter(book.id, 0);
+    expect(refreshed.paragraphs, ['新正文', '新增段落']);
+    expect(engine.chapterRequests, [cached.id]);
+    expect(controller.book(book.id)!.chapters[0].paragraphs, ['新正文', '新增段落']);
+    expect(
+      (await controller.repository.books())
+          .firstWhere((item) => item.id == book.id)
+          .chapters[0]
+          .paragraphs,
+      ['新正文', '新增段落'],
+    );
+
+    await expectLater(
+      () => controller.refreshChapter(controller.books.first.id, 0),
+      throwsA(isA<SourceException>()),
+    );
   });
 
   test(
@@ -725,6 +773,50 @@ void main() {
   );
 
   test(
+    'coalesces streamed candidate updates and always emits the final state',
+    () async {
+      controller.dispose();
+      final engine = _SwitchSourceEngine();
+      controller = AppController(AppRepository(database), engine);
+      await controller.initialize();
+      await controller.importSources(
+        jsonEncode([
+          for (var index = 0; index < 20; index++) _searchSource(index),
+        ]),
+      );
+      const oldSource = 'https://source-0.example';
+      final current = _remoteBook(
+        id: 'coalesce-current',
+        sourceId: oldSource,
+        sourceLabel: 'Source 0',
+      );
+      for (var index = 1; index < 20; index++) {
+        final sourceId = 'https://source-$index.example';
+        engine.results[sourceId] = [
+          _remoteBook(
+            id: 'coalesce-$index',
+            sourceId: sourceId,
+            sourceLabel: 'Source $index',
+          ),
+        ];
+      }
+      final updates = <(int, int, int)>[];
+      final found = await controller.findSourceCandidatesFor(
+        current,
+        onUpdate: (partial, processed, total) =>
+            updates.add((processed, total, partial.candidates.length)),
+      );
+
+      expect(found.candidates, hasLength(19));
+      expect(updates, isNotEmpty);
+      // A burst of 19 source results must not rebuild the sheet 19 times.
+      expect(updates.length, lessThan(19));
+      expect(updates.last.$1, updates.last.$2);
+      expect(updates.last.$3, 19);
+    },
+  );
+
+  test(
     'keeps configured source order when searches complete out of order',
     () async {
       controller.dispose();
@@ -823,6 +915,52 @@ void main() {
     final found = await finding;
     expect(found.candidates, hasLength(39));
   });
+
+  test(
+    'pauses candidate decoration while the sheet is being scrolled',
+    () async {
+      controller.dispose();
+      final gate = Completer<void>();
+      final engine = _BoundedMetadataSourceEngine(gate.future);
+      controller = AppController(AppRepository(database), engine);
+      await controller.initialize();
+      await controller.importSources(
+        jsonEncode([
+          for (var index = 0; index < 6; index++) _searchSource(index),
+        ]),
+      );
+      const currentSource = 'https://source-0.example';
+      final current = _remoteBook(
+        id: 'paused-current',
+        sourceId: currentSource,
+        sourceLabel: 'Source 0',
+        chapters: [
+          Chapter(
+            id: '$currentSource/chapter',
+            title: '第一章',
+            url: '$currentSource/chapter',
+            paragraphs: const ['当前正文'],
+          ),
+        ],
+      );
+      final paused = ValueNotifier(true);
+      addTearDown(paused.dispose);
+
+      final finding = controller.findSourceCandidatesFor(
+        current,
+        pauseMetadata: paused,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(engine.metadataLoads, 0);
+
+      paused.value = false;
+      await engine.metadataStarted.future;
+      gate.complete();
+      final found = await finding;
+      expect(found.candidates, isNotEmpty);
+      expect(engine.metadataLoads, greaterThanOrEqualTo(3));
+    },
+  );
 
   test(
     'reloads source candidates into a chapter-aware cache for later switching',

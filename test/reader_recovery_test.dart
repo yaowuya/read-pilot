@@ -395,6 +395,41 @@ void main() {
     expect(find.byKey(const Key('reader-scrolling-view')), findsWidgets);
   });
 
+  testWidgets(
+    'reader refresh re-fetches the current chapter and keeps the anchor',
+    (tester) async {
+      // 用户要求：源更新后能在阅读菜单里单独刷新当前页，停留原段落。
+      await tester.runAsync(() async {
+        await controller.savePosition(
+          _bookId,
+          const ReadingPosition(chapterIndex: 0, paragraphIndex: 3),
+        );
+      });
+      await openReader(tester);
+      await showChrome(tester);
+      int firstRequests() =>
+          engine.requestedChapterIds.where((id) => id == 'first').length;
+      // The cached first chapter was shown without a source request; prefetching
+      // the next chapter may still have touched the engine.
+      expect(firstRequests(), 0);
+
+      engine.failRequests = false;
+      await tester.tap(find.byKey(const Key('reader-refresh')));
+      await tester.pumpAndSettle();
+
+      expect(firstRequests(), 1);
+      expect(find.textContaining('First chapter 0.'), findsNothing);
+      expect(find.textContaining('Second chapter 0.'), findsWidgets);
+      expect(
+        controller.book(_bookId)!.chapters.first.paragraphs.first,
+        startsWith('Second chapter 0.'),
+      );
+      expect(controller.book(_bookId)!.position.chapterIndex, 0);
+      expect(controller.book(_bookId)!.position.paragraphIndex, 3);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('local books disable the reader 换源 entry', (tester) async {
     // 内置离线书籍没有书源，入口应禁用而不是打开一个空面板。
     await tester.runAsync(() async {
@@ -431,6 +466,15 @@ void main() {
 
     final entry = find.byKey(const Key('reader-tool-source'));
     expect(tester.widget<InkWell>(entry).onTap, isNull);
+    final refresh = find.byKey(const Key('reader-refresh'));
+    expect(
+      tester
+          .widget<InkWell>(
+            find.descendant(of: refresh, matching: find.byType(InkWell)),
+          )
+          .onTap,
+      isNull,
+    );
     await tester.tap(entry);
     await tester.pumpAndSettle();
     expect(find.byType(SourceSwitchSheet), findsNothing);
