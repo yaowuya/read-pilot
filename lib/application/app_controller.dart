@@ -1123,7 +1123,14 @@ class AppController extends ChangeNotifier {
   /// Returns cached text or a downloaded chapter after its cache write succeeds.
   /// Throws SourceException if the book/binding/TOC slot becomes stale; retry the
   /// current binding instead of displaying the rejected download. Storage errors propagate.
-  Future<Chapter> chapter(String bookId, int index) async {
+  ///
+  /// [refresh] ignores a cached body and asks the source again, so a chapter
+  /// whose upstream text changed can be replaced without switching sources.
+  Future<Chapter> chapter(
+    String bookId,
+    int index, {
+    bool refresh = false,
+  }) async {
     // 净化规则和书源都在后半段。缓存章节也要等它们，避免先按原文排版。
     await ensureLibraryRest();
     final current = book(bookId);
@@ -1134,7 +1141,7 @@ class AppController extends ChangeNotifier {
     if (_cacheClears.contains(_chapterKey(current, index))) {
       throw const SourceException('章节缓存正在清理，请稍后重试阅读。');
     }
-    if (chapter.isCached) return chapter;
+    if (!refresh && chapter.isCached) return chapter;
     if (current.sourceId == null) throw const SourceException('本地章节没有正文。');
     final key = _chapterLoadKey(current, index);
     if (_chapterLoads.containsKey(key)) return _chapterLoads[key]!;
@@ -1146,6 +1153,16 @@ class AppController extends ChangeNotifier {
       _chapterLoads.remove(key);
     }
   }
+
+  /// Fetches the current chapter again from its source, bypassing its cached
+  /// body, and stores the new text before publishing it to the book.
+  ///
+  /// Joins an in-flight read for the same chapter instead of starting a second
+  /// request. Failures keep the text already on screen: a stale binding,
+  /// missing source, cache cleanup, or rejected cache write throws like
+  /// [chapter] and leaves the previous chapter untouched.
+  Future<Chapter> refreshChapter(String bookId, int index) =>
+      chapter(bookId, index, refresh: true);
 
   /// Warms at most ten TOC slots, not ten cache misses. Each read can be
   /// shared with the foreground, which never waits for the rest of the window.

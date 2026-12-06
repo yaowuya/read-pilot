@@ -103,6 +103,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   int _displayRulesRevision = -1;
   int _chapterIndex = 0;
   int _paragraphIndex = 0;
+  bool _refreshingChapter = false;
   int _requestedParagraphIndex = 0;
   bool _requestedLastPage = false;
   bool _savingJump = false;
@@ -620,6 +621,54 @@ class _ReaderScreenState extends State<ReaderScreen>
           _chromeVisible = true;
         });
       }
+    }
+  }
+
+  /// Re-fetches the current chapter body from its source and re-anchors the
+  /// reader to the paragraph on screen.
+  ///
+  /// This is the menu action for chapters whose upstream text changed: it
+  /// bypasses the cached body without switching books or sources. The previous
+  /// text stays on screen if the download or cache write fails.
+  Future<void> _refreshChapter() async {
+    if (_refreshingChapter ||
+        _loading ||
+        _pendingTurn != null ||
+        _savingJump ||
+        _chapter == null ||
+        !book.isRemote) {
+      return;
+    }
+    final generation = _generation;
+    final index = _chapterIndex;
+    final anchor = _visibleParagraph();
+    setState(() => _refreshingChapter = true);
+    try {
+      final refreshed = await controller.refreshChapter(widget.bookId, index);
+      if (!_canUseLoad(generation)) return;
+      setState(() {
+        _chapter = refreshed;
+        _error = null;
+        _displayRaw = null;
+        _displayChapter = null;
+        _displayRulesRevision = -1;
+        _pageLayout = null;
+        _selectedText = null;
+        _restoring = true;
+        _requestedLastPage = false;
+        _paragraphIndex = anchor.clamp(0, refreshed.paragraphs.length - 1);
+        _paragraphKeys = List.generate(
+          refreshed.paragraphs.length,
+          (_) => GlobalKey(),
+        );
+      });
+      _scheduleRestore(_paragraphIndex);
+      _scheduleChapterPrefetch(generation);
+      if (mounted) showMessage(context, '本章已刷新');
+    } catch (error) {
+      if (mounted) showOperationError(context, errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _refreshingChapter = false);
     }
   }
 
@@ -2315,6 +2364,19 @@ class _ReaderScreenState extends State<ReaderScreen>
                   onPressed: _leave,
                 ),
                 const Spacer(),
+                CircleIconButton(
+                  key: const Key('reader-refresh'),
+                  icon: DesignIcons.refresh,
+                  tooltip: '刷新本章',
+                  onPressed:
+                      _chapter == null ||
+                          bindingChanged ||
+                          !book.isRemote ||
+                          _refreshingChapter
+                      ? null
+                      : _refreshChapter,
+                ),
+                const SizedBox(width: 8),
                 CircleIconButton(
                   key: const Key('reader-bookmark'),
                   icon: DesignIcons.readerBookmark,

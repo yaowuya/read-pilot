@@ -347,6 +347,53 @@ void main() {
     expect((await controller.chapter(book.id, 0)).paragraphs, isNotEmpty);
   });
 
+  test('refreshes a cached chapter from its source on demand', () async {
+    controller.dispose();
+    final engine = _SwitchSourceEngine();
+    controller = AppController(AppRepository(database), engine);
+    await controller.initialize();
+    await controller.importSources(jsonEncode([_searchSource(0)]));
+    const source = 'https://source-0.example';
+    final cached = Chapter(
+      id: '$source/chapter',
+      title: '第一章',
+      url: '$source/chapter',
+      paragraphs: const ['旧正文'],
+    );
+    final book = await controller.addBook(
+      _remoteBook(
+        id: 'refresh-chapter-book',
+        sourceId: source,
+        sourceLabel: 'Source 0',
+        chapters: [cached],
+      ),
+    );
+    engine.chaptersBySourceId[source] = cached.withParagraphs(const [
+      '新正文',
+      '新增段落',
+    ]);
+
+    expect((await controller.chapter(book.id, 0)).paragraphs, ['旧正文']);
+    expect(engine.chapterRequests, isEmpty);
+
+    final refreshed = await controller.refreshChapter(book.id, 0);
+    expect(refreshed.paragraphs, ['新正文', '新增段落']);
+    expect(engine.chapterRequests, [cached.id]);
+    expect(controller.book(book.id)!.chapters[0].paragraphs, ['新正文', '新增段落']);
+    expect(
+      (await controller.repository.books())
+          .firstWhere((item) => item.id == book.id)
+          .chapters[0]
+          .paragraphs,
+      ['新正文', '新增段落'],
+    );
+
+    await expectLater(
+      () => controller.refreshChapter(controller.books.first.id, 0),
+      throwsA(isA<SourceException>()),
+    );
+  });
+
   test(
     'reader pagination skips unlinked volumes when choosing a boundary',
     () async {
